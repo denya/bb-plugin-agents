@@ -57,11 +57,20 @@ export function choiceKey(c: Pick<Choice, "id" | "from" | "key">): string {
  * never proof). A read.
  */
 export function rootOfEntry(
+  rt: Runtime,
   slug: string,
   e: UserEntry | null | undefined,
 ): Choice["root"] | undefined {
   if (!e) return undefined;
-  if (e.sender.kind === "user") return { agent: slug, entryId: e.id };
+  if (e.sender.kind === "user") {
+    // A reply to a card, or a tap on it, goes on with the request that card came from.
+    const quoted = e.replyEntry ? rt.store.entry(slug, e.replyEntry) : undefined;
+    const id =
+      e.choice ??
+      (quoted?.kind === "agent" || quoted?.kind === "task" ? quoted.choice?.id : undefined);
+    const card = id ? choiceOf(rt, slug, id) : undefined;
+    return card?.root ?? { agent: slug, entryId: e.id };
+  }
   if (e.sender.kind === "agent") {
     const id = e.sender.userSource?.entryId;
     const head = e.sender.exchange.chain[0];
@@ -71,7 +80,7 @@ export function rootOfEntry(
 }
 
 export const rootOfTurn = (rt: Runtime, slug: string): Choice["root"] | undefined =>
-  rt.store.get(slug) ? rootOfEntry(slug, turnEntry(rt, slug)) : undefined;
+  rt.store.get(slug) ? rootOfEntry(rt, slug, turnEntry(rt, slug)) : undefined;
 
 const sameRoot = (a: Choice["root"], b: Choice["root"]) =>
   !!a && !!b && a.agent === b.agent && a.entryId === b.entryId;
@@ -224,7 +233,13 @@ async function tellDismissed(rt: Runtime, owner: string, ref: string, qid: strin
     if (!waitsOnQuestion(task, qid)) return;
     const entryId = task.needsYou?.entryId;
     if (entryId) await rt.settleQuestionEntry(owner, entryId, "dismissed", "you");
-    await answerWorkQuestion(rt, owner, task, DISMISS_NOTE, { fromUser: false });
+    try {
+      await answerWorkQuestion(rt, owner, task, DISMISS_NOTE, { fromUser: false });
+    } catch (err) {
+      // Not told: the entry waits again, and the sweep tells it later (retellDismissed).
+      if (entryId) await rt.store.patch(owner, entryId, { settled: null });
+      throw err;
+    }
   });
   // The holders' records of it are settled: nobody is asked to answer it any more.
   for (const s of rt.store.slugs()) {
@@ -378,11 +393,19 @@ function closable(
   slug: string,
   root: Choice["root"] | undefined,
 ): Array<{ at: string; c: Choice }> {
+  // The turn's own request, and the requests this chat's open cards came from.
+  const roots = [
+    root,
+    ...(rt.store.get(slug)?.exchanges.choices ?? [])
+      .filter((c) => c.state === "open" && c.root)
+      .map((c) => c.root),
+  ];
   const out: Array<{ at: string; c: Choice }> = [];
   for (const s of rt.store.slugs())
     for (const c of rt.store.get(s)?.exchanges.choices ?? []) {
       if (c.state !== "open") continue;
-      if (s === slug || (c.from.kind === "desk" && sameRoot(c.root, root))) out.push({ at: s, c });
+      if (s === slug || (c.from.kind === "desk" && roots.some((r) => sameRoot(c.root, r))))
+        out.push({ at: s, c });
     }
   return out.sort((a, b) => Date.parse(b.c.at) - Date.parse(a.c.at)).slice(0, OPEN_LINES_MAX);
 }
@@ -473,6 +496,32 @@ export async function closeChoiceByAgent(
 }
 
 /**
+ * A ✕ whose note did not reach the work (its send failed): the work still waits
+ * on the question and its entry is not settled. Told again, within the guard's 24 h.
+ */
+async function retellDismissed(rt: Runtime, now: number): Promise<void> {
+  const due = new Map<string, { owner: string; ref: string; qid: string }>();
+  for (const s of rt.store.slugs())
+    for (const c of rt.store.get(s)?.exchanges.choices ?? []) {
+      if (c.state !== "dismissed" || !c.closedBy?.at) continue;
+      if (now - Date.parse(c.closedBy.at) > DISMISS_GUARD_MS) continue;
+      const w = workOf(s, c);
+      if (!w) continue;
+      const task = rt.store.get(w.owner)?.tasks.tasks.find((t) => t.ref === w.ref);
+      if (!waitsOnQuestion(task, w.qid)) continue;
+      const q = task.needsYou?.entryId ? rt.store.entry(w.owner, task.needsYou.entryId) : undefined;
+      if (q?.kind === "task" && q.settled) continue;
+      due.set(w.qid, w);
+    }
+  for (const w of due.values())
+    await tellDismissed(rt, w.owner, w.ref, w.qid).catch((err) =>
+      rt.bb.log.warn(
+        `choice re-tell ${w.owner}/${w.ref}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+}
+
+/**
  * Reconcile (every tick, outside the queues): cards heal and come back.
  * - an open copy whose question was closed elsewhere closes (a lost deferred close);
  * - a worker's card whose work no longer waits on its question closes;
@@ -480,6 +529,7 @@ export async function closeChoiceByAgent(
  * - a put-off card whose time is up shows again with one push.
  */
 export async function sweepChoices(rt: Runtime, now = Date.now()): Promise<void> {
+  await retellDismissed(rt, now);
   const closedKeys = new Map<string, Choice>();
   // A card closed by the cap, or before AGT-506 with no reason, closes no copy.
   for (const s of rt.store.slugs())
@@ -506,7 +556,6 @@ export async function sweepChoices(rt: Runtime, now = Date.now()): Promise<void>
         const w = workOf(s, c);
         if (w) {
           const task = rt.store.get(w.owner)?.tasks.tasks.find((t) => t.ref === w.ref);
-          if (!task) continue;
           if (!waitsOnQuestion(task, w.qid)) {
             const q = c.from.kind === "task" ? rt.store.entry(s, c.entryId) : undefined;
             const answered = q?.kind === "task" && q.settled?.how === "answered";
@@ -514,10 +563,9 @@ export async function sweepChoices(rt: Runtime, now = Date.now()): Promise<void>
               how: "work",
               at,
             });
+            continue;
           }
-          continue;
-        }
-        if (c.from.kind === "desk" && c.entryId) {
+        } else if (c.from.kind === "desk" && c.entryId) {
           const i = entries.findIndex((e) => e.id === c.entryId);
           const reply =
             i < 0
@@ -548,7 +596,7 @@ export async function sweepChoices(rt: Runtime, now = Date.now()): Promise<void>
     for (const c of back)
       await rt.pushText(
         s,
-        `choice-later:${c.id}:${c.laterUntil}`,
+        `choice-later:${choiceKey(c)}:${c.laterUntil}`,
         chatLabels(rt.chatLanguage(s)).choice.back(short(c.question)),
       );
   }

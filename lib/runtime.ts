@@ -1611,7 +1611,7 @@ export class Runtime {
               .filter(Boolean)
               .join("\n\n"),
       pickLabel: entry.pick?.label ?? null,
-      root: rootOfEntry(slug, entry) ?? null,
+      root: rootOfEntry(this, slug, entry) ?? null,
     });
     // Each merged message keeps its own key in the input, so a reconcile finds it.
     const keyItem = built.items.find((i) => i.text.startsWith("<agents-key>"));

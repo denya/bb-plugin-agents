@@ -11,6 +11,7 @@ import {
   laterChoice,
   laterTime,
   openCardLines,
+  rootOfTurn,
   sweepChoices,
 } from "./choiceLife.ts";
 import { askChoice, consentedItems, postChoice, tapChoice } from "./choices.ts";
@@ -258,11 +259,13 @@ test("same request of the user: the other desk's card is listed and the turn may
       root: { agent: HUB, entryId: "c_other" },
     }),
   );
-  await w.say(HUB, "we have Antigravity Plus", b.entryId);
-  startTurn(w.rt.store.require(HUB).agent.frontDesk, (w.rt.store.view(HUB).at(-1) as UserEntry).id);
-  // This turn's root is its own message: list by the root of the card's request.
-  startTurn(w.rt.store.require(HUB).agent.frontDesk, msg.id);
-  const lines = openCardLines(w.rt, HUB, root).join("\n");
+  // The real path: the turn that reads the user's reply to B. The reply goes on
+  // with B's request, so Dev's card of the same request is listed.
+  const reply = await w.say(HUB, "we have Antigravity Plus", b.entryId);
+  startTurn(w.rt.store.require(HUB).agent.frontDesk, reply.id);
+  const turnRoot = rootOfTurn(w.rt, HUB);
+  expect(turnRoot).toEqual(root);
+  const lines = openCardLines(w.rt, HUB, turnRoot).join("\n");
   expect(lines).toContain(c.id);
   expect(lines).toContain("«Dev»'s, same request of the user");
   expect(lines).not.toContain(far.id);
@@ -383,4 +386,42 @@ test("«Later» on a worker's question snoozes its mark too and does not wake th
   expect(w.waiting(BUILDER)).toHaveLength(0);
   expect(w.sends.length).toBe(sends);
   expect(t.state).toBe("needs_you");
+  // Back when the time is up, with one push; the card shows again.
+  const until = Date.parse(card(w, BUILDER, c?.id as string)?.laterUntil as string);
+  await sweepChoices(w.rt, until + 1);
+  await sweepChoices(w.rt, until + 2);
+  expect(w.lines).toHaveLength(1);
+  expect(card(w, BUILDER, c?.id as string)?.laterUntil).toBeUndefined();
+  expect(card(w, BUILDER, c?.id as string)?.state).toBe("open");
+});
+
+test("a card whose work is gone closes on the sweep; a ✕ whose note failed is told again", async () => {
+  const w = await world();
+  const t = await w.work(BUILDER);
+  await w.asks(BUILDER, t, "Which branch?\nOPTIONS: main | b142");
+  const c = w.choices(BUILDER)[0];
+  w.rt.store.require(BUILDER).tasks.tasks = [];
+  await sweepChoices(w.rt);
+  expect(card(w, BUILDER, c?.id as string)?.state).toBe("closed");
+  expect(card(w, BUILDER, c?.id as string)?.closedBy?.how).toBe("work");
+
+  const t2 = await w.work(BUILDER);
+  await w.asks(BUILDER, t2, "Which folder?");
+  const c2 = w.choices(BUILDER).find((x) => x.state === "open");
+  const send = w.rt.sdk.threads.send;
+  w.rt.sdk.threads.send = (async () => {
+    throw new Error("send failed");
+  }) as unknown as typeof send;
+  await dismissChoice(w.rt, BUILDER, c2?.id as string);
+  expect(card(w, BUILDER, c2?.id as string)?.state).toBe("dismissed");
+  expect(t2.state).toBe("needs_you");
+  const q = w.rt.store.entry(BUILDER, c2?.entryId as string) as TaskEntry;
+  expect(q.settled ?? null).toBeNull();
+  w.rt.sdk.threads.send = send;
+  const before = w.sends.length;
+  await sweepChoices(w.rt);
+  expect(w.sends.length).toBe(before + 1);
+  expect(w.sends.at(-1)?.text).toContain(DISMISS_NOTE);
+  await sweepChoices(w.rt);
+  expect(w.sends.length).toBe(before + 1);
 });
