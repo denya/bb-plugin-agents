@@ -137,6 +137,7 @@ import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
 import { probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
+import { placementOf } from "./sidebarSection.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
 import {
@@ -2200,6 +2201,8 @@ export class Runtime {
   private dropFrontDesk(slug: string): void {
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.threadId) this.roles.delete(fd.threadId);
+    // AGT-467: the next chat takes the place the user gave this one.
+    if (fd.threadId) fd.prevThreadId = fd.threadId;
     fd.threadId = null;
     fd.provider = null;
     fd.generation += 1;
@@ -2237,6 +2240,8 @@ export class Runtime {
     const kept = await accessEnvironment(this, slug);
     // AGT-338 (D-031): the old file's state is read before dispatch.
     const accessPlan = kept ? null : planAccessFor(this, slug);
+    // AGT-467: a chat the user put in the list or a section is replaced in place.
+    const place = await placementOf(this.sdk, fd.prevThreadId);
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
@@ -2252,7 +2257,9 @@ export class Runtime {
         ...("sessionOptions" in fit && fit.sessionOptions
           ? { sessionOptions: fit.sessionOptions }
           : {}),
-        visibility: "hidden",
+        ...(place
+          ? { visibility: "visible" as const, sectionId: place.sectionId }
+          : { visibility: "hidden" as const }),
         title: `Agent · ${record.agent.name}`,
         pluginMetadata: { ticket, role: "front-desk", agent: slug },
         input: items,
@@ -2260,6 +2267,7 @@ export class Runtime {
       // Synchronous: the thread's events find their desk; then the file, before any other await.
       this.attachFrontDesk(slug, thread.id, thread.providerId ?? null);
       await settleAccessFolder(this, slug, thread.id, accessPlan);
+      fd.prevThreadId = null;
       this.metric(slug, { kind: "start", role: "front-desk" });
       this.awaiting.set(slug, Date.now());
       await this.store.saveAgent(slug);
@@ -5322,6 +5330,8 @@ export class Runtime {
     const accessPlan = personalWs && !fd.threadId && !kept ? planAccessFor(this, slug) : null;
     if (probe && (!(await verifyProbeMailboxAtStart(this, slug, task)) || !validProbe()))
       return returnToProbe();
+    // AGT-467: a new thread for the same work takes the place the user gave the old one.
+    const place = await placementOf(this.sdk, task.placeFrom);
     const pending = wasQueued && !task.threadId ? task.pendingTell : null;
     const proof = pending?.ownerContinuation;
     const continuation = proof ? ownerContinuationText(this, slug, task, proof) : null;
@@ -5356,13 +5366,15 @@ export class Runtime {
         // hidden first: a later hidden→visible switch may not reach an open window.
         // With "Show agents' work threads" on it starts visible and is remembered,
         // so turning the switch off hides it again (lib/workerVisibility.ts).
-        ...(task.section
-          ? { visibility: "visible" as const, sectionId: task.section.id }
-          : {
-              visibility: this.settings.showWorkerThreads
-                ? ("visible" as const)
-                : ("hidden" as const),
-            }),
+        ...(place
+          ? { visibility: "visible" as const, sectionId: place.sectionId }
+          : task.section
+            ? { visibility: "visible" as const, sectionId: task.section.id }
+            : {
+                visibility: this.settings.showWorkerThreads
+                  ? ("visible" as const)
+                  : ("hidden" as const),
+              }),
         ...(fd.threadId
           ? { parentThreadId: fd.threadId, parentNotifications: "off" as const }
           : {}),
@@ -5376,7 +5388,13 @@ export class Runtime {
       if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id, accessPlan);
       // AGT-406: the worker's turns never push by themselves; Agents does.
       void quietThread(this, thread.id, "worker");
-      if (!task.section && this.settings.showWorkerThreads)
+      // AGT-467: started under the chat (so it gets the chat's folder), then moved
+      // out to where the user had put the thread it replaces.
+      if (place && fd.threadId)
+        await this.sdk.threads
+          .update({ threadId: thread.id, parentThreadId: null })
+          .catch((e) => this.bb.log.warn(`keep moved worker's place: ${errMessage(e)}`));
+      if (!place && !task.section && this.settings.showWorkerThreads)
         await rememberRevealed(this, thread.id).catch((e) =>
           this.bb.log.warn(`remember shown worker: ${errMessage(e)}`),
         );
@@ -5775,6 +5793,7 @@ export class Runtime {
     task.spawnTicket = null;
     task.spawnTicketAt = null;
     task.handover = null;
+    task.placeFrom = null;
     this.roles.set(threadId, { slug, role: "worker", ref: task.ref });
     try {
       const thread = await this.sdk.threads.get({ threadId });

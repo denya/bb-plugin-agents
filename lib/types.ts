@@ -27,6 +27,8 @@ export interface PendingReset {
 
 export interface FrontDesk {
   threadId: string | null;
+  /** AGT-467: the replaced chat; the next one takes the place the user gave it. */
+  prevThreadId?: string | null;
   spawnTicket: string | null;
   spawnTicketAt: string | null;
   generation: number;
@@ -531,6 +533,8 @@ export interface Task {
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
   languageRetried?: number;
   revision: number;
+  /** AGT-467: the thread this one replaces; its new thread takes the place the user gave the old. */
+  placeFrom?: string | null;
   eventCursor: number;
   needsYou: NeedsYou | null;
   result: TaskResult | null;

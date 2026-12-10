@@ -64,6 +64,7 @@ export function revive(
   if (change.modelLabel) task.modelLabel = change.modelLabel;
   if (change.reasoning !== undefined) task.reasoning = change.reasoning;
   if (change.newThread) {
+    if (task.threadId) task.placeFrom = task.threadId;
     task.threadId = null;
     task.eventCursor = 0;
     task.state = "queued";

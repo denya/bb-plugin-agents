@@ -17,6 +17,8 @@ export interface WorkerFacts {
   visibility?: string | null;
   archivedAt?: number | string | null;
   sectionId?: string | null;
+  /** AGT-467: a thread the user moved out from under its agent's chat stays where it is. */
+  parentThreadId?: string | null;
 }
 
 export interface VisibilityPlan {
@@ -59,7 +61,9 @@ export function planVisibility(
   }
   const hide = revealed.filter((id) => {
     const w = byId.get(id);
-    return !!w && w.visibility === "visible" && !w.sectionId;
+    return (
+      !!w && w.visibility === "visible" && !w.sectionId && w.parentThreadId !== null // AGT-467
+    );
   });
   // AGT-325: a thread the switch showed and the user hid since is kept as hand-hidden.
   const hidByHand = revealed.filter((id) => {

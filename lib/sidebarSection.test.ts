@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import { ensureSidebarSection, resolveSidebarSection } from "./sidebarSection.ts";
+import { ensureSidebarSection, resolveSidebarSection, userPlacement } from "./sidebarSection.ts";
 import { startTask, tellTask } from "./tasks.ts";
 
 const sections = [
@@ -146,4 +146,95 @@ test("tell with an unknown section sends nothing", async () => {
   ).rejects.toThrow(/No sidebar section/);
   expect(updates).toHaveLength(0);
   expect(sends).toHaveLength(0);
+});
+
+test("AGT-467: a shown top-level thread keeps its place, Threads included", () => {
+  expect(
+    userPlacement({ parentThreadId: null, visibility: "visible", sectionId: "sec_a" }),
+  ).toEqual({ sectionId: "sec_a" });
+  expect(userPlacement({ parentThreadId: null, visibility: "visible", sectionId: null })).toEqual({
+    sectionId: null,
+  });
+  expect(userPlacement({ parentThreadId: null, visibility: "hidden", sectionId: "sec_a" })).toBe(
+    null,
+  );
+  expect(
+    userPlacement({ parentThreadId: "thr_desk", visibility: "visible", sectionId: null }),
+  ).toBe(null);
+  expect(userPlacement(null)).toBe(null);
+});
+
+test("AGT-467: a tell with the same section again does not move the thread back", async () => {
+  const { rt, updates, sends } = await setup();
+  const { ref } = await startTask(rt, "s", { ...brief, section: "Clients General" });
+  const task = rt.store.task("s", ref);
+  if (!task) throw new Error("no task");
+  task.threadId = "thr_w1";
+  task.state = "running";
+  updates.length = 0;
+  await tellTask(rt, "s", { ref, message: "go on", mode: "queue", section: "Clients General" });
+  expect(updates.filter((u) => "sectionId" in u)).toEqual([]);
+  expect(sends).toHaveLength(1);
+});
+
+test("AGT-467: a new worker thread for the same work takes the place the user gave the old one", async () => {
+  const { rt, spawns, updates } = await setup();
+  rt.sdk.threads.get = (async ({ threadId }: { threadId: string }) => ({
+    id: threadId,
+    status: "idle",
+    parentThreadId: null,
+    visibility: "visible",
+    sectionId: threadId === "thr_old" ? null : "sec_x",
+  })) as typeof rt.sdk.threads.get;
+  const { ref } = await startTask(rt, "s", brief);
+  const task = rt.store.task("s", ref);
+  if (!task) throw new Error("no task");
+  task.placeFrom = "thr_old";
+  task.threadId = null;
+  task.state = "queued";
+  spawns.length = 0;
+  await rt.spawnWorker("s", task, true);
+  expect(spawns[0]?.visibility).toBe("visible");
+  expect(spawns[0]?.sectionId).toBeNull();
+  expect(task.placeFrom).toBeNull();
+  expect(updates.some((u) => u.parentThreadId === null)).toBe(
+    rt.store.require("s").agent.frontDesk.threadId !== null,
+  );
+});
+
+test("AGT-467: a replaced agent chat the user put in a section starts there, not hidden", async () => {
+  const { rt, spawns } = await setup();
+  rt.sdk.threads.get = (async ({ threadId }: { threadId: string }) => ({
+    id: threadId,
+    status: "idle",
+    parentThreadId: null,
+    visibility: threadId === "thr_fd_old" ? "visible" : "hidden",
+    sectionId: "sec_alpha00001",
+  })) as typeof rt.sdk.threads.get;
+  const fd = rt.store.require("s").agent.frontDesk;
+  fd.threadId = "thr_fd_old";
+  rt.forgetFrontDesk("s");
+  expect(fd.prevThreadId).toBe("thr_fd_old");
+  const entry = await rt.store.append("s", {
+    kind: "user",
+    text: "go",
+    clientKey: "ck_aaaaaaaaaaaaaaab",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  const desk = rt.deskModel("s", null);
+  const spawnDesk = (
+    rt as unknown as { spawnFrontDesk: (...a: unknown[]) => Promise<void> }
+  ).spawnFrontDesk.bind(rt);
+  await spawnDesk("s", entry, [{ type: "text", text: "go", mentions: [] }], desk);
+  expect(spawns.at(-1)).toMatchObject({ visibility: "visible", sectionId: "sec_alpha00001" });
+  expect(fd.prevThreadId).toBeNull();
 });
