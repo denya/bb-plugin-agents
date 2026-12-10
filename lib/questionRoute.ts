@@ -214,19 +214,53 @@ export function userAnswerOf(
   rt: Runtime,
   holder: string,
   userWords: string | undefined,
+  /** When the question reached its holder: only a later message of the user answers it. */
+  after: string,
   now = Date.now(),
 ): UserSaid | null {
+  const later = (ts: string) => Date.parse(ts) > Date.parse(after);
   if (userWords?.trim()) {
     const hit = userMessageWith(rt, holder, userWords, now);
     if (!hit) throw new Error(NO_USER_MESSAGE);
+    // Security AGT-471 (high): an older message, about something else, never answers a later question.
+    if (!later(hit.user.ts))
+      throw new Error(
+        "That message of the user is older than this question, so it does not answer it. Ask the user, then answer with their new words.",
+      );
     return { text: hit.user.text, ts: hit.user.ts, agent: holder };
   }
   const e = turnEntry(rt, holder);
   if (e && userCommandTurn(rt, holder)) {
     const text = runText(rt, holder, e, true);
-    if (text.trim()) return { text, ts: e.ts, agent: holder };
+    if (text.trim() && later(e.ts)) return { text, ts: e.ts, agent: holder };
   }
-  return userSourceOfTurn(rt, holder);
+  return relayedUserAnswer(rt, holder, after);
+}
+
+/**
+ * The user's quoted words in the running turn that may answer `task`'s plain
+ * question only the user answers (D-090 §4): a clean request's own quote,
+ * newer than the question. tellRoute and tellAsUserAnswer use this one test.
+ */
+export function relayedQuestionAnswer(rt: Runtime, slug: string, task: Task): UserSaid | null {
+  const q = task.needsYou;
+  if (!q || q.type !== "question" || q.interactionId || q.dismissedAt) return null;
+  // The question's own time: its entry in the owner's chat, else when it was routed.
+  const asked = (q.entryId && rt.store.entry(slug, q.entryId)?.ts) || q.askedOfAt || q.since;
+  return asked ? relayedUserAnswer(rt, slug, asked) : null;
+}
+
+/**
+ * The user's words quoted in the running turn's request, for D-090: only a
+ * clean request's own quote (never a worker's quote of the message that
+ * started its work, Security AGT-471 high), written after `after`.
+ */
+export function relayedUserAnswer(rt: Runtime, slug: string, after: string): UserSaid | null {
+  const e = turnEntry(rt, slug);
+  if (e?.sender.kind !== "agent" || e.sender.userSourceWork) return null;
+  const src = userSourceOfTurn(rt, slug);
+  if (!src || !(Date.parse(src.ts) > Date.parse(after))) return null;
+  return src;
 }
 
 /**
@@ -347,7 +381,10 @@ export async function answerQuestion(
   const { held, said } = await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
     // D-090: the user's own words, found by the plugin (a bad userWords throws here).
-    return { held: h, said: h && !h.edit ? userAnswerOf(rt, holder, args.userWords) : null };
+    return {
+      held: h,
+      said: h && !h.edit ? userAnswerOf(rt, holder, args.userWords, h.at) : null,
+    };
   });
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
   const asked = () => rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
@@ -677,7 +714,7 @@ export async function tellAsUserAnswer(
     q.dismissedAt
   )
     return null;
-  const said = userSourceOfTurn(rt, slug);
+  const said = relayedQuestionAnswer(rt, slug, task);
   if (!said) return null;
   const at = { revision: task.revision, id: q.questionId };
   const u = await rt.store.outside(slug, () => userWordsAnswer(rt, slug, task.title, q.text, said));

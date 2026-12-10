@@ -415,7 +415,7 @@ export function userAnswerPrompt(c: QuestionCheckContext): string {
     "You check whether a user's own chat message answers a question that their worker asked. Do not use any tools. Read only what is below and answer with one JSON object, nothing else:",
     '{"ok": true} or {"ok": false, "reason": "<one short sentence, in the language of the question>"}',
     "",
-    "Say ok: true if the message gives the decision or the facts the question asks for (a yes, a no, a choice, an instruction about this matter), even in few words. Say ok: false if the message is about something else, asks a question back, or leaves the decision open.",
+    "Say ok: true only if the message is plainly a reply to this very question and decides it (a yes, a no, a choice, an instruction about this matter), even in few words. Say ok: false if it is about something else, could equally answer another matter (a bare «go on» or «ok» with nothing tying it to this question counts as tied only when the question is the only thing it can refer to), asks a question back, or leaves the decision open. When unsure, say ok: false.",
     "",
     f.intro,
     f.open,

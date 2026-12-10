@@ -57,7 +57,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-270 (SPEC v4): twenty cover the ban check: commands by code, free text by
 // one narrow model call, its failure policy, and what still stops (people,
 // payments, publications, deletes).
-const TEST_CEILING = 1746;
+// AGT-471 (Security's highs): two more: an older user message, a worker's relayed quote.
+const TEST_CEILING = 1748;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

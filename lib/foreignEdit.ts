@@ -16,12 +16,11 @@ import {
   delegateWorkOfTurn,
   requesterOfTurn,
   requestersOf,
-  userSourceOfTurn,
 } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
 import { ownerContinuationOfTurn, protectedReply } from "./ownerContinuation.ts";
 import { syncSessionMode } from "./permission.ts";
-import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
+import { CARD_DENY_MS, hopsAbove, relayedQuestionAnswer } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import type { HeldQuestion, ProposedEdit, Task, TaskState } from "./types.ts";
@@ -53,11 +52,7 @@ export function tellRoute(
   if (!x) return "direct";
   // AGT-471 (D-090): the user's own words quoted in this request may answer a
   // plain question only the user answers (tellAsUserAnswer); never a card.
-  const userAnswers =
-    !!task?.needsYou &&
-    task.needsYou.type === "question" &&
-    !task.needsYou.interactionId &&
-    userSourceOfTurn(rt, slug) !== null;
+  const userAnswers = !!task && relayedQuestionAnswer(rt, slug, task) !== null;
   if (task && protectedReply(task) && !userAnswers)
     return {
       refuse: `${why}: that work waits on the user's own answer (money, messages to people, privacy or a card). Only the user answers it.`,
