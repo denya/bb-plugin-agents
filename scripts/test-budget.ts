@@ -27,7 +27,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-459: one covers the --brief-file folder, type and size guard.
 // AGT-459: one covers the --brief-file folder, type and size guard; AGT-460 one
 // covers a blocked or outside-changed routine, which only the user unblocks.
-const TEST_CEILING = 1661;
+// covers a blocked or outside-changed routine, which only the user unblocks;
+// AGT-461 one keeps the denylist secret out of every step that installs packages.
+const TEST_CEILING = 1662;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
