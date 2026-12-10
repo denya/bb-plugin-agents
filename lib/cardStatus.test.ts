@@ -11,7 +11,7 @@ import {
 } from "./cardStatus.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
-import { closeTask, startTask } from "./tasks.ts";
+import { closeTask, doneStep, startTask } from "./tasks.ts";
 
 const board = new Map<string, string>();
 const updates: { key: string; status: CardStatus }[] = [];
@@ -129,6 +129,16 @@ test("start → In Progress, result → In Review, close of delivered work → D
   await cardMovesSettled();
   expect(board.get("AGT-7")).toBe("done");
   expect(updates.map((u) => u.status)).toEqual(["in_progress", "in_review", "done"]);
+  // Done on the user's step card (AGT-442) accepts the work too.
+  board.set("AGT-6", "in_progress");
+  const step = await lifecycle(rt, "AGT-6");
+  step.task.state = "needs_you";
+  step.task.needsYou = { type: "step", text: "Pay the fee." } as NonNullable<
+    typeof step.task.needsYou
+  >;
+  await doneStep(rt, "ops", step.task.ref);
+  await cardMovesSettled();
+  expect(board.get("AGT-6")).toBe("done");
 });
 
 test("failed work and its close leave the status; a hand move stands until the next event", async () => {

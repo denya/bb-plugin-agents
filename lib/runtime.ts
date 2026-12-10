@@ -3601,6 +3601,12 @@ export class Runtime {
 
   private async onWorkerOutcome(slug: string, task: Task, o: TurnOutcome): Promise<void> {
     await this.refreshTaskEnvironment(task);
+    // AGT-376 (1): a use without the browser came while this turn ran: the
+    // place is let go now that the turn holding the tab has ended.
+    if (task.dropBrowserAfterTurn) {
+      delete task.dropBrowserAfterTurn;
+      delete task.computer;
+    }
     const threadId = task.threadId as string;
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
     let terminal = true;

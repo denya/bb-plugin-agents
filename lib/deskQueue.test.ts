@@ -463,6 +463,45 @@ test("the same work is not queued twice, and the queue holds at most MAX_QUEUED"
   );
 });
 
+// AGT-376 (3a): the user's own message is never turned away by the queue's length.
+test("a start from the user's own turn passes a full queue", async () => {
+  const { startTask, MAX_QUEUED } = await import("./tasks.ts");
+  const { rt } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        models: async () => ({ models: [], modelLoadError: null }),
+        list: async () => [],
+      },
+    },
+  );
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
+  const where = { mode: "scratch" as const };
+  const kind = "text" as const;
+  for (let i = 0; i < MAX_QUEUED; i++)
+    await startTask(rt, "s", { title: `Other ${i}`, brief: "x", where, kind });
+  const entry = await rt.store.append("s", {
+    kind: "user",
+    text: "And check the invoice.",
+    clientKey: "vm_ccccccccccccc376",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  if (!entry) throw new Error("append failed");
+  startTurn(rt.store.require("s").agent.frontDesk, entry.id);
+  const out = await startTask(rt, "s", { title: "Invoice", brief: "Check it.", where, kind });
+  expect(["queued", "starting"]).toContain(out.state);
+  expect(rt.store.require("s").tasks.tasks.length).toBe(MAX_QUEUED + 1);
+});
+
 // AGT-297: a row the plugin did not write (typed straight into the desk thread in
 // BB) is the user's own: it is sent, never dropped. A row with no time waits.
 test("a stranded unknown row is sent, a stranded wake is dropped, a row with no time waits", async () => {

@@ -41,7 +41,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-468: five cover the agent's home folder (fallbacks, shared planning and the
 // writer lock, a handover from elsewhere, routine lineage, a fresh start and a
 // continuation of older work).
-const TEST_CEILING = 1697;
+// AGT-376: four cover the browser kept until the turn ends, a note held for an old
+// thread, and the user's word passing the queue and the worker limit.
+const TEST_CEILING = 1701;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
