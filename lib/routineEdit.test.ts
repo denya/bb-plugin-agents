@@ -18,7 +18,7 @@ import {
   settleRun,
   sweepRoutines,
 } from "./routines.ts";
-import { panelRoutineSave, routinesView } from "./routines-view.ts";
+import { allRoutines, panelRoutineSave, routinesView } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
 import type { UserEntry } from "./types.ts";
 
@@ -116,6 +116,13 @@ describe("routines.save", () => {
     const ids = await seed(rt);
     const { cron } = ids;
     const view = rpcContract["routines.list"].output.parse(await routinesView(rt, "s", NOW));
+    // Settings → Agents reads the same rows.
+    const all = rpcContract["routines.all"].output.parse(await allRoutines(rt, NOW));
+    expect(all.groups[0]?.routines[0]?.schedule).toEqual({
+      type: "cron",
+      cron: "0 9 * * 1-5",
+      timezone: TZ,
+    });
     expect(view.routines.map((r) => r.schedule)).toEqual([
       { type: "cron", cron: "0 9 * * 1-5", timezone: TZ },
       { type: "interval", everyMinutes: 120 },
