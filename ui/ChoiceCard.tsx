@@ -72,7 +72,8 @@ export function ChoiceCard({
               key={i}
               size="sm"
               variant={o.consent || i === 0 ? "default" : "outline"}
-              className="min-h-9 max-w-full whitespace-normal break-words text-left [@media(pointer:coarse)]:min-h-11"
+              // A long label wraps: the button grows with it (size sm is a fixed h-8).
+              className="h-auto min-h-9 max-w-full whitespace-normal break-words py-2 text-left [@media(pointer:coarse)]:min-h-11"
               disabled={!open}
               onClick={() => void tap(i)}
             >
