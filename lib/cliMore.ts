@@ -399,9 +399,11 @@ export async function refuseFromAgentWork(
     });
   }
   if (target && threadId && pluginThread(rt, threadId)) {
-    if (!words && superThread(rt, threadId, target)) return undefined;
     const ok = userConsent(rt, threadId, target, words);
     if (ok) return ok;
+    // A super delegate's thread changes the target as the user would; words that
+    // miss never take that exit away (AGT-480 live case, 10.12).
+    if (superThread(rt, threadId, target)) return undefined;
     // Owner 02.12 (P0): any agent configures any agent on the user's own command.
     const own = userConsent(rt, threadId, null, words);
     if (own) return own;

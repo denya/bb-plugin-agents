@@ -318,3 +318,32 @@ test("10: every consent refusal names --user-words; a proof-A notice quotes the 
   const at = w.store.entry(CASES, said)?.ts.slice(0, 16).replace("T", " ") ?? "";
   expect(consentNote(ok)).toContain(`On the user's message of ${at} UTC: «${SAID}»`);
 });
+
+// Live case, 10.12 (AGT-480): CEO's worker began on the user's own message (add a skill
+// to another agent); CEO then told it, from a turn that was not the user's, to re-add
+// the same skill from a permanent folder, and the worker's --user-words missed. The old
+// gate refused although CEO is that agent's super delegate. Now it passes with no new
+// message from the user.
+test("AGT-480 replay: a follow-up from the agent's own wake passes without a new message", async () => {
+  const w = await world();
+  const said = "Запиши агенту Cases в роль и скиллы: гипотезы проверяй на синтетических данных";
+  const words = "гипотезы проверяй на синтетических данных";
+  const first = await userTurn(w.store, CHIEF, said);
+  const thr = await workOf(w.store, CHIEF, CHIEF, { turn: first });
+  expect((await refuseFromAgentWork(w.rt, thr, "Skills", CASES))?.path).toBe("turn");
+  // CEO's follow-up from a wake nulls the instruction turn.
+  const task = w.store.require(CHIEF).tasks.tasks.at(-1) as unknown as Record<string, unknown>;
+  task.tellTurn = null;
+  task.lastTellHash = "h1";
+  await expect(refuseFromAgentWork(w.rt, thr, "Skills", CASES)).resolves.toBeUndefined();
+  await expect(
+    refuseFromAgentWork(w.rt, thr, "Skills", CASES, "переподключи из постоянной папки"),
+  ).resolves.toBeUndefined();
+  const ok = await refuseFromAgentWork(w.rt, thr, "Skills", CASES, words);
+  expect(ok?.path).toBe("words");
+  expect(ok?.user?.text).toBe(said);
+  // No super delegate: refused without words; its own chat holds the user's words.
+  await updateAgent(w.rt, { slug: CASES, superDelegates: [] });
+  await expect(refuseFromAgentWork(w.rt, thr, "Skills", CASES)).rejects.toThrow(REFUSED);
+  expect((await refuseFromAgentWork(w.rt, thr, "Skills", CASES, words))?.path).toBe("words");
+});
