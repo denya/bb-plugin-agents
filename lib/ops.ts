@@ -1102,7 +1102,8 @@ export interface TaskView {
 export function whereLabel(t: Task, projectName: (id: string) => string | null): string {
   switch (t.where.mode) {
     case "scratch":
-      return "scratch workspace";
+      // AGT-468: work without a place runs in the agent's home folder when it has one.
+      return t.placeFolders?.[0] ? `in ${scrub(t.placeFolders[0])}` : "scratch workspace";
     case "read":
       return `reads ${scrub(t.where.path)}`;
     case "edit":

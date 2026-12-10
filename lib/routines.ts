@@ -23,6 +23,7 @@ import {
   wakeTask,
   workInstructionTurn,
 } from "./exchange.ts";
+import { homeFolder, homeMode } from "./home.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256, wakeRefOf } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import { pauseReason } from "./pause.ts";
@@ -1966,7 +1967,11 @@ async function routineTask(
     { slug },
   );
   if ("error" in choice) throw new PermanentStartError(choice.error);
-  const planned = await rt.planWhere(where);
+  // AGT-468: the run's own agent is the routine's agent: its home folder counts.
+  const planned = await rt.planWhere(
+    where,
+    homeMode(where) ? await homeFolder(rt, slug, slug) : null,
+  );
   if (typeof planned === "string") throw new Error(planned);
   // A browser routine gets the agent's own place, like a computer task; no VM: the run fails plainly.
   let place: PlaceForTask | null = null;
