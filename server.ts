@@ -27,11 +27,14 @@ import {
 } from "./lib/bindings.ts";
 import { readCardPreview } from "./lib/cardComment.ts";
 import {
+  consentNote,
+  consentRefused,
+  consentWhere,
   moreCommands,
   refuseCreateFromRoutine,
   refuseFromAgentWork,
-  userApprovedChange,
-  userCommandBehind,
+  userConsent,
+  userWords,
 } from "./lib/cliMore.ts";
 import { runClock, untilAborted } from "./lib/clock.ts";
 import { gatewayKey, openaiDecisionKey } from "./lib/decisionMaker.ts";
@@ -185,6 +188,15 @@ import {
   workerDefaultOf,
 } from "./lib/workerModel.ts";
 import { syncWorkerVisibility } from "./lib/workerVisibility.ts";
+
+/** AGT-479 (D-094): the user's words for a gate only the user opens, from any turn. */
+const USER_WORDS_PARAM = z
+  .string()
+  .max(300)
+  .optional()
+  .describe(
+    "When the user already agreed in your chat (or the chat of your super delegate) in the last 24 h: at least 20 characters of that message word for word, or their whole short reply («да»). The plugin finds and quotes it; never ask the user to write again.",
+  );
 
 export { rpcContract };
 
@@ -1137,13 +1149,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe("The tool or service these entries are for, e.g. Obsidian"),
       cli: z.string().max(80).optional().describe("Named CLI recipe: gh, wrangler, or gws"),
       reason: z.string().min(1).max(300),
+      userWords: USER_WORDS_PARAM,
     }),
     // AGT-331 v3.1 (D-030): the plugin checks who asked and records the quote itself.
     run: async (slug, args) => {
       const threadId = store.require(slug).agent.frontDesk.threadId;
-      const proof =
-        args.cli !== undefined && threadId ? userApprovedChange(rt, threadId, slug) : null;
-      return deskGrantAccess(rt, slug, args, proof?.user?.text);
+      // AGT-479 (D-094): with userWords, the user's message proves the grant from any turn.
+      const proof = threadId ? userConsent(rt, threadId, slug, args.userWords) : null;
+      return deskGrantAccess(rt, slug, args, proof);
     },
   });
   tool({
@@ -1780,8 +1793,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe("probe-resume: check what came meanwhile as one batch (at most one run)"),
+      userWords: USER_WORDS_PARAM,
     }),
-    run: (slug, { agent, catchUp, ...args }) => {
+    run: (slug, { agent, catchUp, userWords, ...args }) => {
       // AGT-360 (D-044): a probe pause harms nothing, so any turn may set it (R23);
       // resume needs the user's own message, proven by the plugin.
       // AGT-353: the classifier's access to a probe's sources is the user's grant;
@@ -1790,25 +1804,36 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         const on = args.action === "probe-approve";
         return onRoutinesOf(rt, slug, agent, false, async (target) => {
           const desk = store.require(slug).agent.frontDesk.threadId;
-          if (on && !(desk && userApprovedChange(rt, desk, target)))
+          const proof = on && desk ? userConsent(rt, desk, target, userWords) : null;
+          if (on && !proof)
             throw new Error(
-              "Only the user lets the classifier read a probe's chats, in their own message. Ask them, naming the model's vendor.",
+              `Only the user lets the classifier read a probe's chats. ${consentRefused(consentWhere(rt, target))}`,
             );
-          return setProbeApproval(rt, target, args.id, on, "all");
+          return setProbeApproval(
+            rt,
+            target,
+            args.id,
+            on,
+            "all",
+            Date.now(),
+            undefined,
+            consentNote(proof),
+          );
         });
       }
       if (args.action === "probe-pause" || args.action === "probe-resume") {
         const resume = args.action === "probe-resume";
         return onRoutinesOf(rt, slug, agent, false, async (target) => {
           const desk = store.require(slug).agent.frontDesk.threadId;
-          const proven = desk ? userApprovedChange(rt, desk, target) : null;
+          const proven = desk ? userConsent(rt, desk, target, userWords) : null;
           if (resume && !proven)
             throw new Error(
-              "Only the user resumes a probe, in their own message. Tell them it is paused and how to resume it (the routine's row, or their own message).",
+              `Only the user resumes a probe. ${consentRefused(consentWhere(rt, target))}`,
             );
           return setProbePause(rt, target, args.id, !resume, {
             by: proven ? "user" : "agent",
             ...(catchUp ? { catchUp: true } : {}),
+            ...(resume && proven ? { proof: consentNote(proven) } : {}),
           });
         });
       }
@@ -2305,6 +2330,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             path: { type: "string", repeatable: true, description: "Bound folder (repeatable)" },
             section: { type: "string", description: "Section name (see bb agents sections)" },
             emoji: { type: "string", description: "One emoji as the picture" },
+            "user-words": userWords,
             json,
           },
           run: async ({ positionals, options }, ctx) => {
@@ -2319,10 +2345,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             if (ctx.threadId && pluginThread(rt, ctx.threadId)) {
               if (
                 ((options.project ?? []).length || (options.path ?? []).length) &&
-                !userCommandBehind(rt, ctx.threadId)
+                !userConsent(rt, ctx.threadId, null, options["user-words"])
               )
                 throw new PluginCliError(
-                  "From an agent's thread a new agent starts with no bound folders or projects unless the user's own message in that agent's chat asked for it; the user binds them in its settings.",
+                  `From an agent's thread a new agent starts with no bound folders or projects unless the user's own message asked for it. ${consentRefused("your agent")}`,
                   { code: "forbidden" },
                 );
               const team = rt.settings.pluginTeam

@@ -68,7 +68,8 @@ import { testPlan } from "./test-area.ts";
 // question on the tell path too; the relay counts after the id reached its holder), the two
 // parallel pairs, and a holder other than the agent the user wrote to.
 // AGT-270 (real-Claude check, 10.12): one more: our own agent-talk tools are no message to a person.
-const TEST_CEILING = 1766;
+// AGT-479 (D-094): thirteen more: one proof of the user's consent.
+const TEST_CEILING = 1779;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

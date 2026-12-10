@@ -17,7 +17,7 @@ import { ALLOW_WARNING, accessFilePath, mergeAccess, readAccessFile } from "./ac
 import { ACCESS_RECIPES, deskGrantAccess, GRANT_REFUSED } from "./accessGrant.ts";
 import { bookOf, startupAccess, syncAccess } from "./accessRuntime.ts";
 import { forgetTaint, markReadOthers } from "./ask.ts";
-import { moreCommands, userApprovedChange } from "./cliMore.ts";
+import { moreCommands, userConsent } from "./cliMore.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
@@ -113,8 +113,8 @@ test("AGT-332 a front desk recipe requires the owner to name it in a proven turn
   const { rt, file } = await world();
   const threadId = rt.store.require(T).agent.frontDesk.threadId as string;
   const apply = (cli: string) => {
-    const quote = userApprovedChange(rt, threadId, T)?.user?.text;
-    return rt.store.run(T, () => deskGrantAccess(rt, T, { cli, reason: "test" }, quote));
+    const proof = userConsent(rt, threadId, T);
+    return rt.store.run(T, () => deskGrantAccess(rt, T, { cli, reason: "test" }, proof));
   };
   const same = unchanged(file);
   startTurn(rt.store.require(T).agent.frontDesk, "wake:t_abc123:1");

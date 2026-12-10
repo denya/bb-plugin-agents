@@ -6,9 +6,13 @@ import {
   BIND_COMMAND_FRESH_MS,
   refuseCreateFromRoutine,
   refuseOtherAgentSetup,
-  userCommandBehind,
+  userConsent,
 } from "./cliMore.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+
+// AGT-479 (D-094): the agent's own setup gates call userConsent with no target.
+const userCommandBehind = (rt: Parameters<typeof userConsent>[0], t: string, now?: number) =>
+  !!userConsent(rt, t, null, undefined, now);
 
 test("an agent's front desk or direct worker may create an agent; a routine run may not", async () => {
   const { rt } = await fakeRuntime({});
@@ -132,18 +136,29 @@ test("worker: binds on the user's recent message behind its work; otherwise refu
   const t = r.tasks.tasks.at(-1) as unknown as Record<string, unknown>;
   t.turn = said;
   expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
-  expect(userCommandBehind(rt, "thr_w", at + BIND_COMMAND_FRESH_MS + 1)).toBe(false);
+  // AGT-479 (D-094): the work's latest instruction counts for 24 h, not 6.
+  expect(userCommandBehind(rt, "thr_w", at + BIND_COMMAND_FRESH_MS + 1)).toBe(true);
+  expect(userCommandBehind(rt, "thr_w", at + 24 * HOUR + 1)).toBe(false);
   // Security's review of 0.4.7: work started in a later wake turn does not
   // count the user's other messages; only the one that started it.
   t.turn = "wake:t_xxxxxx:1";
   expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(false);
   t.turn = said;
+  // AGT-479 (D-094): any work, also another agent's ask, on the user's message behind it.
   for (const [k, v] of [
-    ["startTainted", true],
     ["startOrigin", "say"],
     ["startOrigin", "thread"],
     ["exchange", { id: "x1", asker: "other", depth: 1, chain: ["other"], origin: "user" }],
     ["exchange", { id: "x2", asker: "s", depth: 1, chain: ["s"], origin: "user", tainted: true }],
+  ] as const) {
+    t[k] = v;
+    expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
+    delete t[k];
+  }
+  for (const [k, v] of [
+    ["startTainted", true],
+    ["startOrigin", "routine"],
+    ["exchange", { id: "x3", asker: "other", depth: 1, chain: ["other"], origin: "routine" }],
     ["fromRoutine", true],
     ["routine", { id: "rt_x", run: "rr_x", rev: 1, title: "x", report: "when-something" }],
   ] as const) {
@@ -162,7 +177,7 @@ test("AGT-230: another agent is set up from the front desk on the user's own tur
   const said = await userTurn(store, "s", "set up PR");
   r.tasks.tasks.push({
     ...(r.tasks.tasks[0] ?? {}),
-    ref: "t_w8",
+    ref: "t_www008",
     threadId: "thr_w8",
     routine: null,
     turn: said,
@@ -170,13 +185,13 @@ test("AGT-230: another agent is set up from the front desk on the user's own tur
   expect(() => refuseOtherAgentSetup(rt, "thr_w8", "pr", "Notes")).not.toThrow();
   r.tasks.tasks.push({
     ...(r.tasks.tasks[0] ?? {}),
-    ref: "t_w9",
+    ref: "t_www009",
     threadId: "thr_w9",
     routine: null,
-    turn: "wake:t_w8:1",
+    turn: "wake:t_www008:1",
   } as never);
   expect(() => refuseOtherAgentSetup(rt, "thr_w9", "pr", "Notes")).toThrow(/plugin's own threads/);
-  startTurn(r.agent.frontDesk, "wake:t_w9:1");
+  startTurn(r.agent.frontDesk, "wake:t_www009:1");
   expect(() =>
     refuseOtherAgentSetup(rt, r.agent.frontDesk.threadId as string, "pr", "Notes"),
   ).toThrow(/plugin's own threads/);

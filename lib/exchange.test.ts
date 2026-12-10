@@ -1687,7 +1687,9 @@ test("AGT-231: from a turn that is not the user's, userWords quotes the user's m
   expect(
     await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "x", userWords: "разрешаю" }),
   ).toMatchObject({ refused: expect.stringContaining("at least 20 characters") });
-  // A turn that read someone else's text cannot point at the user's words.
+  // AGT-479 (D-094): a turn that read someone else's text may point at the user's
+  // words; the request goes out tainted, the quote rides with it, and the receiver
+  // never reads it as the user's (no rule, no approval, no question only the user answers).
   markTainted(rt, "sandbox-a");
   expect(
     await ask(rt, "sandbox-a", {
@@ -1695,7 +1697,18 @@ test("AGT-231: from a turn that is not the user's, userWords quotes the user's m
       request: "x",
       userWords: "сохрани это правило у Security",
     }),
-  ).toMatchObject({ refused: expect.stringContaining("read someone else's text") });
+  ).toEqual({ state: "sent" });
+  const inC = lastUser(rt, "sandbox-c");
+  expect(inC.text).toContain(said);
+  expect(inC.text).toContain("pointed at from a turn that read other text");
+  const xc = inC.sender.kind === "agent" ? inC.sender : null;
+  expect(xc?.exchange?.tainted).toBe(true);
+  expect(xc?.userSource?.text).toBe(said);
+  expect((xc as { userSourceWork?: boolean } | null)?.userSourceWork).toBeUndefined();
+  runTurn(rt, "sandbox-c", inC.id);
+  expect(userSourceOfTurn(rt, "sandbox-c")).toBeNull();
+  expect(mayCheckApproval(rt, "sandbox-c")).toBe(false);
+  expect(exchangeRefusal(rt, "sandbox-c", "agents_remember", { target: "note" })).not.toBeNull();
 });
 
 test("AGT-306: a delegated routine saves on the first ask using the automatically quoted user message", async () => {

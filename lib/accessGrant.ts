@@ -224,8 +224,11 @@ export const ACCESS_RECIPES: Record<
   { hosts?: string[]; dirs?: string[]; machLookup?: string[] }
 > = {};
 
+/** AGT-479: the plugin's proof of the user's consent (UserApproval in lib/cliMore.ts). */
+type ConsentProof = { path: string; user: { text: string } | null };
+
 export const GRANT_REFUSED =
-  "Only the user's own message can add access. Ask them once (yes/no); their yes adds it.";
+  "Only the user's own message can add access. If they already agreed in your chat in the last 24 h, pass userWords (20+ characters of that message word for word, or their whole short reply); if not, ask them once (yes/no).";
 
 const QUOTE_MAX = 300;
 
@@ -239,7 +242,11 @@ export function grantOrigin(
   rt: Runtime,
   slug: string,
   input: Omit<GrantInput, "reason" | "userQuote">,
+  proof?: ConsentProof | null,
 ): { source: "user-named" | "recipe"; quote: string | null } | { refuse: string } {
+  // AGT-479 (D-094): the user's words, found and quoted by the plugin, count in any turn.
+  if (proof?.path === "words" && proof.user)
+    return { source: "user-named", quote: proof.user.text.slice(0, QUOTE_MAX) };
   if (isTainted(rt, slug) || readOthersInTurn(rt, slug)) return { refuse: GRANT_REFUSED };
   const entry = turnEntry(rt, slug);
   const text = (entry?.text ?? "").slice(0, QUOTE_MAX);
@@ -280,19 +287,19 @@ export async function deskGrantAccess(
   rt: Runtime,
   slug: string,
   input: Omit<GrantInput, "userQuote" | "allow"> & { cli?: string | undefined },
-  proof?: string | null,
+  proof?: ConsentProof | null,
 ): Promise<string> {
   if (input.cli !== undefined) {
     if (input.hosts?.length || input.dirs?.length || input.machLookup?.length || input.tool)
       return "Specify a CLI recipe on its own.";
-    if (!proof) return GRANT_REFUSED;
+    if (!proof?.user?.text) return GRANT_REFUSED;
     try {
-      return (await grantRecipeAccess(rt, slug, input.cli, input.reason, proof)).line;
+      return (await grantRecipeAccess(rt, slug, input.cli, input.reason, proof.user.text)).line;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
   }
-  const who = grantOrigin(rt, slug, input);
+  const who = grantOrigin(rt, slug, input, proof);
   if ("refuse" in who) return who.refuse;
   const r = await grantAccess(
     rt,

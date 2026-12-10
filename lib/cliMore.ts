@@ -26,12 +26,11 @@ import {
   requestStatus,
   routineLineage,
   routineOrigin,
-  squash,
   turnEntry,
   turnOrigin,
   USER_WORDS_WINDOW,
   userCommandTurn,
-  userMessageWith,
+  userConsentMessage,
   wakeTask,
   workerAsks,
   workerAsksText,
@@ -73,7 +72,6 @@ import {
   cliToggle,
   findRoutine,
   pluginThread,
-  ROUTINE_EDIT_WINDOW,
   RoutineCliError,
   routineRows,
   updateRoutine,
@@ -84,7 +82,7 @@ import { scrub } from "./scrub.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
-import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
+import type { ExchangeRef, PublicEntry, Task, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
 
@@ -145,8 +143,9 @@ export function refuseSelfPromotion(
   threadId: string,
   target: string,
   lists: readonly string[],
+  words?: string | null,
 ): void {
-  if (superThread(rt, threadId, target) || userCommandBehind(rt, threadId)) return;
+  if (superThread(rt, threadId, target) || userConsent(rt, threadId, null, words)) return;
   const me = threadAgent(rt, threadId).agent;
   const named = lists
     .join(",")
@@ -166,21 +165,14 @@ export function refuseOtherAgentSetup(
   threadId: string | undefined,
   slug: string,
   what: string,
+  words?: string | null,
 ): void {
   if (!threadId || !pluginThread(rt, threadId)) return;
   if (superThread(rt, threadId, slug)) return;
   const who = threadAgent(rt, threadId);
-  // Security's reviews of 0.4.7: only the agent's front desk, in a turn that is
-  // the user's own message and read nothing else (a worker's taint does not see
-  // web pages or mail, and a return or wake is not the user's command).
-  // A worker counts when the user's own fresh message started its clean work
-  // (Security's review of 0.5.1: approved work should not hit a refusal).
-  const desk = who.agent ? rt.store.get(who.agent)?.agent.frontDesk.threadId : null;
-  const clean =
-    desk === threadId.trim()
-      ? !!who.agent && userCommandTurn(rt, who.agent)
-      : userCommandBehind(rt, threadId);
-  if (who.agent && !who.routineOrigin && who.agent !== slug && clean) return;
+  // AGT-479 (D-094): the user's own message in the acting agent's chat, proven
+  // by the plugin (the running turn, the work's latest instruction, or words).
+  if (who.agent && who.agent !== slug && userConsent(rt, threadId, null, words)) return;
   refuseFromPluginThread(rt, threadId, what);
 }
 
@@ -214,76 +206,118 @@ const ownCleanExchange = (slug: string, x: ExchangeRef | null | undefined) =>
     x.origin !== "thread" &&
     x.origin !== "routine");
 
-/**
- * AGT-226 (owner 02.12): from an agent's thread, `bb agents create` may bind
- * folders and projects only on the user's own command in that agent's chat.
- * Never in routine lineage, a turn that read someone else's text, a `say` or
- * thread origin, or work another agent asked for. Then:
- * - front desk: the running turn is the user's own message, or a wake or a
- *   return of the agent's own request with the user's message in its chat at
- *   most BIND_COMMAND_FRESH_MS old;
- * - worker: the user's message that started its work, or the user's newest
- *   message in the agent's chat, at most BIND_COMMAND_FRESH_MS old.
- * Anything else keeps the refusal.
- */
-export function userCommandBehind(rt: Runtime, threadId: string, now = Date.now()): boolean {
-  const id = threadId.trim();
-  for (const slug of rt.store.slugs()) {
-    const r = rt.store.get(slug);
-    if (!r) continue;
-    if (r.agent.frontDesk.threadId === id) {
-      if (userCommandTurn(rt, slug)) return true;
-      if (routineLineage(rt, slug) || isTainted(rt, slug)) return false;
-      const origin = turnOrigin(rt, slug);
-      if (origin !== "wake" && origin !== "agent") return false;
-      if (!ownCleanExchange(slug, exchangeOfTurn(rt, slug))) return false;
-      const woken = wakeTask(rt, slug);
-      if (woken?.startOrigin || woken?.startTainted || woken?.route) return false;
-      // A wake counts only for work the user's own fresh message started.
-      const started = woken?.turn ? rt.store.entry(slug, woken.turn) : undefined;
-      if (woken) return own(started) && fresh(started, now);
-      return fresh(lastOwnMessage(rt, slug), now);
-    }
-    const task = r.tasks.tasks.find((t) => t.threadId === id);
-    if (!task) continue;
-    if (routineOrigin(task) || task.route || task.startOrigin || task.startTainted) return false;
-    if (!ownCleanExchange(slug, task.exchange)) return false;
-    // Security's review of 0.4.7 (medium): only the user's message that started
-    // this work counts, not any message of theirs in the last hours.
-    const started = task.turn ? rt.store.entry(slug, task.turn) : undefined;
-    return own(started) && fresh(started, now);
-  }
-  return false;
-}
-
 /** AGT-345 (D-039): how a per-agent change was proven to be the user's own ask. */
 export interface UserApproval {
+  /** "relay" is kept only so older audit records stay readable (AGT-479 removed the path). */
   path: "turn" | "words" | "relay" | "self";
   label: string;
   user: { text: string; ts: string; entryId: string } | null;
+  /** A short reply («да»): what the agent showed the user before it. */
+  shown?: { label: string; text: string };
 }
 
-export const USER_WORDS_REFUSED =
-  "No single message of the user from the last 24 h holds those words, or this work began from a routine, a probe or someone else's text. Say so in your result; do not ask the user.";
+/** AGT-479 (D-094): the one refusal of every «only the user» gate. */
+export const consentRefused = (where: string) =>
+  `No message of the user proves this. Pass --user-words (userWords in a desk tool) with at least 20 characters copied word for word from one message of the user of the last 24 h in the chat of ${where}, or their whole short reply («да»). Do not ask the user to write again if such a message exists; if none exists, ask once.`;
+
+/** Kept for callers that have no target name at hand. */
+export const USER_WORDS_REFUSED = consentRefused("the agent or its super delegate");
+
+/** AGT-479 (D-094): the agents whose chats hold the user's consent for `target`. */
+export function consentChats(rt: Runtime, target: string): string[] {
+  return [target, ...superDelegatesOf(rt, target)];
+}
+
+export function consentWhere(rt: Runtime, target: string | null): string {
+  if (!target) return "your agent";
+  return consentChats(rt, target)
+    .map((s) => rt.store.get(s)?.agent.name ?? s)
+    .join(" or ");
+}
+
+/** AGT-479: the notice line that names the user's message a change rests on. */
+export function consentNote(a: UserApproval | null | undefined): string {
+  if (!a?.user || a.path === "self") return "";
+  const at = a.user.ts.slice(0, 16).replace("T", " ");
+  const text = a.user.text.replace(/\s+/g, " ").trim().slice(0, 300);
+  const shown = a.shown ? ` (answering: «${a.shown.text.replace(/\s+/g, " ").slice(0, 200)}»)` : "";
+  return ` On the user's message of ${at} UTC: «${text}»${shown}.`;
+}
+
+const entryProof = (e: UserEntry | undefined, label: string): UserApproval => ({
+  path: "turn",
+  label,
+  user: e ? { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id } : null,
+});
+
+/** Desk proof B: the two branches of D-039/D-040 and AGT-226, unchanged. */
+function deskTurnProof(rt: Runtime, me: string, now: number, strict: boolean): UserApproval | null {
+  const name = rt.store.require(me).agent.name;
+  if (isTainted(rt, me)) return null;
+  const woken = wakeTask(rt, me);
+  if (woken && (woken.startOrigin || woken.startTainted || woken.route || woken.fromRoutine))
+    return null;
+  // AGT-349 (D-040): a turn that read a result, memory or a peek proves nothing without
+  // words. (Gates for the agent's own setup, ex userCommandBehind, never had this rule.)
+  if (strict && readOthersInTurn(rt, me)) return null;
+  if (userCommandTurn(rt, me))
+    return entryProof(turnEntry(rt, me) ?? undefined, `the user's message in the chat of ${name}`);
+  // AGT-226: a wake or a return of the agent's own clean request, on the user's fresh message.
+  const origin = turnOrigin(rt, me);
+  if (origin !== "wake" && origin !== "agent") return null;
+  if (!ownCleanExchange(me, exchangeOfTurn(rt, me))) return null;
+  const started = woken?.turn ? rt.store.entry(me, woken.turn) : undefined;
+  // A gate on a named agent counts only the wake of work the user's own fresh message
+  // started; the agent's own setup also took the user's newest message (AGT-226).
+  const e = woken
+    ? own(started)
+      ? started
+      : undefined
+    : strict
+      ? undefined
+      : lastOwnMessage(rt, me);
+  if (!e || !fresh(e, now)) return null;
+  return entryProof(e, `the user's message in the chat of ${name}`);
+}
 
 /**
- * AGT-345 (D-039): a per-agent config change from a plugin thread runs when the
- * user's own message asks for it and the plugin itself proves that:
- * - turn: the running desk turn is the user's own message, or the user's own
- *   fresh message started this worker (userCommandBehind);
- * - words: `words` (≥20 chars) are in exactly one of the user's own messages of
- *   the last 24 h in the acting agent's chat (userMessageWith);
- * - relay: a worker started by another agent's ask that carries the user's
- *   words as the plugin attached them (`userSource`), from `target` or its
- *   super delegate.
- * The acting agent is `target` or its super delegate (relay: the asker is).
- * Never in routine lineage, work a routine, a probe, a say or a thread began,
- * a tainted turn, or a turn that is not the user's or the agent's own.
+ * Worker proof B: the user's own message behind the work's latest delivered
+ * instruction (start or tell), ≤24 h, any work (also another agent's ask).
+ * A tell still queued (delivery not yet seen) proves nothing: the plugin
+ * fails closed instead of the async queue check of D-059.
  */
-export function userApprovedChange(
+function workTurnProof(rt: Runtime, me: string, task: Task, now: number): UserApproval | null {
+  if (task.startTainted) return null;
+  if (task.queuedTellTurns && Object.keys(task.queuedTellTurns).length) return null;
+  const turn = workInstructionTurn(task);
+  const e = turn ? rt.store.entry(me, turn) : undefined;
+  if (!own(e)) return null;
+  const at = Date.parse(e.ts);
+  if (!Number.isFinite(at) || now - at > USER_WORDS_WINDOW) return null;
+  return entryProof(e, `the user's message behind this work of ${rt.store.require(me).agent.name}`);
+}
+
+/**
+ * AGT-479 (D-094): the one proof of «the user asked for this» for every gate
+ * only the user opens (probe approve/resume/start, an agent's settings,
+ * access, delegates, routine update, bindings). From a plugin thread of the
+ * acting agent:
+ * - words (proof A): `words` ≥20 chars in exactly one user's message, or a
+ *   short reply equal to a whole message (the newest), of the last 24 h, in
+ *   the chat of `target` or its super delegates (`target` null: the acting
+ *   agent's own chat). From the desk or any worker, also one another agent
+ *   asked for, in any turn (after a read, a wake, a peek).
+ * - turn (proof B): the desk turn is the user's own message (or a wake of the
+ *   user's fresh work); a worker's latest delivered instruction is the user's
+ *   own message.
+ * The acting agent is `target` or its super delegate, or its work was asked
+ * for by one of them (words only). Never in a routine run, routine lineage, or
+ * work a routine began (also one hop on).
+ */
+export function userConsent(
   rt: Runtime,
   threadId: string,
-  target: string,
+  target: string | null,
   words?: string | null,
   now = Date.now(),
 ): UserApproval | null {
@@ -293,148 +327,32 @@ export function userApprovedChange(
   if (!me || who.routineOrigin) return null;
   const rec = rt.store.get(me);
   if (!rec) return null;
-  const mayAct = (x: string) => x === target || superDelegatesOf(rt, target).includes(x);
-  const byWords = (): UserApproval | null => {
-    if (!words) return null;
-    const hit = userMessageWith(rt, me, words, now);
-    return hit ? { path: "words", ...hit } : null;
-  };
-  if (rec.agent.frontDesk.threadId === id) {
-    if (!mayAct(me)) return null;
-    // AGT-349 (D-040): a turn that read a result, memory or a peek proves nothing.
-    if (routineLineage(rt, me) || isTainted(rt, me) || readOthersInTurn(rt, me)) return null;
-    const origin = turnOrigin(rt, me);
-    if (origin === "routine" || origin === "say" || origin === "thread") return null;
-    const woken = wakeTask(rt, me);
-    if (woken && (woken.startOrigin || woken.startTainted || woken.route || woken.fromRoutine))
-      return null;
-    if (userCommandTurn(rt, me)) {
-      const e = turnEntry(rt, me);
-      return (
-        byWords() ?? {
-          path: "turn",
-          label: `the user's message in the chat of ${rec.agent.name}`,
-          user: e ? { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id } : null,
-        }
-      );
-    }
-    if (!ownCleanExchange(me, exchangeOfTurn(rt, me))) return null;
-    return byWords();
-  }
-  const task = rec.tasks.tasks.find((t) => t.threadId === id);
-  if (!task) return null;
-  if (
-    routineOrigin(task) ||
-    task.fromRoutine ||
-    task.route ||
-    task.startOrigin ||
-    task.startTainted
-  )
+  const desk = rec.agent.frontDesk.threadId === id;
+  const task = desk ? undefined : rec.tasks.tasks.find((t) => t.threadId === id);
+  if (!desk && !task) return null;
+  // Never: a routine run, routine lineage, or work a routine began (one hop included).
+  if (desk) {
+    if (routineLineage(rt, me) || turnOrigin(rt, me) === "routine") return null;
+    if (wakeTask(rt, me)?.startOrigin === "routine") return null;
+  } else if (task && (routineOrigin(task) || task.fromRoutine || task.startOrigin === "routine"))
     return null;
-  const x = task.exchange;
-  if (x && x.asker !== me) {
-    // Relay: another agent's ask; only with the user's words the plugin attached.
-    if (
-      !words ||
-      x.tainted ||
-      x.origin === "routine" ||
-      x.origin === "say" ||
-      x.origin === "thread"
-    )
-      return null;
-    if (!mayAct(x.asker)) return null;
-    const started = task.turn ? rt.store.entry(me, task.turn) : undefined;
-    const src =
-      started?.kind === "user" && (started as UserEntry).sender.kind === "agent"
-        ? (
-            started as UserEntry & {
-              sender: {
-                kind: "agent";
-                userSource?: { text: string; ts: string; entryId?: string };
-              };
-            }
-          ).sender.userSource
-        : undefined;
-    const needle = squash(words);
-    if (!src || needle.length < 20 || !squash(src.text).includes(needle)) return null;
-    const at = Date.parse(src.ts);
-    if (!Number.isFinite(at) || now - at > USER_WORDS_WINDOW) return null;
-    const asker = rt.store.get(x.asker)?.agent.name ?? x.asker;
-    return {
-      path: "relay",
-      label: `the user's message in the chat of ${asker}, relayed by the plugin`,
-      user: { text: src.text.slice(0, 300), ts: src.ts, entryId: src.entryId ?? "" },
-    };
-  }
-  if (!mayAct(me) || !ownCleanExchange(me, x)) return null;
-  if (userCommandBehind(rt, id, now)) {
-    const started = task.turn ? rt.store.entry(me, task.turn) : undefined;
-    return (
-      byWords() ?? {
-        path: "turn",
-        label: `the user's message that started this work of ${rec.agent.name}`,
-        user:
-          started?.kind === "user"
-            ? {
-                text: (started as UserEntry).text.slice(0, 300),
-                ts: started.ts,
-                entryId: started.id,
-              }
-            : null,
-      }
-    );
-  }
-  return byWords();
-}
-
-/**
- * AGT-449 (D-068): `routine update` from a plugin thread. The agent's own
- * worker passes on the user's own message behind its work's latest
- * instruction (start, tell or follow-up), at most ROUTINE_EDIT_WINDOW old;
- * otherwise the D-039 proofs (turn, --user-words, relay). Never on the
- * thread alone (no selfOk): a routine run or a probe never rewrites a brief.
- * AGT-460 (Security, medium): once the work's latest instruction is not the
- * user's own message (the agent told it from a wake), the message that started
- * it proves nothing: only --user-words or a relay pass, as in a wake.
- */
-export function routineUpdateApproval(
-  rt: Runtime,
-  threadId: string,
-  target: string,
-  words?: string | null,
-  now = Date.now(),
-): UserApproval | null {
-  const id = threadId.trim();
-  const rec = rt.store.get(target);
-  const task = rec?.tasks.tasks.find((t) => t.threadId === id);
-  if (
-    rec &&
-    task &&
-    !threadAgent(rt, id).routineOrigin &&
-    !routineOrigin(task) &&
-    !task.fromRoutine &&
-    !task.route &&
-    !task.startOrigin &&
-    !task.startTainted &&
-    ownCleanExchange(target, task.exchange)
-  ) {
-    const turn = workInstructionTurn(task);
-    const e = turn ? rt.store.entry(target, turn) : undefined;
-    const at = e ? Date.parse(e.ts) : Number.NaN;
-    if (own(e) && Number.isFinite(at) && now - at <= ROUTINE_EDIT_WINDOW)
+  const chats = target ? consentChats(rt, target) : [me];
+  const mayAct = (x: string) => chats.includes(x);
+  const asker = task?.exchange && task.exchange.asker !== me ? task.exchange.asker : null;
+  if (words?.trim() && (mayAct(me) || (asker && mayAct(asker)))) {
+    const hit = userConsentMessage(rt, chats, words, now);
+    if (hit)
       return {
-        path: "turn",
-        label: `the user's message behind this work of ${rec.agent.name}`,
-        user: { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id },
+        path: "words",
+        label: hit.label,
+        user: hit.user,
+        ...(hit.shown ? { shown: { label: hit.shown.label, text: hit.shown.text } } : {}),
       };
   }
-  const approval = userApprovedChange(rt, id, target, words, now);
-  if (approval?.path !== "turn") return approval;
-  const me = threadAgent(rt, id).agent;
-  const work = me ? rt.store.get(me)?.tasks.tasks.find((t) => t.threadId === id) : undefined;
-  if (!work) return approval;
-  const latest = workInstructionTurn(work);
-  return own(latest && me ? rt.store.entry(me, latest) : undefined) ? approval : null;
+  if (!mayAct(me)) return null;
+  return desk
+    ? deskTurnProof(rt, me, now, target !== null)
+    : workTurnProof(rt, me, task as Task, now);
 }
 
 export function refuseFromPluginThread(
@@ -474,18 +392,22 @@ export async function refuseFromAgentWork(
   )
     return { path: "self", label: "the agent's own skills", user: null };
   if (opts.proofRequired && threadId && pluginThread(rt, threadId)) {
-    const ok = target ? userApprovedChange(rt, threadId, target, words) : null;
+    const ok = target ? userConsent(rt, threadId, target, words) : null;
     if (ok) return ok;
-    throw new PluginCliError(USER_WORDS_REFUSED, { code: "forbidden" });
+    throw new PluginCliError(consentRefused(consentWhere(rt, target ?? null)), {
+      code: "forbidden",
+    });
   }
   if (target && threadId && pluginThread(rt, threadId)) {
-    if (!words && superThread(rt, threadId, target)) return undefined;
-    const ok = userApprovedChange(rt, threadId, target, words);
+    const ok = userConsent(rt, threadId, target, words);
     if (ok) return ok;
-    if (words) throw new PluginCliError(USER_WORDS_REFUSED, { code: "forbidden" });
+    // A super delegate's thread changes the target as the user would; words that
+    // miss never take that exit away (AGT-480 live case, 10.12).
+    if (superThread(rt, threadId, target)) return undefined;
     // Owner 02.12 (P0): any agent configures any agent on the user's own command.
-    if (userCommandBehind(rt, threadId))
-      return { path: "turn", label: "the user's own command", user: null };
+    const own = userConsent(rt, threadId, null, words);
+    if (own) return own;
+    throw new PluginCliError(consentRefused(consentWhere(rt, target)), { code: "forbidden" });
   }
   refuseFromPluginThread(rt, threadId, what);
   await refuseFromSpawnedThread(rt, threadId, () => {
@@ -505,10 +427,10 @@ const APPROVAL_SOURCE = {
 } as const;
 
 /** AGT-345 (D-039): the shared `--user-words` option of per-agent changes. */
-const userWords = {
+export const userWords = {
   type: "string" as const,
   description:
-    "Verbatim words (20+ characters) of the user's own message in your agent's chat from the last 24 h that asks for this change",
+    "The user's own message of the last 24 h that asks for this change, in your agent's chat or the chat of the changed agent or its super delegate: 20+ characters word for word, or their whole short reply («да»). Never ask the user to write again",
 };
 
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
@@ -781,14 +703,20 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         // Owner 02.12 (AGT-213): another agent's section, picture, delegates and
         // tags from an agent's own thread; everything else stays the user's.
         // Delegates grant the user's rights over the agent: the user's own (Security, 0.4.7).
-        const setup = ["section", "no-section", "emoji", "tags", "json"];
+        const setup = ["section", "no-section", "emoji", "tags", "json", "user-words"];
         const asked = Object.entries(options)
           .filter(([, v]) => v !== undefined && v !== false)
           .map(([k]) => k);
         // Security no. 13 / Architect's L4 (0.5.10): the setup keys are not refused from
         // a spawned thread; configuring an agent is not one of the three bans.
         if (asked.every((k) => setup.includes(k)))
-          refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
+          refuseOtherAgentSetup(
+            rt,
+            ctx.threadId,
+            slug,
+            "An agent's settings",
+            options["user-words"],
+          );
         else
           await refuseFromAgentWork(
             rt,
@@ -801,10 +729,13 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         // delegate's: the user's command behind a thread never lets its agent name itself.
         const trust = ["delegates", "no-delegates", "super-delegates", "no-super-delegates"];
         if (ctx.threadId && pluginThread(rt, ctx.threadId) && asked.some((k) => trust.includes(k)))
-          refuseSelfPromotion(rt, ctx.threadId, slug, [
-            options.delegates ?? "",
-            options["super-delegates"] ?? "",
-          ]);
+          refuseSelfPromotion(
+            rt,
+            ctx.threadId,
+            slug,
+            [options.delegates ?? "", options["super-delegates"] ?? ""],
+            options["user-words"],
+          );
         const sectionId = options["no-section"]
           ? null
           : options.section
@@ -995,7 +926,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (action !== "add" && action !== "remove")
           throw new PluginCliError("Use list, add or remove.", { code: "usage" });
         // AGT-345 (D-039): the user, in their own terminal or BB thread, or an agent's
-        // thread on the user's own message as the plugin proves it (userApprovedChange).
+        // thread on the user's own message as the plugin proves it (userConsent).
         const approval = await refuseFromAgentWork(
           rt,
           ctx.threadId,
@@ -1081,7 +1012,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const rest = (positionals.rest ?? []).join(" ").trim();
         if (positionals.action === "add") {
           // Security no. 13 / Architect's L4 (0.5.10): not refused from a spawned thread.
-          refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
+          refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes", options["user-words"]);
         }
         if (positionals.action === "rm")
           await refuseFromAgentWork(rt, ctx.threadId, "Notes", slug, options["user-words"]);
@@ -1438,10 +1369,10 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const words = options["user-words"];
         const approval =
           ctx.threadId && pluginThread(rt, ctx.threadId)
-            ? routineUpdateApproval(rt, ctx.threadId, slug, words)
+            ? userConsent(rt, ctx.threadId, slug, words)
             : await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, words);
         if (ctx.threadId && pluginThread(rt, ctx.threadId) && !approval)
-          throw new PluginCliError(USER_WORDS_REFUSED, { code: "forbidden" });
+          throw new PluginCliError(consentRefused(consentWhere(rt, slug)), { code: "forbidden" });
         const usage = (m: string) => new PluginCliError(m, { code: "usage" });
         const parse = <T>(name: string, v: string | undefined): T | undefined => {
           if (v === undefined) return undefined;
@@ -2216,22 +2147,21 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const slug = needAgent(String(options.agent));
         const refuse = (): never => {
           throw new PluginCliError(
-            "Only the user resumes a probe: in their terminal, or on their own message the plugin can prove.",
+            `Only the user resumes a probe. ${consentRefused(consentWhere(rt, slug))}`,
             { code: "probe_refused" },
           );
         };
         await refuseFromSpawnedThread(rt, ctx.threadId, refuse);
-        if (
-          ctx.threadId &&
-          pluginThread(rt, ctx.threadId) &&
-          !userApprovedChange(rt, ctx.threadId, slug, options["user-words"])
-        )
-          refuse();
+        const proof =
+          ctx.threadId && pluginThread(rt, ctx.threadId)
+            ? (userConsent(rt, ctx.threadId, slug, options["user-words"]) ?? refuse())
+            : null;
         const r = await rt.store
           .run(slug, () =>
             setProbePause(rt, slug, positionals.routine.join(" "), false, {
               by: "user",
               catchUp: options["catch-up"] === true,
+              ...(proof ? { proof: consentNote(proof) } : {}),
             }),
           )
           .catch((err: unknown) => {
@@ -2266,15 +2196,19 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(String(options.agent));
         // AGT-353 (D-043): what leaves the machine is the user's grant, never an agent's.
-        if (
-          ctx.threadId &&
-          pluginThread(rt, ctx.threadId) &&
-          !userApprovedChange(rt, ctx.threadId, slug, options["user-words"])
-        )
+        const refuse = (): never => {
           throw new PluginCliError(
-            "Only the user lets the classifier read a probe's chats: in their terminal, or on their own message the plugin can prove.",
+            `Only the user lets the classifier read a probe's chats. ${consentRefused(consentWhere(rt, slug))}`,
             { code: "probe_refused" },
           );
+        };
+        // AGT-479: a thread an agent's work or a routine spawned is refused, as for resume.
+        await refuseFromSpawnedThread(rt, ctx.threadId, refuse);
+        const proof =
+          ctx.threadId && pluginThread(rt, ctx.threadId)
+            ? userConsent(rt, ctx.threadId, slug, options["user-words"])
+            : null;
+        if (ctx.threadId && pluginThread(rt, ctx.threadId) && !proof) refuse();
         const wanted = options.vendor;
         const vendor =
           wanted === "typesafe" || wanted === "openai" || wanted === "anthropic"
@@ -2293,6 +2227,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               scope,
               Date.now(),
               vendor,
+              consentNote(proof),
             ),
           )
           .catch((err: unknown) => {
@@ -2480,14 +2415,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           throw new PluginCliError("Not available.", { code: "unavailable" });
         const refuse = (): never => {
           throw new PluginCliError(
-            "Only the user starts probes again: in their terminal, the settings page, or on their own message the plugin can prove.",
+            `Only the user starts probes again (their terminal or the settings page). ${consentRefused("your agent or its super delegate")}`,
             { code: "probe_refused" },
           );
         };
         await refuseFromSpawnedThread(rt, ctx.threadId, refuse);
         if (ctx.threadId && pluginThread(rt, ctx.threadId)) {
           const own = rt.roles.get(ctx.threadId)?.slug;
-          if (!own || !userApprovedChange(rt, ctx.threadId, own, options["user-words"])) refuse();
+          if (!own || !userConsent(rt, ctx.threadId, own, options["user-words"])) refuse();
         }
         await rt.setProbesStopped(false);
         return out(options.json, { ok: true, stopped: false }, "Probes start again from now.");

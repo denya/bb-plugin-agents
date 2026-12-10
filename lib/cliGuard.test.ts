@@ -25,7 +25,10 @@ test("routine add, import, avatar and sections from a desk thread are forbidden;
   ]) {
     const out = await cli.run(argv, fromDesk);
     expect(out.exitCode, argv.join(" ")).not.toBe(0);
-    expect(out.stdout ?? out.stderr ?? "", argv.join(" ")).toContain("plugin's own threads");
+    // AGT-479 (D-094): a per-agent gate names how the user's consent is proven.
+    expect(out.stdout ?? out.stderr ?? "", argv.join(" ")).toMatch(
+      /plugin's own threads|No message of the user proves this/,
+    );
   }
   const list = await cli.run(["sections", "--json"], fromDesk);
   expect(list.exitCode).toBe(0);

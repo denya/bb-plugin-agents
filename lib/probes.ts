@@ -2772,7 +2772,7 @@ export async function setProbePause(
   slug: string,
   routine: string,
   on: boolean,
-  opts: { by: "user" | "agent"; catchUp?: boolean },
+  opts: { by: "user" | "agent"; catchUp?: boolean; proof?: string },
   now = Date.now(),
 ): Promise<{ routine: string; title: string; state: "paused" | "active" }> {
   const found = findRoutine(rt, slug, routine);
@@ -2798,7 +2798,7 @@ export async function setProbePause(
   const who = opts.by === "user" ? "by you" : "by the agent";
   const what = on
     ? `Probe of «${found.title}» paused ${who}: nothing is read or started from its chats; its scheduled runs go on.`
-    : `Probe of «${found.title}» resumed ${who}${opts.catchUp ? ", with one check of what came meanwhile" : "; what came meanwhile is counted, not run"}.`;
+    : `Probe of «${found.title}» resumed ${who}${opts.catchUp ? ", with one check of what came meanwhile" : "; what came meanwhile is counted, not run"}.${opts.proof ?? ""}`;
   await rt.store.appendLog(slug, what);
   await rt
     .append(slug, {
@@ -2836,6 +2836,8 @@ export async function setProbeApproval(
   scopes: readonly string[] | "all",
   now = Date.now(),
   vendor?: DecisionVendor,
+  // AGT-479 (D-094): the user's message the approval rests on, for the notice.
+  proof = "",
 ): Promise<{ routine: string; title: string; approved: string[]; model: string }> {
   const found = findRoutine(rt, slug, routine);
   if (typeof found === "string") throw new Error(found);
@@ -2888,7 +2890,7 @@ export async function setProbeApproval(
   const vendorLabel =
     chosen === "typesafe" ? "TypeSafe (including Vercel AI Gateway when configured)" : chosen;
   const what = on
-    ? `The decision maker of «${found.title}» may read ${asked.length} source(s) with ${vendorLabel}.`
+    ? `The decision maker of «${found.title}» may read ${asked.length} source(s) with ${vendorLabel}.${proof}`
     : `The decision maker of «${found.title}» no longer reads ${asked.length} source(s) for ${affected.join(", ")}.`;
   await rt.store.appendLog(slug, what);
   await rt
