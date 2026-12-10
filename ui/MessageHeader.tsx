@@ -1,10 +1,10 @@
-// AGT-501 (D-098): one header line per message in an agent's chat, hung on the
-// right: title · suffix · extra · ⋯ · run time · › · time. The time is always
-// last, so the times of all messages line up on the right edge; the arrow sits
-// just left of it (an empty slot of the same width when there is no thread).
-// The worker's model and matter show on hover (title attribute) and, where
-// there is no hover (iPhone), on a tap of the title as one line under it.
-import { type ReactNode, useState } from "react";
+// AGT-501 (D-098, Denis 10.12 second pass): one header line per message in an
+// agent's chat, hung on the right: title › · suffix · extra · run time · time.
+// The time is always last, so the times of all messages line up on the right
+// edge. A click on the (blue) title opens the thread; the «›» right after the
+// title says so. No separate arrow and no ⋯ menu. The worker's model and
+// matter show on hover anywhere on the line.
+import type { ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
 import { timeLabel } from "./format.ts";
 
@@ -30,25 +30,6 @@ export function runTime(ms: number | undefined): string {
   return m < 60 ? `${m} min` : `${Math.round(m / 6) / 10} h`;
 }
 
-const ARROW =
-  "-my-1 flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)_and_(pointer:coarse)]:-my-2.5 [@media(hover:none)_and_(pointer:coarse)]:size-11";
-
-/** The arrow that opens a thread or chat; without `open`, an empty slot of its width. */
-export function OpenArrow({ open }: { open?: { label: string; onOpen: () => void } | undefined }) {
-  if (!open) return <span aria-hidden className="size-6 shrink-0" />;
-  return (
-    <button
-      type="button"
-      aria-label={open.label}
-      title={open.label}
-      onClick={open.onOpen}
-      className={ARROW}
-    >
-      <Icon name="ChevronRight" className="size-3.5" aria-hidden />
-    </button>
-  );
-}
-
 /** The time at the right edge; the full date and time on hover. */
 export function TimeStamp({ ts }: { ts: string }) {
   return (
@@ -67,26 +48,17 @@ export interface MessageHeaderProps {
   failed?: boolean | undefined;
   /** Star mark, avatar or a status icon before the title. */
   lead?: ReactNode;
-  /** Model, matter…: a tooltip on the title, and one line on a tap of it. */
+  /** Model, matter…: a tooltip on the whole line. */
   details?: readonly string[] | undefined;
   ranMs?: number | undefined;
   ts: string;
+  /** A click on the title opens this thread or chat. */
   open?: { label: string; onOpen: () => void } | undefined;
-  /** The ⋯ menu, where the work can be managed. */
-  menu?: ReactNode;
-  /** «closed», Stop, Retry, Take back, Show… */
+  /** «closed», Retry, Take back, Show… */
   extra?: ReactNode;
-  /** Shows the detail line from the start (tests). */
-  expanded?: boolean | undefined;
 }
 
-export function MessageHeader(props: MessageHeaderProps) {
-  const [shown, setShown] = useState(props.expanded ?? false);
-  return <MessageHeaderView {...props} shown={shown} onToggle={() => setShown((v) => !v)} />;
-}
-
-/** Stateless body of MessageHeader (rendered directly in tests). */
-export function MessageHeaderView({
+export function MessageHeader({
   title,
   tone,
   suffix,
@@ -96,16 +68,30 @@ export function MessageHeaderView({
   ranMs,
   ts,
   open,
-  menu,
   extra,
-  shown,
-  onToggle,
-}: MessageHeaderProps & { shown: boolean; onToggle: () => void }) {
-  const info = (details ?? []).filter(Boolean);
-  const tip = info.join(" · ");
-  const titleText = (
-    <>
-      <span className={`truncate font-medium ${HEADER_TONE[tone]}`}>{title}</span>
+}: MessageHeaderProps) {
+  const tip = (details ?? []).filter(Boolean).join(" · ");
+  const name = <span className={`truncate font-medium ${HEADER_TONE[tone]}`}>{title}</span>;
+  return (
+    <div
+      data-agents-header=""
+      title={tip || undefined}
+      className="flex min-h-6 min-w-0 items-center justify-end gap-1.5 text-xs text-muted-foreground"
+    >
+      {lead}
+      {open ? (
+        <button
+          type="button"
+          aria-label={open.label}
+          onClick={open.onOpen}
+          className={`flex min-w-0 items-center gap-0.5 rounded text-right hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)_and_(pointer:coarse)]:-my-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-2.5 ${HEADER_TONE[tone]}`}
+        >
+          {name}
+          <Icon name="ChevronRight" className="size-3.5 shrink-0" aria-hidden />
+        </button>
+      ) : (
+        <span className="flex min-w-0 items-center text-right">{name}</span>
+      )}
       {suffix ? (
         <span
           className={`shrink-0 whitespace-nowrap ${failed ? "text-destructive-text" : tone === "warning" ? "text-warning-text" : ""}`}
@@ -113,42 +99,9 @@ export function MessageHeaderView({
           {suffix}
         </span>
       ) : null}
-    </>
-  );
-  return (
-    <div data-agents-header="">
-      <div className="flex min-h-6 min-w-0 items-center justify-end gap-1.5 text-xs text-muted-foreground">
-        {lead}
-        {info.length ? (
-          <button
-            type="button"
-            aria-expanded={shown}
-            title={tip}
-            onClick={onToggle}
-            className="flex min-w-0 items-center gap-1 rounded text-right hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {titleText}
-          </button>
-        ) : (
-          <span className="flex min-w-0 items-center gap-1 text-right">{titleText}</span>
-        )}
-        {extra}
-        {menu}
-        {ranMs !== undefined ? (
-          <span className="shrink-0 tabular-nums">{runTime(ranMs)}</span>
-        ) : null}
-        <OpenArrow open={open} />
-        <TimeStamp ts={ts} />
-      </div>
-      {shown && info.length ? (
-        <div
-          className="text-right text-xs break-words text-muted-foreground"
-          data-agents-header-details=""
-        >
-          <div>{title}</div>
-          <div>{tip}</div>
-        </div>
-      ) : null}
+      {extra}
+      {ranMs !== undefined ? <span className="shrink-0 tabular-nums">{runTime(ranMs)}</span> : null}
+      <TimeStamp ts={ts} />
     </div>
   );
 }
