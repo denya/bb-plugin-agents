@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { isTainted } from "./ask.ts";
-import { turnEntry, userCommandTurn } from "./exchange.ts";
+import { turnEntry, turnReadOutside, userCommandTurn } from "./exchange.ts";
 import { userTurn } from "./routines.ts";
 import { runText } from "./turnRun.ts";
 // B-142: a plain question of work another agent asked for goes back up the
@@ -217,14 +216,18 @@ export function userAnswerOf(
   rt: Runtime,
   holder: string,
   userWords: string | undefined,
-  /** When the question reached its holder: only a later message of the user answers it. */
+  /**
+   * When this question reached its holder: only a later message of the user
+   * answers it. No earlier ask of the same work counts (D-093, AGT-471 SPEC v2).
+   */
   after: string,
   now = Date.now(),
 ): UserSaid | null {
   const later = (ts: string) => Date.parse(ts) > Date.parse(after);
   if (userWords?.trim()) {
-    // Security AGT-471 (high, review 2): a turn that read someone else's text cannot point at the user's words.
-    if (isTainted(rt, holder))
+    // Security AGT-471 (high, reviews 2 and 3): a turn that read someone else's text
+    // (a peek, a routine run, a tainted request or a tainted work's wake) cannot point at the user's words.
+    if (turnReadOutside(rt, holder))
       throw new Error(
         "This turn read someone else's text, so it cannot point at the user's words. Answer in the turn of the user's own message, or ask the user.",
       );
@@ -252,9 +255,10 @@ export function userAnswerOf(
  */
 export function relayedQuestionAnswer(rt: Runtime, slug: string, task: Task): UserSaid | null {
   const q = task.needsYou;
-  if (!q || q.type !== "question" || q.interactionId || q.dismissedAt) return null;
+  if (q?.type !== "question" || q.interactionId || q.dismissedAt) return null;
   // The question's own time: its entry in the owner's chat, else when it was routed.
   const asked = (q.entryId && rt.store.entry(slug, q.entryId)?.ts) || q.askedOfAt || q.since;
+  // D-093: one id, one text; only words newer than this very question answer it.
   return asked ? relayedUserAnswer(rt, slug, asked) : null;
 }
 
@@ -505,7 +509,9 @@ export async function answerQuestion(
           said,
           // Security medium: no note beside the user's words when the agent's own
           // answer was refused, or when this turn read someone else's text.
-          answer && !agentBan && !isTainted(rt, holder) ? { by: holderName, text: answer } : null,
+          answer && !agentBan && !turnReadOutside(rt, holder)
+            ? { by: holderName, text: answer }
+            : null,
           holder,
         );
         return { answered: true };
@@ -759,7 +765,7 @@ export async function tellAsUserAnswer(
     );
   const by = turnEntry(rt, slug);
   const from = by?.sender.kind === "agent" ? nameOf(rt, by.sender.slug) : nameOf(rt, slug);
-  const note = isTainted(rt, slug) ? null : { by: from, text: args.message.trim() };
+  const note = turnReadOutside(rt, slug) ? null : { by: from, text: args.message.trim() };
   await deliverUserAnswer(rt, slug, t, said, note, slug);
   return { state: "answered" };
 }

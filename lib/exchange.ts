@@ -515,6 +515,21 @@ export function exchangeOfTurn(rt: Runtime, slug: string): ExchangeRef | null {
   return wakeTask(rt, slug)?.exchange ?? null;
 }
 
+/**
+ * The running turn carries someone else's text: it peeked at a thread or
+ * session, is a routine run, answers a tainted request, or wakes work that
+ * started tainted (B-196, Security 0.4.2). Such a turn never points at the
+ * user's words (agents_ask, and agents_question_answer: Security AGT-471 high, review 3).
+ */
+export function turnReadOutside(rt: Runtime, slug: string): boolean {
+  return (
+    isTainted(rt, slug) ||
+    turnOrigin(rt, slug) === "routine" ||
+    !!exchangeOfTurn(rt, slug)?.tainted ||
+    !!wakeTask(rt, slug)?.startTainted
+  );
+}
+
 /** B-144: work this agent does because another agent asked for it. */
 export const workForAgent = (slug: string, task: Task): boolean =>
   !!task.exchange && task.exchange.asker !== slug;
@@ -1263,12 +1278,7 @@ export async function ask(
                 // «about» a routine run's work carries that text: data, not a clean ask.
                 // Security 0.4.2 re-check (high): a request sent on from a turn that
                 // answers a tainted one (A→B→C, A→B→A→C) stays tainted.
-                ...(back?.tainted ||
-                isTainted(rt, from) ||
-                turnOrigin(rt, from) === "routine" ||
-                exchangeOfTurn(rt, from)?.tainted ||
-                wakeTask(rt, from)?.startTainted ||
-                aboutRoutine(rt, from, args.about)
+                ...(back?.tainted || turnReadOutside(rt, from) || aboutRoutine(rt, from, args.about)
                   ? { tainted: true }
                   : {}),
               };

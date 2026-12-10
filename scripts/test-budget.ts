@@ -59,7 +59,12 @@ import { testPlan } from "./test-area.ts";
 // payments, publications, deletes).
 // AGT-471 (Security's highs): two more: an older user message, a worker's relayed quote.
 // AGT-471 (Security's review 2): two more: userWords in a tainted turn, one message for one question.
-const TEST_CEILING = 1750;
+// AGT-471 (Security's review 3): three more: userWords in a routine wake, a tainted
+// work's wake and a tainted request.
+// AGT-471 SPEC v2 (D-093): five more: a yes to the first ask never answers another amount,
+// recipient or matter under a new id; the same text under a new id needs new words; the
+// message that answered the first ask never answers the second.
+const TEST_CEILING = 1758;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

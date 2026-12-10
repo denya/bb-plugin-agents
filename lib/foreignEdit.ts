@@ -11,12 +11,7 @@
 import { isTainted } from "./ask.ts";
 import { editItem, itemBan } from "./banCheck.ts";
 import { banLabel, textBans } from "./bans.ts";
-import {
-  answerGrade,
-  delegateWorkOfTurn,
-  requesterOfTurn,
-  requestersOf,
-} from "./delegate.ts";
+import { answerGrade, delegateWorkOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
 import { ownerContinuationOfTurn, protectedReply } from "./ownerContinuation.ts";
 import { syncSessionMode } from "./permission.ts";

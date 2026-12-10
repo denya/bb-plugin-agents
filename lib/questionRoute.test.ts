@@ -1405,6 +1405,175 @@ describe("D-090: the user's own words answer a question only the user answers", 
     expect(t.revision).toBe(1);
   });
 
+  /** A running turn of Hub that read outside text without a peek (Security AGT-471 high, review 3). */
+  const outsideTurns: Array<[string, (w: Awaited<ReturnType<typeof world>>) => void]> = [
+    [
+      "a routine run's wake",
+      (w) => {
+        w.rt.store.require(HUB).tasks.tasks.push({ ref: "t_hubrt1", fromRoutine: true } as Task);
+        startTurn(w.rt.store.require(HUB).agent.frontDesk, "wake:t_hubrt1:1");
+      },
+    ],
+    [
+      "the wake of work that started tainted",
+      (w) => {
+        w.rt.store.require(HUB).tasks.tasks.push({ ref: "t_hubtn1", startTainted: true } as Task);
+        startTurn(w.rt.store.require(HUB).agent.frontDesk, "wake:t_hubtn1:1");
+      },
+    ],
+    [
+      "a tainted request",
+      (w) => {
+        const e = w.rt.store.view(HUB).find((x) => x.kind === "user" && x.sender.kind === "agent");
+        const sender = (e as UserEntry).sender as { exchange?: ExchangeRef };
+        if (sender.exchange) sender.exchange = { ...sender.exchange, tainted: true };
+        startTurn(w.rt.store.require(HUB).agent.frontDesk, (e as UserEntry).id);
+      },
+    ],
+  ];
+  for (const [name, enter] of outsideTurns)
+    test(`Security AGT-471 high (review 3): in ${name}, userWords cannot point at the user's words`, async () => {
+      const { w, t, id } = await refused();
+      // A later, general yes of the user about something else.
+      await userSays(w, HUB, "Yes, all correct, I agree, go ahead with it");
+      enter(w);
+      await expect(
+        answerQuestion(w.rt, HUB, { id, userWords: "Yes, all correct, I agree, go ahead" }),
+      ).rejects.toThrow("read someone else's text");
+      expect(w.heldOf(HUB)[0]?.state).toBe("open");
+      expect(t.state).toBe("needs_you");
+      expect(t.revision).toBe(1);
+      expect(checks.some((c) => c.userWords !== undefined)).toBe(false);
+    });
+
+  /** The same work goes on and asks again under a new id (D-093, AGT-471 SPEC v2). */
+  const reasks = async (w: Awaited<ReturnType<typeof world>>, t: Task, text: string) => {
+    await Bun.sleep(2);
+    t.state = "running";
+    t.needsYou = null;
+    t.revision += 1;
+    await w.rt.store.run(BUILDER, () => w.rt.sweepQuestions(BUILDER));
+    await Bun.sleep(2);
+    await w.asks(t, text);
+    await drainReturns(w.rt);
+    w.inbox(HUB);
+    return (t.needsYou as Task["needsYou"])?.questionId as string;
+  };
+  /** A clean request of Hub to Builder quoting the user's message `u` (the tell path). */
+  const relayOf = async (w: Awaited<ReturnType<typeof world>>, u: UserEntry, n: number) => {
+    const relay = (await w.rt.store.append(BUILDER, {
+      kind: "user",
+      text: "The user answered your question.",
+      clientKey: `ck_d093relay${String(n).padStart(6, "0")}`,
+      sender: {
+        kind: "agent",
+        slug: HUB,
+        exchange: {
+          id: `x_d093relay${n}`,
+          asker: HUB,
+          depth: 1,
+          chain: [HUB, BUILDER],
+          origin: "user",
+        },
+        userSource: { text: u.text, ts: u.ts, entryId: u.id },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    startTurn(w.rt.store.require(BUILDER).agent.frontDesk, relay.id);
+  };
+
+  // SPEC v2 criteria 1–2: a yes to one question never answers another one under a new id.
+  const swaps: Array<[string, string, string]> = [
+    [
+      "another amount",
+      "Pay 1 200 EUR from the shared account?",
+      "yes, pay it from the shared account",
+    ],
+    [
+      "another recipient",
+      "Pay the 120 EUR invoice to a new payee?",
+      "yes, pay it from the shared account",
+    ],
+    [
+      "another matter",
+      "Send the signed contract to the client now?",
+      "yes, go ahead and do it now",
+    ],
+  ];
+  for (const [name, second, yes] of swaps)
+    test(`D-093: the user's yes to the first ask never answers ${name} asked under a new id`, async () => {
+      const { w, t, id } = await refused();
+      // A message to a person is as banned for the agent's word as a payment.
+      fakeBanCheck(w.rt, (i) => (/pay|invoice|send|contract/i.test(i) ? "people" : "none"));
+      const u = await userSays(w, HUB, yes);
+      expect(yes.length).toBeGreaterThanOrEqual(20);
+      const id2 = await reasks(w, t, second);
+      expect(id2).not.toBe(id);
+      const sent = w.sends.length;
+      // userWords: older than this question.
+      await expect(answerQuestion(w.rt, HUB, { id: id2, userWords: yes })).rejects.toThrow(
+        "older than this question",
+      );
+      // The turn of that message: not the user's answer to this one.
+      startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+      expect((await answerQuestion(w.rt, HUB, { id: id2, answer: "go" })).state).toStartWith(
+        "refused: only the user answers this",
+      );
+      // The tell path with the quote: the work still waits on the user's own answer.
+      await relayOf(w, u, swaps.findIndex((x) => x[0] === name) + 1);
+      expect(relayedQuestionAnswer(w.rt, BUILDER, t)).toBeNull();
+      expect(exchangeRefusal(w.rt, BUILDER, "agents_task_tell", { ref: t.ref })).toContain(
+        "waits on the user's own answer",
+      );
+      expect(w.heldOf(HUB).find((h) => h.id === id2)?.state).toBe("open");
+      expect(t.state).toBe("needs_you");
+      expect(t.revision).toBe(2);
+      expect(w.sends.length).toBe(sent);
+      expect(checks.some((c) => c.question === second && c.userWords !== undefined)).toBe(false);
+    });
+
+  test("D-093 (SPEC v2 criteria 3, 5): the same text under a new id needs new words; the user's new message answers it", async () => {
+    const { w, t, id } = await refused();
+    const old = await userSays(w, HUB, "leave it as it is, remove nothing at all");
+    // The user writes to the work itself; it asks the same text again.
+    const id2 = await reasks(w, t, MONEY);
+    expect(id2).not.toBe(id);
+    await expect(answerQuestion(w.rt, HUB, { id: id2, userWords: old.text })).rejects.toThrow(
+      "older than this question",
+    );
+    await relayOf(w, old, 9);
+    expect(relayedQuestionAnswer(w.rt, BUILDER, t)).toBeNull();
+    expect(w.heldOf(HUB).find((h) => h.id === id2)?.state).toBe("open");
+    // Hub asks the user; the new message answers.
+    const u = await userSays(w, HUB, "yes, leave it as it is again");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    expect(await answerQuestion(w.rt, HUB, { id: id2 })).toEqual({ state: "answered" });
+    expect(w.heldOf(HUB).find((h) => h.id === id2)?.state).toBe("answered");
+    expect(w.sends.at(-1)?.text).toContain("yes, leave it as it is again");
+    expect(w.pushes).toEqual([]);
+  });
+
+  test("D-093 (SPEC v2 criterion 6): the message that answered the first ask never answers the second", async () => {
+    const { w, t, id } = await refused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    expect(await answerQuestion(w.rt, HUB, { id })).toEqual({ state: "answered" });
+    const id2 = await reasks(w, t, MONEY);
+    await expect(answerQuestion(w.rt, HUB, { id: id2, userWords: u.text })).rejects.toThrow(
+      "older than this question",
+    );
+    expect(t.state).toBe("needs_you");
+    expect(t.revision).toBe(3);
+  });
+
   test("the narrow prompt holds the question and the user's message, never the agent's answer", () => {
     const p = userAnswerPrompt({
       agentName: "Builder",
