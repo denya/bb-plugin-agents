@@ -125,12 +125,10 @@ import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
-import { Menu } from "./Menu.tsx";
 import {
   HEADER_TONE,
   MessageHeader,
   type MessageHeaderProps,
-  OpenArrow,
   runTime,
   TimeStamp,
 } from "./MessageHeader.tsx";
@@ -880,16 +878,17 @@ function CompactResult({
       data-entry={open ? undefined : entry.id}
       data-unread={!open && unread ? "1" : undefined}
     >
-      <div className="flex min-h-11 min-w-0 items-center gap-1 text-sm">
+      <div
+        className="flex min-h-11 min-w-0 items-center gap-1 text-sm"
+        title={entry.model ? `Worker: ${entry.model}` : undefined}
+      >
         <button
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          title={[open ? "Hide result" : "Show result", entry.model ? `Worker: ${entry.model}` : ""]
-            .filter(Boolean)
-            .join(" · ")}
+          aria-label={open ? "Hide result" : "Show result"}
           onClick={() => setOpen(!open)}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Icon
             name={open ? "ChevronDown" : "ChevronRight"}
@@ -909,7 +908,28 @@ function CompactResult({
               aria-hidden
             />
           )}
+        </button>
+        {/* Denis 10.12: a click on the blue title opens the thread; «›» after it. */}
+        {onOpen ? (
+          <button
+            type="button"
+            aria-label={`Open thread: ${entry.title}`}
+            onClick={onOpen}
+            className={`flex min-h-11 min-w-0 items-center gap-0.5 rounded font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${HEADER_TONE.work}`}
+          >
+            <span className="truncate">{entry.title}</span>
+            <Icon name="ChevronRight" className="size-3.5 shrink-0" aria-hidden />
+          </button>
+        ) : (
           <span className={`min-w-0 truncate font-medium ${HEADER_TONE.work}`}>{entry.title}</span>
+        )}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden
+          onClick={() => setOpen(!open)}
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left hover:bg-state-hover"
+        >
           {pending ? (
             <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
               · Agent is reading the result…
@@ -926,21 +946,15 @@ function CompactResult({
               {files}
             </span>
           ) : null}
-          <span className="sr-only">
-            {pending ? "Agent is reading the result. " : ""}
-            {open ? "Hide result" : "Show result"}
-          </span>
         </button>
-        {/* AGT-501: run time, the arrow and the time at the right edge, while
-            folded; the full card below has its own header. */}
+        {/* AGT-501: run time and the time at the right edge, while folded;
+            the full card below has its own header. */}
         {!open ? (
           <span className="flex shrink-0 items-center gap-1.5 pr-0 text-xs text-muted-foreground">
             {!pending && entry.ranMs !== undefined ? (
               <span className="tabular-nums">{runTime(entry.ranMs)}</span>
             ) : null}
-            <OpenArrow
-              open={onOpen ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
-            />
+
             <TimeStamp ts={entry.ts} />
           </span>
         ) : null}
@@ -1965,7 +1979,6 @@ export function AgentChat({
   // started from anywhere in the chat, an error in red (H4).
   const [flash, setFlash] = useState<{ text: string; error: boolean } | null>(null);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [menu, setMenu] = useState<string | null>(null);
   // Opened messages between agents, per agent: entry ids repeat across chats.
   const [folds, setFolds] = useState<{ slug: string; ids: ReadonlySet<string> }>({
     slug,
@@ -3358,91 +3371,6 @@ export function AgentChat({
         const canManage = !link && latest && !!task && task.state !== "closed";
         // The task's last card says it was closed: its "closed" line itself is hidden.
         const closedHere = !link && task?.state === "closed" && lastCardOfTask.get(e.task) === e.id;
-        const menuNode = canManage ? (
-          // The plugin's popup menu: an outside tap or Escape closes it (H2).
-          <Menu
-            open={menu === e.id}
-            onClose={() => setMenu(null)}
-            align="end"
-            items={[
-              {
-                label: "Close this work",
-                onSelect: () =>
-                  void act(async () => {
-                    const r = await rpc.call("tasks.close", { slug, task: e.task });
-                    if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`, false);
-                  }),
-              },
-              ...(task?.threadId && !task.routed && task.kind !== "judge" && task.kind !== "image"
-                ? [
-                    task.matter?.shown
-                      ? {
-                          label: "Hide",
-                          onSelect: () =>
-                            void act(() =>
-                              rpc.call("tasks.matterThread", {
-                                slug,
-                                task: e.task,
-                                keep: false,
-                              }),
-                            ),
-                        }
-                      : {
-                          label: "Keep as thread",
-                          onSelect: () =>
-                            void act(() =>
-                              rpc.call("tasks.matterThread", {
-                                slug,
-                                task: e.task,
-                                keep: true,
-                              }),
-                            ),
-                        },
-                  ]
-                : []),
-              // AGT-353: a probe run that was not worth it counts against the classifier's decision.
-              ...(task?.probeRun
-                ? [
-                    {
-                      label: "Not relevant",
-                      onSelect: () =>
-                        void act(async () => {
-                          await rpc.call("tasks.notRelevant", {
-                            slug,
-                            task: e.task,
-                          });
-                          say(
-                            "Noted: this run counts as not relevant in the classifier's numbers.",
-                            false,
-                          );
-                        }),
-                    },
-                  ]
-                : []),
-              ...(e.event === "failed"
-                ? [
-                    {
-                      label: "Retry",
-                      onSelect: () =>
-                        void act(() => rpc.call("tasks.retry", { slug, task: e.task })),
-                    },
-                  ]
-                : []),
-            ]}
-          >
-            <button
-              type="button"
-              aria-label="More"
-              aria-haspopup="menu"
-              aria-expanded={menu === e.id}
-              // B-176: a real target (28 px, 36 px on touch), not the 20×16 px glyph.
-              className="-my-1.5 inline-flex h-7 min-w-7 items-center justify-center rounded px-1.5 hover:bg-state-hover hover:text-foreground pointer-coarse:h-9 pointer-coarse:min-w-9"
-              onClick={() => setMenu(menu === e.id ? null : e.id)}
-            >
-              ⋯
-            </button>
-          </Menu>
-        ) : null;
         const model = e.model || task?.modelLabel;
         const header: MessageHeaderProps = {
           title: link ? `↗ ${link.title}` : e.title,
@@ -3467,8 +3395,19 @@ export function AgentChat({
             : thread
               ? { label: `Open thread: ${e.title}`, onOpen: () => open(e.task, e.title, thread) }
               : undefined,
-          menu: menuNode,
-          extra: closedHere && !canManage ? <span className="shrink-0">closed</span> : null,
+          // Denis 10.12: no ⋯ menu; a failed work keeps Retry on the line.
+          extra:
+            canManage && e.event === "failed" ? (
+              <button
+                type="button"
+                className="shrink-0 rounded px-1 hover:bg-state-hover hover:text-foreground"
+                onClick={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
+              >
+                Retry
+              </button>
+            ) : closedHere ? (
+              <span className="shrink-0">closed</span>
+            ) : null,
         };
         const message = (
           <AgentMessage

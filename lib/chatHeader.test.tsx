@@ -1,9 +1,10 @@
-// AGT-501 (D-098): one right-hung header line per message in an agent's chat.
+// AGT-501 (D-098, Denis 10.12 second pass): one right-hung header line per
+// message in an agent's chat: blue title › (opens the thread) · run time · time.
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { type MessageHeaderProps, MessageHeaderView } from "../ui/MessageHeader.tsx";
+import { MessageHeader, type MessageHeaderProps } from "../ui/MessageHeader.tsx";
 
 // The SDK's Icon looks React and the icon up on the host runtime: a bare svg here.
 beforeAll(() => {
@@ -14,56 +15,42 @@ beforeAll(() => {
 });
 
 const ts = "2026-12-10T22:05:00.000Z";
-const html = (p: Partial<MessageHeaderProps> & { shown?: boolean } = {}) =>
+const html = (p: Partial<MessageHeaderProps> = {}) =>
   renderToStaticMarkup(
-    MessageHeaderView({
-      title: "Усыпить Agent Box в UTM",
-      tone: "work",
-      ts,
-      shown: false,
-      onToggle: () => undefined,
-      ...p,
-    }),
+    React.createElement(MessageHeader, { title: "Усыпить Agent Box", tone: "work", ts, ...p }),
   );
 
-test("1-4: title, run time, arrow, then the time last; no word «Open»", () => {
+test("1-4: the title opens the thread, › right after it, the time last; no «Open»", () => {
   const h = html({ ranMs: 2000, open: { label: "Open thread: X", onOpen: () => undefined } });
-  const at = (s: string) => h.indexOf(s);
-  expect(at("Усыпить")).toBeLessThan(at(">2s<"));
-  expect(at(">2s<")).toBeLessThan(at('aria-label="Open thread: X"'));
-  expect(at('aria-label="Open thread: X"')).toBeLessThan(at('tabular-nums" title='));
-  // The time is the row's last element.
   expect(h).toMatch(
-    /<span class="shrink-0 tabular-nums" title="[^"]+">[^<]+<\/span><\/div><\/div>$/,
+    /<button[^>]*aria-label="Open thread: X"[^>]*><span[^>]*>Усыпить Agent Box<\/span><svg><\/svg><\/button>/,
   );
+  expect(h.indexOf("Усыпить")).toBeLessThan(h.indexOf(">2s<"));
+  expect(h).toMatch(/<span class="shrink-0 tabular-nums" title="[^"]+">[^<]+<\/span><\/div>$/);
   expect(h).not.toMatch(/>Open</);
-  // 2-3: no run time, no thread → no stray separator, an empty slot keeps the time in place.
+  // No thread: a plain title, no arrow, no stray separator.
   const bare = html();
+  expect(bare).not.toContain("<button");
+  expect(bare).not.toContain("<svg>");
   expect(bare).not.toContain("·");
-  expect(bare).toContain('<span aria-hidden="true" class="size-6 shrink-0"></span>');
 });
 
-test("5-6: the worker on hover and on a tap, never as text in the row", () => {
-  const details = ["Worker: Opus 5.5", "matter: X"];
-  const closed = html({ details });
-  expect(closed).toContain('title="Worker: Opus 5.5 · matter: X"');
-  expect(closed).toContain('aria-expanded="false"');
-  expect(closed).not.toContain(">Worker: Opus 5.5<");
-  expect(html({ details, shown: true })).toContain(">Worker: Opus 5.5 · matter: X<");
-  expect(html()).not.toContain("aria-expanded");
-});
-
-test("7: tone colours compile in the plugin (no text-brand)", () => {
+test("5-7: the worker on hover of the whole line; tone colours that compile", () => {
+  const h = html({ details: ["Worker: Opus 5.5", "matter: X"] });
+  expect(h).toMatch(/^<div data-agents-header="" title="Worker: Opus 5.5 · matter: X"/);
+  expect(h).not.toContain(">Worker: Opus 5.5<");
   expect(html()).toContain("text-ring");
   expect(html({ tone: "desk" })).toContain("font-medium text-muted-foreground");
   expect(html({ tone: "warning" })).toContain("text-warning-text");
   expect(html({ suffix: "· failed", failed: true })).toContain("text-destructive-text");
 });
 
-test("8-12: the chat drops the footer, «Open» text and the width gates on times", () => {
+test("8-12: the chat drops the footer, the ⋯ menu, «Open» text and the width gates on times", () => {
   const src = readFileSync(new URL("../ui/Chat.tsx", import.meta.url), "utf8");
   expect(src).not.toMatch(/>\s*Worker: \{/);
   expect(src).not.toMatch(/· Worker:/);
+  expect(src).not.toContain("Close this work");
+  expect(src).not.toContain('aria-label="More"');
   // Only a system notice keeps a button with the word (out of scope).
   expect(src.match(/^\s*Open\s*$/gm)?.length ?? 0).toBe(1);
   expect(src).not.toContain('"hidden shrink-0 tabular-nums @lg:inline"');
