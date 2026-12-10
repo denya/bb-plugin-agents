@@ -51,10 +51,7 @@ import { testPlan } from "./test-area.ts";
 // AGT-337: one more checks that reusing a finished browser matter does not pause it.
 // AGT-469: one covers a section without a communicator under enforce (a request
 // each way, its threads and agent cards).
-// AGT-471: eleven cover the user's own words answering a question only the user
-// answers (their turn, userWords, a closed record, the desk's relay), the refusal
-// that keeps the question with the top agent, and cards that stay the old way.
-const TEST_CEILING = 1726;
+const TEST_CEILING = 1715;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -75,7 +75,6 @@ import {
 import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
-import { tellAsUserAnswer } from "./questionRoute.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { isRoutedOpen, occurs, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
@@ -1341,9 +1340,6 @@ export async function tellFromDesk(
   // AGT-441: the user's reply to one case never goes to another case's work.
   const wrongCase = replyTargetRefusal(rt, slug, { ref: args.ref });
   if (wrongCase) throw new Error(wrongCase);
-  // AGT-471 (D-090): the user's quoted words answer work waiting on their own answer.
-  const asUser = await tellAsUserAnswer(rt, slug, args);
-  if (asUser) return asUser;
   return tellTask(rt, slug, args);
 }
 

@@ -295,10 +295,7 @@ export function answerIsTechnical(
  * (the asker or an agent earlier in its chain); a quote that matches none, in
  * text or time, is dropped, so only the user's real words ever approve.
  */
-export function userSourceOfTurn(
-  rt: Runtime,
-  slug: string,
-): { text: string; ts: string; agent: string } | null {
+export function userSourceOfTurn(rt: Runtime, slug: string): { text: string; ts: string } | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent" || e.sender.returnOf) return null;
   // Security 02.12 (high): a request begun by someone else's text (tainted), or
@@ -331,7 +328,7 @@ export function userSourceOfTurn(
     const u = rt.store.entry(agent, src.entryId);
     if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
     const full = runText(rt, agent, u as UserEntry, true);
-    if (full === src.text) return { text: src.text, ts: src.ts, agent };
+    if (full === src.text) return { text: src.text, ts: src.ts };
   }
   return null;
 }
@@ -417,12 +414,6 @@ export interface QuestionCheckContext {
   title: string;
   question: string;
   answer: string;
-  /**
-   * AGT-471 (D-090): the user's own message, found by the plugin. Set, the
-   * check asks only whether these words answer the question; `answer` (the
-   * agent's text) is not shown to it.
-   */
-  userWords?: string;
 }
 
 export type QuestionChecker = (rt: Runtime, ctx: QuestionCheckContext) => Promise<VerifyOutcome>;
@@ -434,7 +425,6 @@ export type QuestionChecker = (rt: Runtime, ctx: QuestionCheckContext) => Promis
  */
 export function questionPrompt(c: QuestionCheckContext): string {
   const f = dataFence();
-  if (c.userWords !== undefined) return userAnswerPrompt(c, f);
   return [
     "You check whether a program may let one AI agent answer a question that the user's worker asked about work this agent requested. Do not use any tools. Read only what is below and answer with one JSON object, nothing else:",
     '{"ok": true} or {"ok": false, "reason": "<one short sentence for the user, in the language of the question>"}',
@@ -456,32 +446,6 @@ export function questionPrompt(c: QuestionCheckContext): string {
     "",
     "Answer:",
     cut(c.answer, 1500),
-    f.close,
-  ].join("\n");
-}
-
-/**
- * AGT-471 (D-090): one narrow call. The question comes from the plugin's own
- * record and the words are the user's own message, quoted by the plugin; no
- * agent's text is shown. The user may decide anything, so the only test is
- * whether the message answers this question.
- */
-function userAnswerPrompt(c: QuestionCheckContext, f: ReturnType<typeof dataFence>): string {
-  return [
-    "You check whether a user's own chat message answers a question that their worker asked. Do not use any tools. Read only what is below and answer with one JSON object, nothing else:",
-    '{"ok": true} or {"ok": false, "reason": "<one short sentence, in the language of the question>"}',
-    "",
-    "Say ok: true if the message gives the decision or the facts the question asks for (a yes, a no, a choice, an instruction about this matter), even in few words. Say ok: false if the message is about something else, asks a question back, or leaves the decision open.",
-    "",
-    f.intro,
-    f.open,
-    `Work: ${cut(c.title, 200)}`,
-    "",
-    "Question:",
-    cut(c.question, 2000),
-    "",
-    "The user's message:",
-    cut(c.userWords ?? "", 4000),
     f.close,
   ].join("\n");
 }

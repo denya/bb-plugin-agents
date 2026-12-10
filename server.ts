@@ -1336,7 +1336,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block). The answer goes to that same work, which continues. pass: true sends it one hop up instead (to the agent that asked you); at the top, ask the user yourself first. When the user answered in your chat, answer in their turn, or give userWords: the plugin passes their whole message on as their answer. An approval card of that work takes decision allow or deny.",
+      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block). The answer goes to that same work, which continues. pass: true sends it one hop up instead (to the agent that asked you); at the top, ask the user yourself first. An approval card of that work takes decision allow or deny.",
     labels: ["Answering a question", "Answered a question"],
     parameters: questionAnswerParams,
     run: (slug, args) => answerQuestion(rt, slug, args),
