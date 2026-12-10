@@ -192,21 +192,27 @@ export async function backfillLevels(rt: Runtime): Promise<number> {
   return n;
 }
 
-/** At unload: every thread gets back the level it had before the plugin. */
+/** At unload: every thread gets back the level it had before the plugin (20 at a time). */
 export async function restoreLevels(rt: Runtime): Promise<number> {
   const s = await loadPushState(rt);
   let n = 0;
-  for (const [threadId, c] of Object.entries(s.threads)) {
-    try {
-      await setLevel(rt, threadId, c.prev);
-      delete s.threads[threadId];
-      n++;
-      await savePushState(rt);
-    } catch (err) {
-      rt.bb.log.info(`push level of ${threadId} not restored: ${errMessage(err)}`);
-      if (/not.?found|unknown thread|deleted/i.test(errMessage(err))) delete s.threads[threadId];
-    }
+  const all = Object.entries(s.threads);
+  for (let i = 0; i < all.length; i += 20) {
+    await Promise.all(
+      all.slice(i, i + 20).map(async ([threadId, c]) => {
+        try {
+          await setLevel(rt, threadId, c.prev);
+          delete s.threads[threadId];
+          n++;
+        } catch (err) {
+          rt.bb.log.info(`push level of ${threadId} not restored: ${errMessage(err)}`);
+          if (/not.?found|unknown thread|deleted/i.test(errMessage(err)))
+            delete s.threads[threadId];
+        }
+      }),
+    );
+    // What is restored is written at once: a cut-off unload leaves the rest recorded.
+    await savePushState(rt);
   }
-  await savePushState(rt);
   return n;
 }

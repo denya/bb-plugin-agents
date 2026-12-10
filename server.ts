@@ -146,6 +146,7 @@ import { Store } from "./lib/store.ts";
 import {
   closeTask,
   dismissNeeds,
+  doneStep,
   expireApprovals,
   listTasks,
   readTask,
@@ -2103,6 +2104,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       rt.signal(slug, "task");
       return { marked };
     },
+    "tasks.doneStep": async ({ slug, task }) => {
+      await store.run(requireSlug(slug), () => doneStep(rt, slug, task));
+      return { ok: true as const };
+    },
     "tasks.snoozeStep": async ({ slug, task, hours }) => {
       await store.run(requireSlug(slug), () => snoozeStep(rt, slug, task, hours));
       return { ok: true as const };
@@ -2906,7 +2911,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // meanwhile (B-109); at most 3 s, then the store closes.
     rt.disposed = true;
     await Promise.race([
-      restoreLevels(rt).catch((err) => bb.log.info(`push levels not restored: ${errMessage(err)}`)),
+      restoreLevels(rt)
+        .then((n) => bb.log.info(`unload: push level restored on ${n} thread(s)`))
+        .catch((err) => bb.log.info(`push levels not restored: ${errMessage(err)}`)),
       new Promise((r) => setTimeout(r, 3_000)),
     ]);
     rt.dispose();

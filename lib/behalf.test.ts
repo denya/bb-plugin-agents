@@ -143,3 +143,13 @@ test("authorised is additive: the brief and the worker rules say so (P0, 02.12)"
     expect(rules).toContain(part);
   expect(rules).toContain("when a source fails, try another (not the browser above)");
 });
+
+test("AGT-462 (A6): a worker brief keeps comment ids; the rules ban them only in text for the user", async () => {
+  const rt = await world();
+  await turnFrom(rt, { kind: "user" });
+  const id = "01CCCC0000CCCCCCCCCCCCCCC3";
+  await startTask(rt, "ops", { ...brief, brief: `Read card comment ${id} first.` });
+  expect(rt.store.require("ops").tasks.tasks.at(-1)?.brief).toContain(id);
+  expect(WORKER_RULES).toContain("No internal codes");
+  expect(WORKER_RULES.split("## How to write to the user").length).toBe(2);
+});

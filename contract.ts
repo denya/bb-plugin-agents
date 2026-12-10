@@ -448,6 +448,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, task: z.string() }).strict(),
     output: z.object({ marked: z.number().int() }),
   },
+  /** AGT-442 (D-069): Done on a step card closes it; nothing goes on. */
+  "tasks.doneStep": {
+    input: z.object({ slug, task: z.string() }).strict(),
+    output: z.object({ ok: z.literal(true) }),
+  },
   /** B-152 (AGT-140): hide a step only the user can do until later. */
   "tasks.snoozeStep": {
     input: z

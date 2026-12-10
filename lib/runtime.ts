@@ -13,6 +13,8 @@ import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
+import { cardIo } from "./cardComment.ts";
+import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
 import {
   type ChainStep,
   chainAfterRun,
@@ -1032,6 +1034,15 @@ export class Runtime {
    * every such end passes through (its chat entry).
    */
   private async afterEntry(slug: string, entry: NewEntry): Promise<void> {
+    // AGT-466: a carded work's start or delivery moves its card (once per entry: eventKey).
+    if (
+      entry.kind === "task" &&
+      (entry.event === "started" || entry.event === "result" || entry.event === "review")
+    ) {
+      const task = this.store.task(slug, entry.task);
+      if (task) this.moveTaskCard(slug, task, entry.event === "started" ? "start" : "deliver");
+      return;
+    }
     if (entry.kind !== "task" || (entry.event !== "stopped" && entry.event !== "closed")) return;
     const task = this.store.task(slug, entry.task);
     if (!task) return;
@@ -1048,6 +1059,35 @@ export class Runtime {
       // The entry is written; a failed note to the asker must not undo the caller's own work.
       this.bb.log.warn(`return for ended «${task.title}» of ${slug}: ${errMessage(err)}`);
     }
+  }
+
+  /**
+   * AGT-466: moves the card of a carded work for a start, delivery or acceptance.
+   * Runs beside the work: a slow or failed `bb tasks` call never holds it up.
+   */
+  moveTaskCard(slug: string, task: Task, event: CardEvent): void {
+    const card = cardOfTask(this, slug, task);
+    if (!card) return;
+    void moveCard(card, event, (line) => this.bb.log.warn(`${slug}/${task.ref}: ${line}`));
+  }
+
+  /** AGT-466 §2.5: the user's reply on a carded work goes into the card as DECISION. */
+  private cardDecision(slug: string, entry: UserEntry, ref: string): void {
+    const task = this.store.task(slug, ref);
+    const card = task && cardOfTask(this, slug, task);
+    if (!task || !card || !entry.text.trim()) return;
+    const body = decisionComment(maskSecrets(entry.text), entry.ts, task.title);
+    const by = this.store.require(slug).agent.name;
+    void cardIo()
+      .comment(card, body, by)
+      .then(
+        (out) => {
+          if (!out.ok)
+            this.bb.log.warn(`${slug}/${task.ref}: card ${card} decision: ${out.detail}`);
+        },
+        (err: unknown) =>
+          this.bb.log.warn(`${slug}/${task.ref}: card ${card} decision: ${errMessage(err)}`),
+      );
   }
 
   async newestSeq(threadId: string): Promise<number | null> {
@@ -1317,6 +1357,7 @@ export class Runtime {
         pick: input.pick ?? null,
       });
       const entry = added as UserEntry;
+      if (input.sender.kind === "user" && replyToRef) this.cardDecision(slug, entry, replyToRef);
       this.signal(slug, "user");
       const wait = !input.text.trim() && attachments.length ? this.holdFilesMs : this.holdMs;
       if (input.sender.kind === "user" && wait > 0) this.holdFor(slug, wait);
@@ -3453,7 +3494,8 @@ export class Runtime {
     })) as TaskEntry | null;
     // AGT-406: a failure of the user's work is pushed once, in the chat's
     // language (work another agent asked for goes back to it, not the phone).
-    if (added && event === "failed")
+    // A routine's run is quiet: its third failure pauses it and that pushes.
+    if (added && event === "failed" && !task.routine && !task.fromRoutine)
       await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
     return added;
   }

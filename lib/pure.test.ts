@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { fileLinks } from "./files.ts";
 import { chatNum, slugify } from "./ids.ts";
+import { pushBody } from "./push.ts";
 import { resetDecision } from "./reset.ts";
 import { Roles } from "./roles.ts";
-import { PUBLIC_ID_PATTERN, scrub } from "./scrub.ts";
+import { PUBLIC_ID_PATTERN, plainTaskMentions, scrub } from "./scrub.ts";
 import { buildSeed } from "./seed.ts";
 import { parseEnvelope, reduceTurns } from "./turns.ts";
 
@@ -15,6 +16,25 @@ describe("scrub", () => {
     );
     expect(out).toBe("Done «Quotes» in and");
     expect(PUBLIC_ID_PATTERN.test(out)).toBe(false);
+  });
+  // AGT-462: made-up ids of BB's 26-character shape.
+  const A = "01AAAA0000AAAAAAAAAAAAAAA1";
+  const B = "01BBBB0000BBBBBBBBBBBBBBB2";
+  test("drops comment ids with the words that only pointed at them, and thread mentions (A2-A4)", () => {
+    expect(scrub(`${A} (01:40, более новый, на него ссылается ${B}): beta.4`)).toBe(
+      "(01:40, более новый): beta.4",
+    );
+    expect(scrub(`${A} (01:40, newer, referenced by ${B}): beta.4`)).toBe("(01:40, newer): beta.4");
+    expect(scrub(`- ${A} (01:20): waiting for CI\n- ${B} (01:35): review (${A}, ${B})`)).toBe(
+      "- (01:20): waiting for CI\n- (01:35): review",
+    );
+    expect(PUBLIC_ID_PATTERN.test(scrub(`Spec: ${A}. Decision ${B}`))).toBe(false);
+    // A3: a whole thread mention goes, message included.
+    expect(scrub("see @thread:thr_abc123#msg=4 now")).toBe("see now");
+    expect(scrub("open @thread:thr_abc123.")).toBe("open.");
+    // A4: ordinary codes, numbers, links and paths stay.
+    const keep = `UTF-8 AGT-438 vm@0.1.10 2026-12-10 #ff8800 deadbeef 36e443e https://x.test/c/${A} /tmp/${A}/a.md id=${A} ABCDEFGHJKMNPQRSTVWXYZABCD`;
+    expect(scrub(keep)).toBe(keep);
   });
   test("keeps code indentation", () => {
     expect(scrub("```\n    indented\n```")).toBe("```\n    indented\n```");
@@ -280,4 +300,52 @@ test("a failed turn takes its error from provider/error", () => {
       lastText: null,
     },
   ]);
+});
+
+describe("AGT-462: the owner's example (A1, display net)", () => {
+  test("a retold card's comments keep their words, not their ids", () => {
+    const ids = [
+      "01DDDD0000DDDDDDDDDDDDDDD1",
+      "01DDDD0000DDDDDDDDDDDDDDD2",
+      "01DDDD0000DDDDDDDDDDDDDDD3",
+      "01DDDD0000DDDDDDDDDDDDDDD4",
+    ];
+    const text = [
+      "3. AGT-438, комментарии Dev Team",
+      "",
+      `${ids[0]} (01:20): «Жду результат CI».`,
+      `${ids[1]} (01:37): сделал параллельный тред (36e443e в bb-plugin-vm, запушен, vm@0.1.10).`,
+      `${ids[2]} (01:40, более новый, на него ссылается ${ids[3]}): поставлена beta.4.`,
+    ].join("\n");
+    const out = scrub(text);
+    expect(PUBLIC_ID_PATTERN.test(out)).toBe(false);
+    expect(out).toBe(
+      [
+        "3. AGT-438, комментарии Dev Team",
+        "",
+        "(01:20): «Жду результат CI».",
+        "(01:37): сделал параллельный тред (36e443e в bb-plugin-vm, запушен, vm@0.1.10).",
+        "(01:40, более новый): поставлена beta.4.",
+      ].join("\n"),
+    );
+  });
+  test("the desk seed holds the rule once, card keys allowed; a push shows a card as key and title", () => {
+    const seed = buildSeed({
+      name: "Desk",
+      identity: "x",
+      notes: [],
+      state: "",
+      bindings: [],
+      projectName: () => null,
+    });
+    expect(seed.split("No internal codes").length).toBe(2);
+    expect(seed).toContain("A card key (AGT-12) is not an identifier");
+    expect(seed.length).toBeLessThanOrEqual(32_000);
+    // A push shows a card line as its key and title.
+    expect(plainTaskMentions('::task{key="agt-438" title="Chat screen"}\nDone.')).toBe(
+      "AGT-438 · Chat screen\nDone.",
+    );
+    expect(plainTaskMentions('::task{key="AGT-455"}')).toBe("AGT-455");
+    expect(pushBody('::task{key="AGT-455" title="Copy"}\nDone.')).toBe("AGT-455 · Copy Done.");
+  });
 });

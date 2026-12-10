@@ -44,15 +44,12 @@ repo=$(printf '%s\n' "$public_url" | sed -E 's#^.*github\.com[:/]##; s#\.git$##;
 printf '%s\n' "$notes" | gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file - >/dev/null \
   || echo "warning: release page for $tag not created (gh release create $tag -R $repo)" >&2
 keys=$(git log --format=%B ${prev:+"$prev"..}"$sha" | grep -oE 'AGT-[0-9]+' | sort -u)
-# Only cards whose work is finished (In Progress or In Review); a card left in
-# Next or Backlog shipped only a part and stays open.
-for k in $keys; do
-  st=$(bb tasks show "$k" --json 2>/dev/null | jq -r '(.task // .).status // empty')
-  case "$st" in
-    in_progress|in_review) bb tasks update "$k" --status done >/dev/null && echo "$k → done" ;;
-    *) echo "$k stays ${st:-unknown}" ;;
-  esac
-done
+# AGT-466: finished cards move to Done; any card left behind is listed and fails the
+# script after the tag and the notify (the release itself stands).
+cards_ok=1
+# shellcheck disable=SC2086
+sh "$(dirname "$0")/release-cards.sh" $keys || cards_ok=0
 echo "released $tag = $sha (${prev:-start}..): $(echo $keys | wc -w | tr -d ' ') cards"
 # AGT-225/AGT-295: the release line (or the opt-in ask); a failed notify only warns.
 sh "$(dirname "$0")/release-notify.sh" "$version" CHANGELOG.md || echo "warning: release notify failed" >&2
+[ "$cards_ok" = 1 ] || { echo "released $tag, but some cards were not moved (see above)" >&2; exit 1; }

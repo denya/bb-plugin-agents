@@ -31,10 +31,17 @@ import { testPlan } from "./test-area.ts";
 // AGT-406: nine cover the user's push (no verdicts, the desk's words, the chat's
 // language, one per event, BB quiet on agent threads, the silent-desk template,
 // a failure, a late reply).
+// AGT-462: four cover internal codes in text for the user (the display net, the
+// owner's example, the desk rule with pushes, and briefs that keep their ids).
+// AGT-466: eight cover the card status the plugin moves (rules and keys, the
+// lifecycle, failed and hand-moved cards, Done and rework, brief links, no card,
+// the user's DECISION) and the release that names cards it did not move.
+// AGT-441: five cover the Reply target check of tell, start and thread send and a
+// step card's reply; AGT-442 three cover Done closing a step, the case's thread and its nameless-reply gap.
 // AGT-468: five cover the agent's home folder (fallbacks, shared planning and the
 // writer lock, a handover from elsewhere, routine lineage, a fresh start and a
 // continuation of older work).
-const TEST_CEILING = 1677;
+const TEST_CEILING = 1697;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -1,3 +1,4 @@
+import { replyTargetRefusal } from "./reply.ts";
 import { showWorkCard } from "./workTitle.ts";
 // Task operations behind the front-desk tools and the page.
 
@@ -6,6 +7,7 @@ import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
+import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
 import {
   bindPlace,
@@ -74,7 +76,7 @@ import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
-import { isRoutedOpen, takeBack } from "./route.ts";
+import { isRoutedOpen, occurs, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
 import {
   browserHolder,
@@ -751,7 +753,9 @@ export async function startTask(
   const explicitCard = args.card && cardKey(args.card);
   if (args.card && (!explicitCard || !(await cardIo().known(explicitCard))))
     throw new Error("That BB Tasks card could not be found.");
-  const boardCard = explicitCard || turnCard(rt, slug);
+  // AGT-466 §2.4: with no card given or inherited, the brief's one known key links it.
+  const boardCard =
+    explicitCard || turnCard(rt, slug) || (await briefCard(args.brief)) || undefined;
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
     args.matter?.trim() &&
@@ -764,6 +768,19 @@ export async function startTask(
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
+    // AGT-441: a matter start is a tell of that matter's work: the reply's case only.
+    // A reply to work with no matter lets the start through (SPEC v1 A).
+    const wrongCase = replyTargetRefusal(rt, slug, { matterKey: key });
+    if (wrongCase) throw new Error(wrongCase);
+    // AGT-442 (SPEC v1 B): a case whose thread of the user's got a message is
+    // continued there, even when the agent has its own record of the matter.
+    const home = args.separate
+      ? undefined
+      : record.routes.routes.find((r) => r.keys.some((k) => occurs(key, k) || occurs(k, key)));
+    if (home)
+      throw new Error(
+        `Refused: «${matterTitle}» already has its thread «${home.title}» (src:thread:${home.threadId}). Pass the message there with agents_thread_send, or start with separate: true if this is different work.`,
+      );
     const size: { used?: number; window?: number } = {};
     const why = known
       ? await successorReason(
@@ -1315,6 +1332,9 @@ export async function tellFromDesk(
 ) {
   const refusal = turnAuthority(rt, slug, "agents_task_tell", args);
   if (refusal) throw new Error(refusal.text);
+  // AGT-441: the user's reply to one case never goes to another case's work.
+  const wrongCase = replyTargetRefusal(rt, slug, { ref: args.ref });
+  if (wrongCase) throw new Error(wrongCase);
   return tellTask(rt, slug, args);
 }
 
@@ -2634,6 +2654,36 @@ export async function snoozeStep(
   rt.signal(slug, "task");
 }
 
+/**
+ * AGT-442 (D-069): Done on a step card closes the card and nothing goes on:
+ * no message to the desk, no tell, no wake, the thread and its matter stay as
+ * they are (closeTask would archive them and the next request would open a
+ * new thread). To go on, the user replies to the card in words.
+ */
+export async function doneStep(rt: Runtime, slug: string, ref: string): Promise<void> {
+  const task = requireTask(rt, slug, ref);
+  if (task.state !== "needs_you" || task.needsYou?.type !== "step")
+    throw new Error("That work is not waiting on a step of yours.");
+  if (isLive(task)) throw new Error("That work is still running.");
+  task.state = "done";
+  task.finishedAt = new Date().toISOString();
+  task.needsYou = null;
+  await rt.store.saveTasks(slug);
+  // Another agent that asked for this work is not left waiting.
+  await returnFor(rt, slug, {
+    kind: "result",
+    task,
+    text: "The user marked their step done; nothing more was done on this work.",
+  });
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `Marked done: «${scrub(task.title)}».`,
+    eventKey: `step-done:${task.ref}:${task.revision}`,
+  });
+  rt.signal(slug, "task");
+}
+
 export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Promise<void> {
   const task = requireTask(rt, slug, ref);
   if (task.state !== "needs_you" || !task.needsYou || task.needsYou.dismissedAt) return;
@@ -2711,8 +2761,11 @@ export async function closeTask(
       eventKey: `held-lost:${task.ref}:${p.at}`,
     });
   }
+  // AGT-466: closing delivered work is its acceptance; its card goes to Done.
+  const delivered = task.state === "done" || task.state === "review";
   close(task);
   await rt.store.saveTasks(slug);
+  if (delivered) rt.moveTaskCard(slug, task, "accept");
   await rt.append(slug, {
     kind: "task",
     task: task.ref,

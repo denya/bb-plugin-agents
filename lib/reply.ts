@@ -1,6 +1,8 @@
 // Replies to an earlier chat message (Telegram-style): which work a reply
 // continues, and the quote the reply keeps. Pure, so the rules are tested.
 
+import type { Runtime } from "./runtime.ts";
+import { runOf } from "./turnRun.ts";
 import type { PublicEntry, ReplyQuote, ShownReply, Task, UserEntry } from "./types.ts";
 import { wakeRefOf } from "./wakeRef.ts";
 
@@ -30,7 +32,8 @@ export function canQuote(e: PublicEntry): boolean {
       e.event === "result" ||
       e.event === "review" ||
       e.event === "failed" ||
-      (e.event === "needs_you" && e.needsType === "question")
+      // AGT-441 (SPEC v1 D): a step card keeps its Reply target too.
+      (e.event === "needs_you" && (e.needsType === "question" || e.needsType === "step"))
     );
   return false;
 }
@@ -206,4 +209,83 @@ export function shownBefore(
     if ((e.kind === "agent" || e.kind === "task") && canQuote(e)) return make(e, false);
   }
   return null;
+}
+
+/**
+ * AGT-441 (SPEC v1 A): the work this turn's user messages replied to (their
+ * Reply targets). Empty for a wake, a routine or a turn with no reply.
+ */
+export function turnReplyTargets(
+  rt: Pick<Runtime, "store">,
+  slug: string,
+): { refs: string[]; firstTitle: string | null } {
+  const id = rt.store.require(slug).agent.frontDesk.turnEntryId;
+  const first = id && !id.startsWith("wake:") ? rt.store.entry(slug, id) : undefined;
+  if (first?.kind !== "user") return { refs: [], firstTitle: null };
+  const refs = [
+    ...new Set(
+      runOf(rt, slug, first)
+        .map((u) => u.replyTo)
+        .filter((r): r is string => !!r),
+    ),
+  ];
+  return { refs, firstTitle: refs[0] ? (rt.store.task(slug, refs[0])?.title ?? null) : null };
+}
+
+export type ReplyTarget = { ref: string } | { matterKey: string } | { threadId: string };
+
+/**
+ * AGT-441: the plugin, not the model, keeps the user's reply in the case they
+ * replied to. Refuses only a proven mismatch: the reply's work has a matter and
+ * the target belongs to another matter (or is another work with no shared
+ * matter). Anything it cannot tell passes (a thread of the user's it does not
+ * know, a start whose reply work has no matter); the send check reads content.
+ */
+export function replyTargetRefusal(
+  rt: Pick<Runtime, "store">,
+  slug: string,
+  target: ReplyTarget,
+): string | null {
+  const { refs } = turnReplyTargets(rt, slug);
+  if (!refs.length) return null;
+  const tasks = rt.store.require(slug).tasks.tasks;
+  const byRef = (ref: string) => tasks.find((t) => t.ref === ref);
+  const matterOf = (ref: string) => byRef(ref)?.matter?.key ?? null;
+  const allowed = refs.map((r) => ({ ref: r, matter: matterOf(r) }));
+  const allHaveMatter = allowed.every((a) => a.matter !== null);
+  let wrong: Task | undefined;
+  if ("ref" in target) {
+    if (refs.includes(target.ref)) return null;
+    const m = matterOf(target.ref);
+    if (m !== null && allowed.some((a) => a.matter === m)) return null;
+    wrong = byRef(target.ref);
+    if (!wrong) return null;
+  } else if ("matterKey" in target) {
+    if (!allHaveMatter || allowed.some((a) => a.matter === target.matterKey)) return null;
+    wrong = tasks.find((t) => t.matter?.key === target.matterKey);
+    if (!wrong) return refusalText(rt, slug, allowed[0]?.ref ?? "", null, target.matterKey);
+  } else {
+    wrong = tasks.find(
+      (t) =>
+        !!t.matter && (t.threadId === target.threadId || t.matter.prev?.includes(target.threadId)),
+    );
+    if (!wrong?.matter || !allHaveMatter) return null;
+    const m = wrong.matter.key;
+    if (allowed.some((a) => a.matter === m)) return null;
+  }
+  return refusalText(rt, slug, allowed[0]?.ref ?? "", wrong ?? null, null);
+}
+
+function refusalText(
+  rt: Pick<Runtime, "store">,
+  slug: string,
+  replied: string,
+  wrong: Task | null,
+  newMatter: string | null,
+): string {
+  const x = rt.store.task(slug, replied);
+  const name = (t: Task | null | undefined) =>
+    t ? `«${t.title}»${t.matter ? ` (${t.matter.title})` : ""}` : "";
+  const to = wrong ? name(wrong) : `a new case «${newMatter}»`;
+  return `Refused: the user replied to ${name(x)}, and this goes to ${to}. Send it to the work they replied to. If their message is really about another case, ask them one short question.`;
 }

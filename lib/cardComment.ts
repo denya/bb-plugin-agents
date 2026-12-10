@@ -317,8 +317,13 @@ let io: CardIo = {
   comment: (k, b, a) => commentOnCard(k, b, a),
   comments: (k) => cardComments(k),
 };
+const defaultIo = io;
 export function cardIo(): CardIo {
   return io;
+}
+/** AGT-466: true while tests run against the real bb CLI (no fake set): never touch real cards. */
+export function realCardsUnderTest(): boolean {
+  return process.env.NODE_ENV === "test" && io === defaultIo;
 }
 /** Tests only. */
 export function setCardIo(next: CardIo): void {

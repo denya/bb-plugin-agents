@@ -104,3 +104,58 @@ test("release.sh notifies only after the tag reached origin, and never fails on 
   expect(s.lastIndexOf("release-notify.sh")).toBeGreaterThan(s.indexOf('[ "$remote" = "$sha" ]'));
   expect(s).toMatch(/release-notify\.sh[^\n]*\|\| echo "warning/);
 });
+
+// AGT-466: the release moves finished cards and names, then fails on, any card left behind.
+const cards = new URL("../scripts/release-cards.sh", import.meta.url).pathname;
+function runCards(statuses: Record<string, string>, keys: string[], failUpdate = false) {
+  const dir = mkdtempSync(join(tmpdir(), "relcards-"));
+  const log = join(dir, "updates");
+  const bb = join(dir, "bb");
+  const table = Object.entries(statuses)
+    .map(([k, s]) => `  ${k}) echo '{"task":{"status":"${s}"}}' ;;`)
+    .join("\n");
+  writeFileSync(
+    bb,
+    `#!/bin/sh\nif [ "$2" = show ]; then case "$3" in\n${table}\n  *) exit 1 ;;\nesac\nexit 0; fi\n${failUpdate ? "exit 1" : `echo "$3 $5" >> "${log}"`}\n`,
+    { mode: 0o755 },
+  );
+  const r = spawnSync("sh", [cards, ...keys], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", BB: bb },
+  });
+  let updates = "";
+  try {
+    updates = readFileSync(log, "utf8");
+  } catch {}
+  return { ...r, updates };
+}
+
+test("release-cards moves finished cards, names the rest and exits 1; release.sh fails after notify", async () => {
+  (() => {
+    const r = runCards({ "AGT-1": "in_review", "AGT-2": "in_progress", "AGT-3": "done" }, [
+      "AGT-1",
+      "AGT-2",
+      "AGT-3",
+    ]);
+    expect(r.status).toBe(0);
+    expect(r.updates).toBe("AGT-1 done\nAGT-2 done\n");
+    expect(r.stdout).toContain("AGT-3 already done");
+  })();
+  (() => {
+    const r = runCards({ "AGT-1": "backlog", "AGT-2": "in_review" }, ["AGT-1", "AGT-2", "AGT-9"]);
+    expect(r.status).toBe(1);
+    expect(r.updates).toBe("AGT-2 done\n");
+    expect(r.stderr).toContain("AGT-1(backlog)");
+    expect(r.stderr).toContain("AGT-9(unreadable)");
+    const failed = runCards({ "AGT-4": "in_review" }, ["AGT-4"], true);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("AGT-4(in_review: update failed)");
+  })();
+  await (async () => {
+    const s = await readFile(new URL("../scripts/release.sh", import.meta.url), "utf8");
+    expect(s).toContain("release-cards.sh");
+    expect(s.lastIndexOf('[ "$cards_ok" = 1 ]')).toBeGreaterThan(
+      s.lastIndexOf("release-notify.sh"),
+    );
+  })();
+});
