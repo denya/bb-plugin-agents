@@ -87,7 +87,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-513: +12 for the Neon front desk: its auto mode, a read allowed by full path,
 // secrets and unknown paths refused, the «neon» name (six), and the six cases
 // Antigravity+ adds to the spawn-mode table.
-const TEST_CEILING = 1842;
+// AGT-515: +7 for a cut result: its mark and the wake rule (three, lib/wakeCut.test.ts),
+// the cut reply quote, a forward past 18,000 and past 30,000 characters, an amended result.
+const TEST_CEILING = 1849;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

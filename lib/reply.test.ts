@@ -6,6 +6,7 @@ import { fakeRuntime } from "./fakes.ts";
 import {
   canQuote,
   QUOTE_MAX,
+  quoteCut,
   quoteOf,
   replyLine,
   SWIPE_REPLY_PX,
@@ -262,6 +263,28 @@ test("chat.send: a reply to an agent notice continues the task it was about", as
   expect(state).toContain("Reply target: t_aaaaaa");
   expect(state).toContain("Replying to your message");
   expect(state).toContain("«Accountant sent the tax certificate.»");
+});
+
+test("AGT-515: a reply to a long result card says the quote is cut and how to read it", async () => {
+  const { rt, store, sent } = await sendSetup();
+  const long = (await store.append(
+    "s",
+    card("", "t_aaaaaa", "q".repeat(QUOTE_MAX + 1)),
+  )) as TaskEntry;
+  const out = await rt.chatSend("s", {
+    clientKey: "ck_cccccccccccccccc",
+    text: "And the second one?",
+    attachments: [],
+    replyTo: null,
+    replyEntry: long.id,
+    sender: { kind: "user" },
+  });
+  expect(stateOf(sent.at(-1))).toContain(
+    `…» [cut: ${QUOTE_MAX + 1} characters; full text: agents_task_read t_aaaaaa]`,
+  );
+  // The stored quote (what the chat shows) keeps no mark.
+  expect(out.quote?.text).not.toContain("[cut:");
+  expect(quoteCut(card("c_000009", "t_aaaaaa", "q".repeat(QUOTE_MAX)), "t_aaaaaa")).toBe("");
 });
 
 test("chat.send: the server's entry decides the target, not the client's ref", async () => {

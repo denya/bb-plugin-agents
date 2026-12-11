@@ -13,6 +13,10 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## Unreleased
+
+- An agent no longer answers from the start of a long result as if it were all of it. The preview it gets now says that it is cut, how long the whole text is and how to open it, and the agent is told to read it before it answers, quotes it or acts on it. This is an instruction to the agent, not a check in code. A routine's result passed into one of your threads arrives whole, also when it is longer than 18,000 characters (past 30,000: the start and the file with the whole text) (AGT-515).
+
 ## 0.9.14 — 2026-12-10
 
 - A technical step no longer waits for your approval. Only three things still need your own yes: a message, payment or booking that reaches a person, making your private data public, and deleting your data. Commands are checked by the plugin's code and the rest by one short check that looks only for those three; the old word lists are gone. A question about one of the three still comes to you as one card (AGT-270).

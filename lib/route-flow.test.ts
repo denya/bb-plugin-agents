@@ -2,13 +2,14 @@
 // archived thread in between, on a fake SDK that records every call.
 
 import { expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { markTainted } from "./ask.ts";
 import { setThread } from "./bindings.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { deliver, routeGone, routeInteraction, takeBack, threadSend, trackRoute } from "./route.ts";
 import { newAgentJson } from "./store.ts";
+import { cutResult } from "./turns.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const FOREIGN = "thr_bar";
@@ -441,6 +442,42 @@ test("AGT-262 (a): a routine run sends its result into the thread on its send li
   expect(task?.wake).toBe(false);
   // An ask into the same thread passes the routine gate too.
   expect(routineRefusal(rt, "s", "agents_thread_ask", args)).toBeNull();
+});
+
+/** The text a routine run's wake passes into the thread for this result. */
+async function forwarded(result: (rt: Awaited<ReturnType<typeof setup>>["rt"]) => Promise<object>) {
+  const env = await routineWithTargets([FOREIGN]);
+  const run = env.record.tasks.tasks.find((t) => t.ref === "t_rout02");
+  if (!run?.result) throw new Error("no run");
+  run.result = { ...run.result, ...(await result(env.rt)) };
+  expect(await threadSend(env.rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({
+    state: "sent",
+  });
+  const sent = env.calls.find((c) => c.method === "threads.send");
+  return ((sent?.args.input ?? []) as Array<{ text?: string }>)[0]?.text ?? "";
+}
+
+/** A report of about `n` characters in short paragraphs, its last line unique. */
+const report = (n: number) => `${"A buyer's message, nothing new.\n\n".repeat(n / 33)}TAIL-FACT`;
+
+test("AGT-515: a forwarded result arrives whole, also past the 18,000 characters a card keeps", async () => {
+  const short = report(2000);
+  expect(await forwarded(async () => ({ text: short }))).toContain(short);
+  const long = report(25_000);
+  const got = await forwarded(async () => ({ text: cutResult(long), fullText: long }));
+  expect(got).toContain(long);
+  expect(got).not.toContain("The rest is in the work");
+});
+
+test("AGT-515: past 30,000 characters the thread gets the start and the file with the whole text", async () => {
+  const long = report(40_000);
+  const got = await forwarded(async (rt) => ({
+    text: cutResult(long),
+    fullText: await rt.store.handoffText("s", long, undefined, "t_rout02"),
+  }));
+  expect(got).toContain(cutResult(long));
+  const path = /Full text \(\d+ characters\): (\S+)/.exec(got)?.[1] ?? "";
+  expect(await readFile(path, "utf8")).toBe(long);
 });
 
 test("AGT-352: a probe wake forwards its stored result to a listed thread without asking or starting work", async () => {

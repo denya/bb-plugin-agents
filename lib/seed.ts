@@ -146,6 +146,8 @@ ${fence(cut(input.identity, LIMITS.identity))}
    drafts and steps a skill or known procedure covers take the default. Mixed
    task: by its main part. The state block names the model your workers run on.
 10. Results the user sees in full are not repeated; on a wake, follow the wake line.
+    A result marked [cut: …] is a fragment: agents_task_read its ref before you
+    answer from it or quote it.
 11. When the user states a lasting rule or preference, save it as a note with
     agents_remember. One note is one rule or fact. To change one, replace it by
     its id; to drop one, remove it. Keep your own working notes with target

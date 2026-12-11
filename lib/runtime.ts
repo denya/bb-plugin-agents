@@ -135,7 +135,7 @@ import {
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnlyCommand.ts";
-import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
+import { quoteCut, quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision } from "./reset.ts";
 import { type ResultChecker, resultCheckLine, threadResultChecker } from "./resultCheck.ts";
@@ -155,7 +155,7 @@ import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { placementOf } from "./sidebarSection.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
-import type { Store } from "./store.ts";
+import { isHandoffPointer, type Store } from "./store.ts";
 import {
   askQuestion,
   awaitCard,
@@ -1607,14 +1607,12 @@ export class Runtime {
       });
       entry = this.store.entry(slug, entry.id) as UserEntry;
     }
+    const replied = entry.replyEntry ? this.store.entry(slug, entry.replyEntry) : undefined;
     const built = this.buildInput(slug, {
       sender: entry.sender,
       replyToRef: entry.replyTo,
       replyQuote: entry.quote
-        ? replyLine(
-            entry.quote,
-            entry.replyEntry ? (this.store.entry(slug, entry.replyEntry)?.ts ?? null) : null,
-          )
+        ? replyLine(entry.quote, replied?.ts ?? null, quoteCut(replied, entry.replyTo))
         : null,
       attachments: [entry, ...extras].flatMap((e) => e.attachments),
       key: entry.clientKey,
@@ -3878,7 +3876,9 @@ export class Runtime {
       const fresh = scrub(r.text, this.titleOf(slug), this.noteIdOf(slug));
       const old = entry.text ?? "";
       if (fresh.trim() && fresh.trim() !== old.trim()) {
-        const merged = cutResult(fresh.length >= old.length * 0.6 ? fresh : `${old}\n\n${fresh}`);
+        const replaces = fresh.length >= old.length * 0.6;
+        const joined = replaces ? fresh : `${old}\n\n${fresh}`;
+        const merged = cutResult(joined);
         const vis = [...new Set([...(entry.vis ?? []), ...r.vis])].filter((id) =>
           merged.includes(id),
         );
@@ -3888,7 +3888,27 @@ export class Runtime {
           { text: merged, ...(vis.length ? { vis } : {}) },
           `${entry.id}:amend:${o.turnId}`,
         );
-        task.result = { ...task.result, text: withoutVis(merged) };
+        // AGT-515: the whole text changes with the shown one, or a forward and
+        // agents_task_read give the text from before this turn.
+        const { fullText: before, ...was } = task.result;
+        const earlier =
+          before && isHandoffPointer(before) ? `${was.text}\n\n${before}` : (before ?? was.text);
+        const added = scrub(r.whole, this.titleOf(slug), this.noteIdOf(slug));
+        const cut = merged !== joined || r.whole !== r.plain || (!replaces && !!before);
+        task.result = {
+          ...was,
+          text: withoutVis(merged),
+          ...(cut
+            ? {
+                fullText: await this.store.handoffText(
+                  slug,
+                  replaces ? added : `${earlier}\n\n${added}`,
+                  undefined,
+                  task.ref,
+                ),
+              }
+            : {}),
+        };
         this.signal(slug, "task");
       }
     }

@@ -67,6 +67,10 @@ export interface AgentRecord {
   routinesQuarantined?: string | null;
 }
 
+/** What `handoffText` gives for a text too long to carry: only where its file is. */
+export const isHandoffPointer = (text: string) =>
+  /^Full text \(\d+ characters\): [^\n]+$/.test(text);
+
 export const emptyNotes = (): NotesJson => ({ schema: 1, notes: [], retractions: [] });
 export const emptyRoutesFile = (): RoutesJson => ({ schema: 1, routes: [] });
 export const emptyExchanges = (): ExchangesJson => ({ schema: 1, items: [] });

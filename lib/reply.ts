@@ -147,8 +147,19 @@ export function swipeOffset(dx: number): number {
   return Math.max(Math.min(dx, 0), -SWIPE_MAX_PX);
 }
 
+/** AGT-515: what follows a preview that was cut: its full length and how to read it. */
+export const cutMark = (length: number, ref: string) =>
+  `[cut: ${length} characters; full text: agents_task_read ${ref}]`;
+
+/** The mark of a reply whose quote of a task card is cut; "" when it is whole. */
+export function quoteCut(e: PublicEntry | undefined, ref: string | null): string {
+  if (e?.kind !== "task" || !ref) return "";
+  const length = one(e.text ?? "").length;
+  return length > QUOTE_MAX ? ` ${cutMark(length, ref)}` : "";
+}
+
 /** The state-block line that quotes the replied message to the front desk. */
-export function replyLine(q: ReplyQuote, ts: string | null): string {
+export function replyLine(q: ReplyQuote, ts: string | null, mark = ""): string {
   const who =
     q.by === "user"
       ? "the user's own message"
@@ -168,7 +179,7 @@ export function replyLine(q: ReplyQuote, ts: string | null): string {
             ? `the message of agent ${q.label}`
             : "a message from another agent";
   const when = ts ? ` (${ts.slice(0, 16).replace("T", " ")} UTC)` : "";
-  return `Replying to ${who}${when}: «${q.text}»`;
+  return `Replying to ${who}${when}: «${q.text}»${mark}`;
 }
 
 export const USER_WORDS_WINDOW = 24 * 3_600_000;

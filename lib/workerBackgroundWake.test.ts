@@ -215,6 +215,26 @@ test("an unrequested turn: a short new fact is added to the shown result, anythi
   expect(w.told()[0]?.text).toContain("disk 80% full");
 });
 
+test("AGT-515: an amended result keeps its whole text: no forward of the text from before", async () => {
+  const w = await setup();
+  const long = `STATUS: done\n${"A line of the first report.\n\n".repeat(800)}FIRST-TAIL`;
+  w.turn("t1", long);
+  await w.settle();
+  expect(w.task.result?.fullText).toContain("FIRST-TAIL");
+  // A short addition: the whole text keeps its end and gets the new fact.
+  w.turn("t2", "STATUS: done\nAlso: disk 80% full.", { request: false });
+  await w.settle();
+  expect(w.task.result?.fullText).toContain("FIRST-TAIL");
+  expect(w.task.result?.fullText).toContain("disk 80% full");
+  // A restatement short enough to be whole: nothing stale is left behind.
+  w.turn("t3", `STATUS: done\n${"Restated in full.\n\n".repeat(900)}SECOND`, {
+    request: false,
+  });
+  await w.settle();
+  expect(w.task.result?.text).toContain("SECOND");
+  expect(w.task.result?.fullText).toBeUndefined();
+});
+
 test("a real follow-up still gives a new revision and a new result", async () => {
   for (const origin of ["agents", null]) {
     const w = await setup();
