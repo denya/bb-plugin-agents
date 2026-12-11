@@ -68,7 +68,7 @@ export function measureResultCut(
   const box = content.getBoundingClientRect();
   const style = getComputedStyle(content);
   const line = resolveLineHeight(style.lineHeight, style.fontSize);
-  const limit = box.top + Math.min(PREVIEW_LINES * line, viewportHeight * PREVIEW_VIEWPORT_SHARE);
+  let limit = box.top + Math.min(PREVIEW_LINES * line, viewportHeight * PREVIEW_VIEWPORT_SHARE);
   if (!viewportHeight || box.bottom <= limit + 0.5) return;
   // AGT-447: the details block is cut line by line like the text, not hidden whole.
   const flat = (node: HTMLElement): HTMLElement[] =>
@@ -78,6 +78,11 @@ export function measureResultCut(
   const blocks = blockChildren(content).flatMap(flat);
   for (const [index, node] of blocks.entries()) {
     const rect = node.getBoundingClientRect();
+    // AGT-524: a task card expanded by the user must never be folded away or push following lines over the cut.
+    if (node.hasAttribute("data-task-expanded") || node.querySelector("[data-task-expanded]")) {
+      limit += Math.max(0, rect.bottom - rect.top);
+      continue;
+    }
     if (rect.bottom <= limit + 0.5) continue;
 
     const rest = blocks.slice(index + 1);

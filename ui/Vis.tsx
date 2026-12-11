@@ -201,8 +201,18 @@ const PRIORITY_STYLE: Record<string, string> = {
   low: "border-border/70 bg-muted/60 text-muted-foreground",
 };
 
+/** Collapse blank lines for the 3-line collapsed preview without losing paragraphs when expanded. */
+export function compactPreview(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function isLongDescription(text: string): boolean {
-  return text.length > 160 || text.split("\n").length > 3;
+  const compact = compactPreview(text);
+  return compact.length > 160 || compact.split("\n").length > 3;
 }
 
 function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
@@ -239,8 +249,13 @@ function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
     window.dispatchEvent(new PopStateEvent("popstate"));
   };
 
+  const collapsedDescription = description ? compactPreview(description) : "";
+
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-border/80 bg-card text-card-foreground shadow-2xs [overflow-wrap:anywhere]">
+    <div
+      data-task-expanded={expanded ? "true" : undefined}
+      className="my-2 overflow-hidden rounded-lg border border-border/80 bg-card text-card-foreground shadow-2xs [overflow-wrap:anywhere]"
+    >
       <a
         href={href}
         onClick={openTask}
@@ -285,7 +300,7 @@ function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
                 expanded ? "" : "line-clamp-3"
               }`}
             >
-              {description}
+              {expanded ? description : collapsedDescription}
             </p>
           )}
           {decision && (
@@ -302,7 +317,7 @@ function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
               aria-expanded={expanded}
-              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+              className="mt-0.5 inline-flex min-h-11 min-w-11 items-center gap-1 rounded-sm text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current sm:mt-1 sm:min-h-0 sm:py-0.5"
             >
               <span>{expanded ? "Show less" : "Show more"}</span>
               <svg

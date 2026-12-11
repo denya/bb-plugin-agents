@@ -687,7 +687,13 @@ function WorkResultText({
     resize.observe(list);
     resize.observe(body);
     const mutation = new MutationObserver(measure);
-    mutation.observe(body, { childList: true, characterData: true, subtree: true });
+    mutation.observe(body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-task-expanded"],
+    });
     return () => {
       resize.disconnect();
       mutation.disconnect();

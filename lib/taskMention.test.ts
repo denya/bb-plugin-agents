@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  compactPreview,
   inlineTasks,
   isLongDescription,
   plainText,
@@ -115,6 +116,14 @@ test("previews show task metadata and progress without internal IDs or comment t
   });
   expect(expanded?.description.length).toBeGreaterThan(500);
   expect(expanded?.labels).toEqual(["ui", "ux"]);
+});
+
+test("collapsed task preview strips blank lines without falsely marking short descriptions expandable", () => {
+  expect(compactPreview("GOAL\n\nFirst line.\n\nSecond line.")).toBe(
+    "GOAL\nFirst line.\nSecond line.",
+  );
+  expect(isLongDescription("GOAL\n\nFirst line.\n\nSecond line.")).toBe(false);
+  expect(isLongDescription("GOAL\n\nFirst.\n\nSecond.\n\nThird.")).toBe(true);
 });
 
 test("previews share an in-flight read and bound simultaneous task processes", async () => {

@@ -102,7 +102,9 @@ import { testPlan } from "./test-area.ts";
 // labels (lib/composerInput.test.ts), and sidebar scroll reveal & auto-expand (lib/sidebarScroll.test.ts).
 // AGT-524 / AGT-527: +3 for compact task card widget preview/navigation (lib/taskMention.test.ts)
 // and antigravity-plus (Neon) allowed for kind: code workers (lib/permission, workerModel, agentWorkerModel).
-const TEST_CEILING = 1884;
+// AGT-524 (Designer review): +2 for expanded task card inside WorkResultText (lib/resultPreview.test.ts)
+// and collapsed preview blank-line compaction (lib/taskMention.test.ts).
+const TEST_CEILING = 1886;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
