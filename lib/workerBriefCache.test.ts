@@ -1,0 +1,130 @@
+// AGT-511 (D-108): a new worker's brief starts with the agent's static background,
+// so briefs of one agent share a cacheable prefix; inside the task the user's words
+// stay first (AGT-516, D-106).
+import { expect, test } from "bun:test";
+import { USER_INSTRUCTION_HEADING } from "./exchange.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
+import { renderNotes } from "./notes.ts";
+import { fence } from "./seed.ts";
+import { startTask, tellTask } from "./tasks.ts";
+import type { Note } from "./types.ts";
+import {
+  appendEarlierWork,
+  verifyWorkHandoffs,
+  WORK_BRIEF_LIMIT,
+  workerBackground,
+} from "./workBrief.ts";
+
+const note = (id: string, createdAt: string, text: string): Note => ({
+  id,
+  text,
+  kind: "preference",
+  by: "user",
+  createdAt,
+  updatedAt: createdAt,
+  rev: 1,
+  sync: { state: "off", rev: 0, at: null, error: null },
+});
+
+async function world() {
+  const { rt, store } = await fakeRuntime({});
+  rt.settings.maxWorkers = 0;
+  await store.writeFileText("s", "identity", "Agent for the accountant letters.");
+  await store.writeFileText("s", "state", "Waiting for the tax certificate.");
+  const rec = store.require("s");
+  rec.notes.notes = [note("n_b", "2026-12-01T00:00:00.000Z", "Reply in Spanish.")];
+  rec.agent.bindings = [{ path: "/tmp/agents-example", note: "Example folder" }];
+  return { rt, store };
+}
+
+const work = (title: string, brief = "") =>
+  ({ title, brief, kind: "other", where: { mode: "scratch" }, separate: true }) as const;
+
+test("the background is ordered most stable first: identity, notes, bindings, state", async () => {
+  const { rt } = await world();
+  const bg = await workerBackground(rt, "s");
+  const at = (label: string) => bg.indexOf(`${label} (reference):`);
+  expect(at("Agent identity")).toBe(0);
+  expect(at("Standing notes")).toBeGreaterThan(at("Agent identity"));
+  expect(at("Bindings")).toBeGreaterThan(at("Standing notes"));
+  expect(at("Working state")).toBeGreaterThan(at("Bindings"));
+});
+
+test("two new workers of one agent share a byte-identical background prefix; the user's words follow it", async () => {
+  const { rt, store } = await world();
+  const bg = await workerBackground(rt, "s");
+  const briefs: string[] = [];
+  for (const [title, words] of [
+    ["First", "сделай пункт 2"],
+    ["Second", "проверь письмо бухгалтера"],
+  ] as const) {
+    await userTurn(store, "s", words);
+    const { ref } = await startTask(rt, "s", work(title));
+    const brief = store.task("s", ref)?.brief ?? "";
+    expect(brief).toStartWith(`${bg}\n\n${USER_INSTRUCTION_HEADING}\n${fence(words, true)}`);
+    briefs.push(brief);
+  }
+  const [a = "", b = ""] = briefs;
+  let common = 0;
+  while (common < a.length && a[common] === b[common]) common++;
+  expect(common).toBeGreaterThanOrEqual(bg.length);
+  // The technical envelope (workspace, language, behalf) stays last.
+  expect(a.indexOf("Result language:")).toBeGreaterThan(a.indexOf(USER_INSTRUCTION_HEADING));
+});
+
+test("a TELL to a running worker starts with the user's words and carries no background", async () => {
+  const { rt, store } = await world();
+  await userTurn(store, "s", "начни");
+  const { ref } = await startTask(rt, "s", work("Work"));
+  const task = store.task("s", ref);
+  if (task) task.state = "queued";
+  const words = "  Только пункт 3.\n";
+  await userTurn(store, "s", words);
+  await tellTask(rt, "s", { ref, message: "", mode: "queue" });
+  const last = store.task("s", ref)?.lastInstruction ?? "";
+  expect(last).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(words, true)}`);
+  expect(last).not.toContain("Agent identity (reference)");
+});
+
+test("over the limit the background goes to the private file with the context, and the user's words lead", async () => {
+  const { rt, store } = await world();
+  const words = "проверь всё";
+  await userTurn(store, "s", words);
+  const { ref } = await startTask(rt, "s", work("Big", "N".repeat(29_000)));
+  const packet = store.task("s", ref)?.brief ?? "";
+  expect(packet.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
+  expect(packet).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(words, true)}`);
+  const path = packet.match(/reference context.*Full text \(\d+ characters\): ([^\n]+)/)?.[1];
+  expect(path).toBeDefined();
+  const file = await Bun.file(path as string).text();
+  expect(file).toContain("Agent identity (reference)");
+  expect(file).toContain("N".repeat(29_000));
+  await verifyWorkHandoffs(rt, "s", packet, async () => rt.primaryHostId);
+});
+
+test("a continuation puts the background before the text and earlier work; over the limit it moves to the file", async () => {
+  const { rt } = await world();
+  const bg = await workerBackground(rt, "s");
+  const earlier = "Earlier work (reference):\nIt ran.";
+  const fits = await appendEarlierWork(rt, "s", "t_x", "TEXT", earlier, rt.primaryHostId, bg);
+  expect(fits).toBe(`${bg}\n\nTEXT\n\n${earlier}`);
+  const long = "E".repeat(WORK_BRIEF_LIMIT);
+  const over = await appendEarlierWork(rt, "s", "t_x", "TEXT", long, rt.primaryHostId, bg);
+  expect(over).toStartWith("TEXT\n\nRead the earlier work in this private file");
+  const path = over.match(/Full text \(\d+ characters\): (.+)$/)?.[1];
+  const file = await Bun.file(path as string).text();
+  expect(file).toContain(long);
+  expect(file).toContain(bg);
+});
+
+test("notes with the same time sort by id, whatever order they were stored in", () => {
+  const t = "2026-12-01T00:00:00.000Z";
+  const a = [
+    note("n_b", t, "B"),
+    note("n_a", t, "A"),
+    note("n_c", "2026-11-30T00:00:00.000Z", "C"),
+  ];
+  const rendered = renderNotes(a);
+  expect(rendered).toBe(renderNotes([...a].reverse()));
+  expect(rendered.split("\n").map((l) => l.slice(2, 5))).toEqual(["n_c", "n_a", "n_b"]);
+});

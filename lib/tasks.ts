@@ -575,12 +575,14 @@ async function workHandoff(
     ctx: HandoffContext;
     card?: string | undefined;
     technical: string;
+    /** AGT-511: the agent's reference background; a new worker's brief starts with it. */
+    staticBackground?: string | undefined;
     background?: string | undefined;
     hostId: string | null;
     receipt?: { task: Task; hash: string };
   },
 ) {
-  const { ref, note, ctx, card, technical, background, hostId } = work;
+  const { ref, note, ctx, card, technical, staticBackground, background, hostId } = work;
   const source = ctx.userSource;
   const origin = behalfLine(rt, slug);
   const heading = source ? USER_INSTRUCTION_HEADING : origin;
@@ -619,6 +621,7 @@ ${fence(note, true)}`
       original: source?.text ?? note,
       context,
       technical: budgetTail,
+      staticBackground: staticBackground ?? "",
     },
     hostId,
   );
@@ -648,8 +651,9 @@ ${fence(note, true)}`
       }
     }
   }
+  // AGT-511 (D-108): the static background leads; inside the task the user's words stay first.
   const instruction = joinWorkBlocks(bounded.primary, pointer, bounded.context);
-  const text = joinWorkBlocks(instruction, technical);
+  const text = joinWorkBlocks(bounded.staticBackground, instruction, technical);
   if (text.length > WORK_BRIEF_LIMIT)
     throw new Error(
       "Cannot deliver this work: the confirmed card pointer exceeds the input budget.",
@@ -1150,10 +1154,10 @@ export async function startTask(
     card: boardCard,
     technical,
     hostId: await workerPlanHost(rt, where.environment),
-    background: joinWorkBlocks(
-      await workerBackground(rt, slug),
-      !key ? recentWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId) : "",
-    ),
+    staticBackground: await workerBackground(rt, slug),
+    background: !key
+      ? recentWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId)
+      : "",
   });
   const now = new Date().toISOString();
   const task: Task = {
@@ -1494,11 +1498,9 @@ async function stageWorkerContinuation(
     slug,
     task.ref,
     text,
-    joinWorkBlocks(
-      `Earlier work (reference):\n${fence(earlier, true)}`,
-      await workerBackground(rt, slug),
-    ),
+    `Earlier work (reference):\n${fence(earlier, true)}`,
     task.hostId ?? rt.primaryHostId,
+    await workerBackground(rt, slug),
   );
   const attachments = [...rt.attachmentRecords(slug)]
     .filter(([, record]) =>
@@ -3601,10 +3603,8 @@ async function startSuccessor(
       task.matter.title,
       ctx.userSource?.text ?? args.brief,
     ),
-    background: joinWorkBlocks(
-      await workerBackground(rt, slug),
-      `Earlier work (reference):\n${fence(earlier, true)}`,
-    ),
+    staticBackground: await workerBackground(rt, slug),
+    background: `Earlier work (reference):\n${fence(earlier, true)}`,
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;

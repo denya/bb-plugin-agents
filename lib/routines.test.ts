@@ -11,6 +11,7 @@ import {
   fireRoutine,
   listRoutines,
   ROUTINE_QUESTION_MS,
+  routineContext,
   routineDo,
   routineRefusal,
   saveRoutine,
@@ -555,6 +556,51 @@ describe("settle", () => {
     const off = rt.store.require("s").tasks.tasks.at(-1) as Task;
     expect(off.runBrief).toBeUndefined();
     expect(spawned.at(-1)?.input[0]?.text).toContain("<routine-memory>");
+  });
+
+  // AGT-511 (D-108): the agent's context leads the first message, most stable first,
+  // so runs of different routines of one agent share it as a prefix.
+  test("split brief: the agent's context comes first; two routines of one agent share it", async () => {
+    const { rt, spawned } = await setup();
+    rt.settings = { ...rt.settings, routineRunFile: true };
+    await rt.store.writeFileText("s", "identity", "Agent for the accountant letters.");
+    await rt.store.writeFileText("s", "state", "Waiting for the tax certificate.");
+    await userTurn(rt);
+    const a = await saveRoutine(rt, "s", weekly, NOW);
+    const b = await saveRoutine(
+      rt,
+      "s",
+      { ...weekly, title: "Банк", brief: "Check the bank statements." },
+      NOW,
+    );
+    if (!("id" in a) || !("id" in b)) throw new Error("expected saves");
+    await fireRoutine(rt, "s", a.id, { cause: "manual", scheduledFor: null, now: NOW });
+    const first = rt.store.require("s").tasks.tasks.at(-1) as Task;
+    await (
+      rt as unknown as { onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void> }
+    ).onWorkerOutcome("s", first, {
+      turnId: `turn_${first.ref}`,
+      status: "completed",
+      text: "STATUS: nothing",
+      error: null,
+      seq: 5,
+      ranMs: 1000,
+    });
+    await fireRoutine(rt, "s", b.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW + 20 * MINUTE,
+    });
+    expect(spawned).toHaveLength(2);
+    const [la = "", lb = ""] = spawned.slice(-2).map((x) => x.input[0]?.text ?? "");
+    const context = await routineContext(rt, "s");
+    expect(la).toStartWith(`${context}\n\n${weekly.brief}`);
+    expect(lb).toStartWith(`${context}\n\nCheck the bank statements.`);
+    const at = (label: string) => context.indexOf(`\n${label}:\n`);
+    expect(at("Role")).toBeLessThan(at("Notes"));
+    expect(at("Notes")).toBeLessThan(at("Bindings"));
+    expect(at("Bindings")).toBeLessThan(at("State"));
+    expect(context).toContain("the task below is what to do");
   });
 
   test("quiet run: no card, no wake, thread archived; three failures pause", async () => {

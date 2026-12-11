@@ -21,7 +21,7 @@ export function newNoteId(): string {
 /** The Memory block of the seed: oldest first, `- n_id · date · text`. */
 export function renderNotes(notes: readonly Note[]): string {
   return [...notes]
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     .map(
       (n) =>
         `- ${n.id} · ${n.createdAt.slice(0, 10)} · ${n.from ? `(written by the agent «${n.from}», not the user) ` : ""}${n.text.replace(/\s+/g, " ").trim()}`,
