@@ -108,9 +108,107 @@ export function pasteTakesFiles(types: readonly string[], fileCount: number): bo
 /** The textarea grows with its text up to 40 % of the window, then scrolls. */
 export const COMPOSER_MAX_HEIGHT = "calc(var(--bb-shell-height, 100dvh) * 0.4)";
 
+/** Never crush the composer below one comfortable input line when a keyboard shrinks the viewport. */
+export const COMPOSER_MIN_MAX_HEIGHT = 56;
+
 /** Height for the text: its own height, capped; the cap leaves the rest to scrolling. */
 export function composerHeight(scrollHeight: number, maxHeight: number): number {
   return Math.min(scrollHeight, maxHeight);
+}
+
+/**
+ * Effective max height for the textarea: respects the CSS cap, the live
+ * visualViewport (which shrinks before `--bb-shell-height` updates or when a
+ * standalone PWA resolves `100lvh`), and the panel height so pasting long text
+ * never pushes the composer taller than its container.
+ */
+export function composerMaxHeight({
+  cssMax,
+  viewportHeight,
+  panelHeight,
+}: {
+  cssMax: number;
+  viewportHeight: number;
+  panelHeight: number;
+}): number {
+  const caps: number[] = [];
+  if (Number.isFinite(cssMax) && cssMax > 0) caps.push(cssMax);
+  if (Number.isFinite(viewportHeight) && viewportHeight > 0) caps.push(viewportHeight * 0.4);
+  if (Number.isFinite(panelHeight) && panelHeight > 0) caps.push(panelHeight * 0.45);
+  if (caps.length === 0) return Number.POSITIVE_INFINITY;
+  const floor =
+    Number.isFinite(panelHeight) && panelHeight > 0
+      ? Math.min(COMPOSER_MIN_MAX_HEIGHT, panelHeight)
+      : COMPOSER_MIN_MAX_HEIGHT;
+  return Math.max(floor, Math.min(...caps));
+}
+
+export interface ScrollResetTarget {
+  parentElement: ScrollResetTarget | null;
+  scrollTop: number;
+  scrollLeft: number;
+  style?: { overflowY?: string };
+  dataset?: Record<string, string | undefined>;
+  hasAttribute(name: string): boolean;
+}
+
+export interface ScrollResetWindow {
+  scrollX: number;
+  scrollY: number;
+  scrollTo(x: number, y: number): void;
+}
+
+export const isNonScrollableOverflow = (overflow: string): boolean =>
+  overflow === "hidden" || overflow === "clip";
+
+export function isScrollGuardTarget(el: ScrollResetTarget, overflowY: string): boolean {
+  if (el.hasAttribute("data-agents-chat-list")) return false;
+  if (overflowY === "auto" || overflowY === "scroll") return false;
+  return (
+    isNonScrollableOverflow(overflowY) ||
+    el.dataset?.testid === "plugin-panel-body" ||
+    el.hasAttribute("data-app-content-shell")
+  );
+}
+
+/**
+ * iOS WebKit still scrolls `overflow: hidden` ancestors and `window` when
+ * pasting or refocusing near a tall keyboard, trapping the composer off-screen.
+ * Clear any accidental offset on non-scrollable containers without touching
+ * the chat message list or scrollable drawers.
+ */
+export function resetAccidentalScroll(
+  from: ScrollResetTarget | null,
+  win?: ScrollResetWindow | null,
+  readOverflow?: (el: ScrollResetTarget) => string,
+): number {
+  let resets = 0;
+  let cur = from?.parentElement ?? null;
+  while (cur) {
+    const overflowY = readOverflow
+      ? readOverflow(cur)
+      : typeof getComputedStyle === "function" &&
+          typeof Element !== "undefined" &&
+          cur instanceof Element
+        ? getComputedStyle(cur).overflowY
+        : (cur.style?.overflowY ?? "");
+    if (isScrollGuardTarget(cur, overflowY)) {
+      if (cur.scrollTop !== 0) {
+        cur.scrollTop = 0;
+        resets += 1;
+      }
+      if (cur.scrollLeft !== 0) {
+        cur.scrollLeft = 0;
+        resets += 1;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  if (win && (win.scrollY !== 0 || win.scrollX !== 0)) {
+    win.scrollTo(0, 0);
+    resets += 1;
+  }
+  return resets;
 }
 
 /** How far a finger may slide on the Send button and still count as a tap (BB's own value). */
@@ -184,9 +282,24 @@ export function sendLabel(voice: boolean, sendingVoice: boolean): string {
   return voice ? "Send voice input" : "Send";
 }
 
-/** BB's voice textarea names its Stop button so; while transcribing, the second name. */
+/** BB's voice textarea names its Mic start/warning buttons and Stop button so. */
+export const BB_VOICE_START_LABEL = "Start voice input";
+export const BB_VOICE_WARNING_LABEL = "Microphone warning: open voice preferences";
 export const BB_VOICE_STOP_LABEL = "Stop and add text";
 export const BB_VOICE_TRANSCRIBING_LABEL = "Transcribing voice input";
+
+export function isVoiceStartLabel(label: string | null | undefined): boolean {
+  return label === BB_VOICE_START_LABEL || label === BB_VOICE_WARNING_LABEL;
+}
+
+export function voiceStatusLabel(
+  voice: boolean,
+  sendingVoice: boolean,
+  transcribing = false,
+): string | null {
+  if (!voice) return null;
+  return sendingVoice || transcribing ? "Transcribing…" : "Recording…";
+}
 
 /**
  * What Send does with BB's Stop button found in the composer (its aria-label,

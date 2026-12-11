@@ -3650,8 +3650,8 @@ export function AgentChat({
   };
   return (
     <ShowStar.Provider value={showStar}>
-      <div className="relative flex h-full min-h-0 min-w-0">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-clip">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
           {back ? (
             <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4">
               <div className="pointer-events-auto flex items-center rounded-full border border-border bg-background/95 shadow-sm backdrop-blur">
@@ -3841,6 +3841,7 @@ export function AgentChat({
             workerModel={workerModel}
             reply={reply}
             setReply={setReply}
+            onHeightChange={keepEndOnTray}
             onSend={() => {
               const el = scrollRef.current;
               const atEnd =

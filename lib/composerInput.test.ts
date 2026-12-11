@@ -2,7 +2,11 @@
 
 import { expect, test } from "bun:test";
 import {
+  BB_VOICE_START_LABEL,
+  BB_VOICE_WARNING_LABEL,
+  COMPOSER_MIN_MAX_HEIGHT,
   composerHeight,
+  composerMaxHeight,
   type EnterAction,
   type EnterKey,
   enterAction,
@@ -10,14 +14,19 @@ import {
   enterSends,
   isApplePlatform,
   isIPadSafari,
+  isNonScrollableOverflow,
   isTap,
+  isVoiceStartLabel,
   pasteTakesFiles,
+  resetAccidentalScroll,
   restoreDraft,
+  type ScrollResetTarget,
   sendAction,
   sendEnabled,
   stopPlan,
   TAP_SLOP_PX,
   voiceSendReady,
+  voiceStatusLabel,
 } from "./composerInput.ts";
 
 const key = (over: Partial<EnterKey> = {}) => ({
@@ -149,4 +158,82 @@ test("voice transcript sends only after non-whitespace transcript text lands", (
   expect(voiceSendReady("", "")).toBe(false);
   expect(voiceSendReady("typed", "typed")).toBe(false);
   expect(voiceSendReady("", "  ")).toBe(false);
+});
+
+test("composerMaxHeight clamps standalone 100lvh overshoot to live visualViewport and panel", () => {
+  expect(composerMaxHeight({ cssMax: 360, viewportHeight: 844, panelHeight: 760 })).toBe(337.6);
+  // Standalone iPhone PWA with tall third-party keyboard: cssMax still evaluates 100lvh,
+  // while visualViewport and panel have already shrunk.
+  expect(composerMaxHeight({ cssMax: 382.4, viewportHeight: 480, panelHeight: 420 })).toBe(189);
+  expect(composerMaxHeight({ cssMax: 24, viewportHeight: 90, panelHeight: 90 })).toBe(
+    COMPOSER_MIN_MAX_HEIGHT,
+  );
+  expect(
+    composerMaxHeight({ cssMax: Number.POSITIVE_INFINITY, viewportHeight: 0, panelHeight: 0 }),
+  ).toBe(Number.POSITIVE_INFINITY);
+});
+
+test("resetAccidentalScroll clears non-scrollable ancestors and window without touching chat list", () => {
+  expect(isNonScrollableOverflow("hidden")).toBe(true);
+  expect(isNonScrollableOverflow("clip")).toBe(true);
+  expect(isNonScrollableOverflow("auto")).toBe(false);
+
+  const winState = {
+    scrollX: 4,
+    scrollY: 160,
+    scrollTo(x: number, y: number) {
+      this.scrollX = x;
+      this.scrollY = y;
+    },
+  };
+  const body: ScrollResetTarget = {
+    parentElement: null,
+    scrollTop: 90,
+    scrollLeft: 0,
+    style: { overflowY: "hidden" },
+    hasAttribute: () => false,
+  };
+  const pluginBody: ScrollResetTarget = {
+    parentElement: body,
+    scrollTop: 210,
+    scrollLeft: 5,
+    dataset: { testid: "plugin-panel-body" },
+    style: { overflowY: "hidden" },
+    hasAttribute: () => false,
+  };
+  const chatList: ScrollResetTarget = {
+    parentElement: pluginBody,
+    scrollTop: 420,
+    scrollLeft: 0,
+    style: { overflowY: "auto" },
+    hasAttribute: (name) => name === "data-agents-chat-list",
+  };
+  const textarea: ScrollResetTarget = {
+    parentElement: chatList,
+    scrollTop: 15,
+    scrollLeft: 0,
+    hasAttribute: () => false,
+  };
+
+  const resets = resetAccidentalScroll(textarea, winState);
+  expect(resets).toBe(4);
+  expect(pluginBody.scrollTop).toBe(0);
+  expect(pluginBody.scrollLeft).toBe(0);
+  expect(body.scrollTop).toBe(0);
+  expect(chatList.scrollTop).toBe(420);
+  expect(textarea.scrollTop).toBe(15);
+  expect(winState.scrollY).toBe(0);
+  expect(winState.scrollX).toBe(0);
+});
+
+test("voice start button labels and active recording status labels match expectations", () => {
+  expect(isVoiceStartLabel(BB_VOICE_START_LABEL)).toBe(true);
+  expect(isVoiceStartLabel(BB_VOICE_WARNING_LABEL)).toBe(true);
+  expect(isVoiceStartLabel("Stop and add text")).toBe(false);
+  expect(isVoiceStartLabel(null)).toBe(false);
+
+  expect(voiceStatusLabel(false, false, false)).toBeNull();
+  expect(voiceStatusLabel(true, false, false)).toBe("Recording…");
+  expect(voiceStatusLabel(true, true, false)).toBe("Transcribing…");
+  expect(voiceStatusLabel(true, false, true)).toBe("Transcribing…");
 });

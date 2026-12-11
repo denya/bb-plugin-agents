@@ -2,7 +2,12 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
-import { BB_VOICE_STOP_LABEL, BB_VOICE_TRANSCRIBING_LABEL } from "../lib/composerInput.ts";
+import {
+  BB_VOICE_START_LABEL,
+  BB_VOICE_STOP_LABEL,
+  BB_VOICE_TRANSCRIBING_LABEL,
+  BB_VOICE_WARNING_LABEL,
+} from "../lib/composerInput.ts";
 
 const ASSETS =
   "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/app/dist/assets";
@@ -14,7 +19,9 @@ test.skipIf(!existsSync(ASSETS))(
     const bundle = await findBbBundle();
     expect(bundle).not.toBeNull();
     if (!bundle) return;
-    // Whatever the minifier names the hook, the Stop button carries these two labels.
+    // Whatever the minifier names the hook, the Start, Warning and Stop buttons carry these labels.
+    expect(bundle).toContain(BB_VOICE_START_LABEL);
+    expect(bundle).toContain(BB_VOICE_WARNING_LABEL);
     expect(bundle).toMatch(
       new RegExp(`isProcessing\\?\`${BB_VOICE_TRANSCRIBING_LABEL}\`:\`${BB_VOICE_STOP_LABEL}\``),
     );
@@ -23,13 +30,16 @@ test.skipIf(!existsSync(ASSETS))(
 
 async function findBbBundle(): Promise<string | null> {
   try {
+    const chunks: string[] = [];
     for (const f of await readdir(ASSETS)) {
-      if (!f.startsWith("plugin-frontend-") || !f.endsWith(".js")) continue;
+      if (!f.endsWith(".js")) continue;
+      if (!f.startsWith("plugin-sdk-thread-members-") && !f.startsWith("plugin-frontend-"))
+        continue;
       const text = await readFile(`${ASSETS}/${f}`, "utf8");
-      if (text.includes("onVoiceInputActiveChange")) return text;
+      if (text.includes("onVoiceInputActiveChange")) chunks.push(text);
     }
+    return chunks.length ? chunks.join("\n") : null;
   } catch {
     return null;
   }
-  return null;
 }

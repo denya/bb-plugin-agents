@@ -98,7 +98,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-519 (D-109): +5 for approval cards that reach the user whole (lib/cardApproval.test.ts):
 // the 2 600-character escalation, a passed 700-character card, backticks and cardBans, the
 // 45 000-character overflow file, clipWords/inlineCode.
-const TEST_CEILING = 1874;
+// AGT-453 / AGT-452 / AGT-450: +7 for iOS composer maxHeight & scroll reset, voice start/status
+// labels (lib/composerInput.test.ts), and sidebar scroll reveal & auto-expand (lib/sidebarScroll.test.ts).
+const TEST_CEILING = 1881;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

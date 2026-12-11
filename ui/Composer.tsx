@@ -14,8 +14,10 @@ import {
   type DragEvent,
   type KeyboardEvent,
   type PointerEvent,
+  type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -28,12 +30,16 @@ import {
   COLLAPSE_MS,
   COMPOSER_MAX_HEIGHT,
   composerHeight,
+  composerMaxHeight,
   enterAction,
   enterKeyHint,
   isApplePlatform,
   isIPadSafari,
+  isScrollGuardTarget,
   isTap,
+  isVoiceStartLabel,
   pasteTakesFiles,
+  resetAccidentalScroll,
   restoreDraft,
   sendAction,
   sendEnabled,
@@ -43,6 +49,7 @@ import {
   TOUCH_QUERY,
   textareaPaddingBottom,
   voiceSendReady,
+  voiceStatusLabel,
 } from "../lib/composerInput.ts";
 import { modelName, ProviderModelPicker } from "./ProviderModelPicker.tsx";
 import { setPanelPart } from "./panelState.ts";
@@ -72,6 +79,20 @@ function useTouch(): boolean {
 }
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+/** Scoped green styling for BB's built-in Stop/Transcribing button inside VoiceInputTextarea. */
+const VOICE_ACTIVE_STYLE =
+  `[data-voice-active="true"] button[aria-label="${BB_VOICE_STOP_LABEL}"]{background-color:var(--success);color:oklch(18% 0 0);box-shadow:0 0 0 2px color-mix(in oklab,var(--success) 32%,transparent)}` +
+  `[data-voice-active="true"] button[aria-label="${BB_VOICE_STOP_LABEL}"]:hover{filter:brightness(0.95)}` +
+  `[data-voice-active="true"] button[aria-label="${BB_VOICE_TRANSCRIBING_LABEL}"]{background-color:color-mix(in oklab,var(--success) 20%,transparent);color:var(--success-foreground)}`;
+
+function findVoiceStartButton(target: EventTarget | null): HTMLButtonElement | null {
+  const el =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  const btn = el?.closest("button");
+  if (!(btn instanceof HTMLButtonElement)) return null;
+  return isVoiceStartLabel(btn.getAttribute("aria-label")) ? btn : null;
+}
 
 /** Which key is Mod, and whether a physical Enter on an iPad counts as on a desktop. */
 const platform =
@@ -185,6 +206,7 @@ export function Composer({
   setReply,
   onSend,
   onSendFailed,
+  onHeightChange,
 }: {
   slug: string;
   agentName: string;
@@ -198,6 +220,8 @@ export function Composer({
   onSend?: () => void;
   /** Called when that message did not go out. */
   onSendFailed?: () => void;
+  /** Called when the composer height changes (paste, voice bar) so the chat keeps its bottom anchor. */
+  onHeightChange?: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
@@ -276,11 +300,20 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  const voiceWrapRef = useRef<HTMLDivElement>(null);
   const sending = useRef(false);
   const collapseNext = useRef(false);
   const tapStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const micTapStart = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    button: HTMLButtonElement;
+  } | null>(null);
   const touchHandled = useRef(false);
   const mounted = useRef(true);
+  const onHeightChangeRef = useRef(onHeightChange);
+  onHeightChangeRef.current = onHeightChange;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -295,6 +328,7 @@ export function Composer({
   // Send pressed while recording: the text when it was pressed, until the transcript lands.
   const voiceSend = useRef<{ textAtStop: string } | null>(null);
   const [sendingVoice, setSendingVoice] = useState(false);
+  const [voiceTranscribing, setVoiceTranscribing] = useState(false);
   // "@" opens the list of agents this one may ask.
   const { data: agentsData } = useAgents();
   const mention = /(^|\s)@([^\s@]*)$/.exec(text);
@@ -338,6 +372,42 @@ export function Composer({
     if (replyKey && !touch && !voice) textRef.current?.focus();
   }, [replyKey]);
 
+  const scrollResetTimers = useRef<{ raf: number | null; timer: number | null }>({
+    raf: null,
+    timer: null,
+  });
+  const scheduleScrollReset = useCallback(() => {
+    if (scrollResetTimers.current.raf !== null) {
+      window.cancelAnimationFrame(scrollResetTimers.current.raf);
+      scrollResetTimers.current.raf = null;
+    }
+    if (scrollResetTimers.current.timer !== null) {
+      window.clearTimeout(scrollResetTimers.current.timer);
+      scrollResetTimers.current.timer = null;
+    }
+    const run = () => resetAccidentalScroll(textRef.current, window);
+    run();
+    scrollResetTimers.current.raf = window.requestAnimationFrame(() => {
+      scrollResetTimers.current.raf = null;
+      run();
+    });
+    scrollResetTimers.current.timer = window.setTimeout(() => {
+      scrollResetTimers.current.timer = null;
+      run();
+    }, 120);
+  }, []);
+  useEffect(
+    () => () => {
+      if (scrollResetTimers.current.raf !== null) {
+        window.cancelAnimationFrame(scrollResetTimers.current.raf);
+      }
+      if (scrollResetTimers.current.timer !== null) {
+        window.clearTimeout(scrollResetTimers.current.timer);
+      }
+    },
+    [],
+  );
+
   // Grow with the text up to 40 % of the window, then scroll.
   // Fit again when the window changes: an on-screen keyboard over a long
   // draft shrinks the cap, and the text must scroll instead of being cut.
@@ -351,10 +421,16 @@ export function Composer({
     if (!el) return;
     const wrap = el.parentElement;
     const before = el.offsetHeight;
-    if (wrap) wrap.style.minHeight = `${wrap.offsetHeight}px`;
+    const wrapBefore = wrap?.offsetHeight ?? 0;
+    if (wrap) wrap.style.minHeight = `${wrapBefore}px`;
     el.style.transition = "";
+    el.style.maxHeight = COMPOSER_MAX_HEIGHT;
+    const cssMax = Number.parseFloat(getComputedStyle(el).maxHeight) || Number.POSITIVE_INFINITY;
+    const panelHeight = el.closest<HTMLElement>("[data-agents-panel]")?.clientHeight ?? 0;
+    const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+    const max = composerMaxHeight({ cssMax, viewportHeight, panelHeight });
+    if (Number.isFinite(max)) el.style.maxHeight = `${max}px`;
     el.style.height = "auto";
-    const max = Number.parseFloat(getComputedStyle(el).maxHeight) || Number.POSITIVE_INFINITY;
     const scrollHeight = el.scrollHeight;
     const next = composerHeight(scrollHeight, max);
     el.style.overflowY = scrollHeight > max ? "auto" : "hidden";
@@ -375,18 +451,79 @@ export function Composer({
     }
     el.style.height = `${next}px`;
     if (wrap) wrap.style.minHeight = "";
+    const wrapAfter = wrap?.offsetHeight ?? 0;
+    if ((before > 0 && next !== before) || (wrapBefore > 0 && wrapAfter !== wrapBefore)) {
+      onHeightChangeRef.current?.();
+    }
+    resetAccidentalScroll(el, window);
   }, []);
-  // Fit again when voice input starts or ends: BB's recording bar needs room below the text.
-  useEffect(() => fit(), [text, voice, fit]);
+  // Fit synchronously before paint so pasted text never renders a 1-line frame that scrolls WebKit ancestors.
+  useLayoutEffect(() => fit(), [text, voice, fit]);
   useEffect(() => {
     const vv = window.visualViewport;
-    window.addEventListener("resize", fit);
-    vv?.addEventListener("resize", fit);
-    return () => {
-      window.removeEventListener("resize", fit);
-      vv?.removeEventListener("resize", fit);
+    const onResize = () => {
+      fit();
+      scheduleScrollReset();
     };
-  }, [fit]);
+    const onViewportScroll = () => scheduleScrollReset();
+    window.addEventListener("resize", onResize);
+    vv?.addEventListener("resize", onResize);
+    vv?.addEventListener("scroll", onViewportScroll);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      vv?.removeEventListener("resize", onResize);
+      vv?.removeEventListener("scroll", onViewportScroll);
+    };
+  }, [fit, scheduleScrollReset]);
+
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    const targets: HTMLElement[] = [];
+    let cur = el.parentElement;
+    while (cur) {
+      if (isScrollGuardTarget(cur, getComputedStyle(cur).overflowY)) {
+        targets.push(cur);
+      }
+      cur = cur.parentElement;
+    }
+    const onAncestorScroll = (e: Event) => {
+      const target = e.currentTarget as HTMLElement;
+      if (target.scrollTop !== 0) target.scrollTop = 0;
+      if (target.scrollLeft !== 0) target.scrollLeft = 0;
+    };
+    for (const t of targets) {
+      t.addEventListener("scroll", onAncestorScroll, { passive: true });
+    }
+    return () => {
+      for (const t of targets) {
+        t.removeEventListener("scroll", onAncestorScroll);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!voice) {
+      setVoiceTranscribing(false);
+      return;
+    }
+    const wrap = voiceWrapRef.current;
+    if (!wrap) return;
+    const sync = () => {
+      setVoiceTranscribing(
+        !!wrap.querySelector(`button[aria-label="${BB_VOICE_TRANSCRIBING_LABEL}"]`),
+      );
+    };
+    sync();
+    const mo = new MutationObserver(sync);
+    mo.observe(wrap, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-label"],
+    });
+    return () => mo.disconnect();
+  }, [voice]);
 
   const upload = async (list: FileList | File[] | null) => {
     if (!list || !personalProjectId) return;
@@ -583,12 +720,48 @@ export function Composer({
     }
   };
 
+  const onVoiceMouseDownCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const btn = findVoiceStartButton(e.target);
+    if (btn && !btn.disabled) e.preventDefault();
+  };
+  const onVoicePointerDownCapture = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "touch" || !e.isPrimary || e.button !== 0) {
+      micTapStart.current = null;
+      return;
+    }
+    const btn = findVoiceStartButton(e.target);
+    micTapStart.current =
+      btn && !btn.disabled ? { id: e.pointerId, x: e.clientX, y: e.clientY, button: btn } : null;
+  };
+  const onVoicePointerMoveCapture = (e: PointerEvent<HTMLDivElement>) => {
+    const start = micTapStart.current;
+    if (!start || start.id !== e.pointerId) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_SLOP_PX) {
+      micTapStart.current = null;
+    }
+  };
+  const onVoicePointerCancelCapture = (e: PointerEvent<HTMLDivElement>) => {
+    if (micTapStart.current?.id === e.pointerId) micTapStart.current = null;
+  };
+  const onVoicePointerUpCapture = (e: PointerEvent<HTMLDivElement>) => {
+    const start = micTapStart.current;
+    micTapStart.current = null;
+    if (!start || start.id !== e.pointerId) return;
+    const { button } = start;
+    if (!button.isConnected || button.disabled) return;
+    if (!isTap(start, { x: e.clientX, y: e.clientY }, button.getBoundingClientRect())) return;
+    const doc = button.ownerDocument;
+    button.click();
+    swallowNextClick(doc);
+  };
+
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = Array.from(e.clipboardData.files);
     if (pasteTakesFiles(Array.from(e.clipboardData.types), pasted.length)) {
       e.preventDefault();
       void upload(pasted);
     }
+    scheduleScrollReset();
   };
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -600,9 +773,17 @@ export function Composer({
   return (
     <div className="px-3 pb-[calc(0.75rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2 md:px-6 md:pb-4">
       <div className="mx-auto w-full min-w-0 max-w-3xl">
+        <style>{VOICE_ACTIVE_STYLE}</style>
         {/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for files */}
         <div
-          className={`relative w-full rounded-xl border bg-background text-foreground shadow-lift ${dragging ? "border-brand" : "border-border"}`}
+          data-voice-active={voice ? "true" : undefined}
+          className={`relative w-full rounded-xl border bg-background text-foreground shadow-lift transition-colors ${
+            voice
+              ? "border-success ring-1 ring-success/35"
+              : dragging
+                ? "border-(--timeline-accent)"
+                : "border-border"
+          }`}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -610,6 +791,21 @@ export function Composer({
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
         >
+          {voice ? (
+            <div
+              data-voice-indicator=""
+              className="flex items-center gap-2 px-3 pt-2.5 text-xs font-medium text-success-foreground"
+            >
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success text-[oklch(18%_0_0)]">
+                <Icon name="Mic" className="size-3" />
+              </span>
+              <span
+                aria-hidden="true"
+                className="size-2 shrink-0 rounded-full bg-success animate-pulse motion-reduce:animate-none"
+              />
+              <span>{voiceStatusLabel(voice, sendingVoice, voiceTranscribing)}</span>
+            </div>
+          ) : null}
           {reply ? (
             <div className="flex min-w-0 items-center gap-2 px-3 pt-2.5" data-reply-preview="">
               <Icon name="CornerDownLeft" className="size-4 shrink-0 text-brand" />
@@ -673,7 +869,15 @@ export function Composer({
             </div>
           ) : null}
           <div className="flex items-end">
-            <div className="min-w-0 flex-1">
+            <div
+              ref={voiceWrapRef}
+              className="min-w-0 flex-1"
+              onMouseDownCapture={onVoiceMouseDownCapture}
+              onPointerDownCapture={onVoicePointerDownCapture}
+              onPointerMoveCapture={onVoicePointerMoveCapture}
+              onPointerUpCapture={onVoicePointerUpCapture}
+              onPointerCancelCapture={onVoicePointerCancelCapture}
+            >
               <VoiceInputTextarea
                 ref={textRef}
                 value={text}
@@ -681,6 +885,8 @@ export function Composer({
                 onVoiceInputActiveChange={setVoice}
                 onKeyDown={onKeyDown}
                 onPaste={onPaste}
+                onFocus={scheduleScrollReset}
+                onBlur={scheduleScrollReset}
                 onCompositionEnd={(e) => {
                   compositionEndAt.current = e.nativeEvent.timeStamp;
                 }}
@@ -688,6 +894,7 @@ export function Composer({
                 // trigger it, and BB delivers that without an input event.
                 onInput={() => {
                   if (voiceSend.current) dropVoiceSend();
+                  scheduleScrollReset();
                 }}
                 rows={1}
                 enterKeyHint={enterKeyHint(touch)}

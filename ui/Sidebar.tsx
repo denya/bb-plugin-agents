@@ -7,7 +7,15 @@
 // keep it until the list reloads.
 
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
@@ -21,6 +29,12 @@ import {
   positionIn,
   stepTarget,
 } from "../lib/reorder.ts";
+import {
+  computeRevealScrollTop,
+  findSidebarScrollContainer,
+  isPanelOpenState,
+  isSectionAutoExpanded,
+} from "../lib/sidebarScroll.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { LastReplyDate, WorkCompletedDate } from "./AgentActivityDates.tsx";
 import {
@@ -43,6 +57,16 @@ interface SectionView {
   collapsed: boolean;
   communicator?: string | null | undefined;
 }
+
+/** Remember the sidebar scroll position across mounts while BB runs (AGT-452). */
+let savedSidebarScrollTop: number | null = null;
+
+/**
+ * Noticeable active-row styling in both light and dark themes using BB's
+ * native --timeline-accent token (bg-state-active alone disappears in dark mode).
+ */
+const ACTIVE_ROW_CLS =
+  "relative bg-[color-mix(in_oklab,var(--timeline-accent)_16%,transparent)] text-foreground ring-1 ring-inset ring-[color-mix(in_oklab,var(--timeline-accent)_45%,transparent)] hover:bg-[color-mix(in_oklab,var(--timeline-accent)_22%,transparent)] before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-[3px] before:rounded-full before:bg-(--timeline-accent) before:content-['']";
 
 function RightMark({ agent }: { agent: AgentSummary }) {
   // The avatar's ring and dots show work; the column keeps what waits and the unread count.
@@ -164,7 +188,7 @@ function AgentRow({
           }}
           aria-current={active ? "page" : undefined}
           aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left hover:bg-state-hover ${nested ? "min-h-12" : "min-h-14"} ${active ? "bg-state-active" : ""}`}
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left ${nested ? "min-h-12" : "min-h-14"} ${active ? ACTIVE_ROW_CLS : "hover:bg-state-hover"}`}
         >
           <Avatar
             slug={agent.slug}
@@ -175,7 +199,9 @@ function AgentRow({
           />
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-baseline gap-1.5">
-              <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5">
+              <span
+                className={`min-w-0 flex-1 truncate text-sm leading-5 ${active ? "font-semibold" : "font-medium"}`}
+              >
                 {agent.name}
               </span>
               <LastReplyDate agent={agent} />
@@ -239,11 +265,19 @@ export function AgentList({ subPath }: { subPath: string }) {
   const [pending, setPending] = useState<{ slug: string; at: DropAt } | null>(null);
   const [said, setSaid] = useState("");
   const refocus = useRef<string | null>(null);
+  const navElRef = useRef<HTMLElement | null>(null);
+  const restoredScrollRef = useRef(false);
+  const [manuallyFolded, setManuallyFolded] = useState<string | null>(null);
+  const [archivedManuallyClosed, setArchivedManuallyClosed] = useState<string | null>(null);
+  const [openTick, setOpenTick] = useState(0);
 
   const sections: SectionView[] = data?.sections ?? [];
   const agents = data?.agents ?? [];
   const order = data?.listOrder ?? "manual";
   const archived = agents.filter((a) => a.archived);
+  const archivedHasCurrent = !!current && archived.some((a) => a.slug === current);
+  const archivedEffectiveOpen =
+    showArchived || (archivedHasCurrent && archivedManuallyClosed !== current);
   const served = sidebarGroups(agents, sections, order);
   const groups = pending ? applyMove(served, pending.slug, pending.at) : served;
   const model = (gs: typeof groups): Group[] =>
@@ -300,6 +334,96 @@ export function AgentList({ subPath }: { subPath: string }) {
     enabled: order === "manual",
     onDrop: (slug, at) => void reorder(slug, at),
   });
+  const setNavRef = useCallback(
+    (el: HTMLElement | null) => {
+      navElRef.current = el;
+      drag.listRef(el);
+    },
+    [drag.listRef],
+  );
+
+  // Switching to another agent clears any manual fold override so the newly selected agent is shown.
+  useEffect(() => {
+    setManuallyFolded(null);
+    setArchivedManuallyClosed(null);
+  }, [current]);
+
+  // Keep scroll position across mounts and re-reveal current when the mobile sidebar drawer opens.
+  useEffect(() => {
+    const nav = navElRef.current;
+    if (!nav) return;
+    const scrollBox = findSidebarScrollContainer(nav);
+    const panel = nav.closest<HTMLElement>('[data-sidebar="panel"]');
+    const onScroll = () => {
+      if (!scrollBox || scrollBox.clientHeight <= 0 || !isPanelOpenState(panel)) return;
+      savedSidebarScrollTop = scrollBox.scrollTop;
+    };
+    scrollBox?.addEventListener("scroll", onScroll, { passive: true });
+    let wasOpen = isPanelOpenState(panel);
+    const mo = panel
+      ? new MutationObserver(() => {
+          const nowOpen = isPanelOpenState(panel);
+          if (!wasOpen && nowOpen) {
+            setManuallyFolded(null);
+            setArchivedManuallyClosed(null);
+            setOpenTick((n) => n + 1);
+          }
+          wasOpen = nowOpen;
+        })
+      : null;
+    if (panel && mo) {
+      mo.observe(panel, {
+        attributes: true,
+        attributeFilter: ["data-state", "data-sidebar-state"],
+      });
+    }
+    return () => {
+      scrollBox?.removeEventListener("scroll", onScroll);
+      mo?.disconnect();
+    };
+  }, []);
+
+  // Restore saved scroll on mount and scroll to the selected agent only if it is not already visible.
+  useLayoutEffect(() => {
+    const nav = navElRef.current;
+    if (!nav) return;
+    const scrollBox = findSidebarScrollContainer(nav);
+    if (!scrollBox) return;
+    const panel = nav.closest<HTMLElement>('[data-sidebar="panel"]');
+    const reveal = () => {
+      if (!restoredScrollRef.current) {
+        if (savedSidebarScrollTop === null) {
+          restoredScrollRef.current = true;
+        } else if (scrollBox.scrollHeight > scrollBox.clientHeight) {
+          if (scrollBox.scrollTop === 0) scrollBox.scrollTop = savedSidebarScrollTop;
+          restoredScrollRef.current = true;
+        }
+      }
+      if (!current || !isPanelOpenState(panel) || scrollBox.clientHeight <= 0) return false;
+      const row = nav.querySelector<HTMLElement>(`[data-agent-row="${CSS.escape(current)}"]`);
+      if (!row) return false;
+      const containerRect = scrollBox.getBoundingClientRect();
+      const itemRect = row.getBoundingClientRect();
+      const target = computeRevealScrollTop({
+        containerTop: containerRect.top,
+        containerHeight: scrollBox.clientHeight,
+        containerScrollTop: scrollBox.scrollTop,
+        containerScrollHeight: scrollBox.scrollHeight,
+        itemTop: itemRect.top,
+        itemBottom: itemRect.bottom,
+      });
+      if (target !== null) {
+        scrollBox.scrollTop = target;
+        savedSidebarScrollTop = target;
+      }
+      return true;
+    };
+    if (reveal()) return;
+    const raf = window.requestAnimationFrame(() => {
+      reveal();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [current, openTick, agents.length, sections.length]);
 
   // A keyboard move into another section mounts the row anew: focus follows it.
   useLayoutEffect(() => {
@@ -353,7 +477,7 @@ export function AgentList({ subPath }: { subPath: string }) {
 
   return (
     <nav
-      ref={drag.listRef}
+      ref={setNavRef}
       className="relative flex flex-col gap-0.5 p-2"
       aria-label="Agents"
       data-agents-panel=""
@@ -371,13 +495,27 @@ export function AgentList({ subPath }: { subPath: string }) {
       </p>
       {groups.map(({ section, agents: list }, gi) => {
         const sid = section?.id ?? null;
-        const folded = section?.collapsed ?? false;
         const communicator = list.find((a) => a.slug === section?.communicator);
         const members = list.filter((a) => a !== communicator);
+        const autoExpanded = section
+          ? isSectionAutoExpanded({
+              sectionId: section.id,
+              collapsed: section.collapsed,
+              memberSlugs: members.map((m) => m.slug),
+              currentSlug: current,
+              manuallyFoldedKey: manuallyFolded,
+            })
+          : false;
+        const folded = (section?.collapsed ?? false) && !autoExpanded;
         const memberListId = `${listId}-${section?.id ?? "unassigned"}`;
         const toggle = () => {
-          if (section)
-            void act(() => rpc.call("sections.collapse", { id: section.id, collapsed: !folded }));
+          if (!section) return;
+          if (folded) {
+            if (manuallyFolded?.startsWith(`${section.id}:`)) setManuallyFolded(null);
+          } else if (current && members.some((m) => m.slug === current)) {
+            setManuallyFolded(`${section.id}:${current}`);
+          }
+          void act(() => rpc.call("sections.collapse", { id: section.id, collapsed: !folded }));
         };
         const flag = members.some((a) => a.needsYou > 0)
           ? "needs"
@@ -648,24 +786,36 @@ export function AgentList({ subPath }: { subPath: string }) {
           <button
             type="button"
             className="px-2 text-xs text-muted-foreground hover:text-foreground"
-            onClick={() => setShowArchived(!showArchived)}
-            aria-expanded={showArchived}
+            onClick={() => {
+              if (archivedEffectiveOpen) {
+                if (archivedHasCurrent && current) setArchivedManuallyClosed(current);
+                setShowArchived(false);
+              } else {
+                setArchivedManuallyClosed(null);
+                setShowArchived(true);
+              }
+            }}
+            aria-expanded={archivedEffectiveOpen}
           >
             Archived · {archived.length}
           </button>
-          {showArchived
-            ? archived.map((a) => (
-                <button
-                  key={a.slug}
-                  type="button"
-                  onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
-                  aria-current={a.slug === current ? "page" : undefined}
-                  className={`flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-muted-foreground hover:bg-state-hover ${a.slug === current ? "bg-state-active" : ""}`}
-                >
-                  <Avatar slug={a.slug} name={a.name} avatar={a.avatar} size={28} />
-                  <span className="truncate">{a.name}</span>
-                </button>
-              ))
+          {archivedEffectiveOpen
+            ? archived.map((a) => {
+                const active = a.slug === current;
+                return (
+                  <button
+                    key={a.slug}
+                    type="button"
+                    data-agent-row={a.slug}
+                    onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
+                    aria-current={active ? "page" : undefined}
+                    className={`flex h-10 w-full items-center gap-2 rounded-lg px-2 text-left text-sm ${active ? `${ACTIVE_ROW_CLS} font-semibold` : "text-muted-foreground hover:bg-state-hover"}`}
+                  >
+                    <Avatar slug={a.slug} name={a.name} avatar={a.avatar} size={28} />
+                    <span className="truncate">{a.name}</span>
+                  </button>
+                );
+              })
             : null}
         </div>
       ) : null}

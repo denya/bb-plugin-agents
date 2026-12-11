@@ -367,7 +367,7 @@ function Diagnostics({ slug }: { slug: string }) {
 export function AgentsPage({ subPath }: { subPath: string }) {
   return (
     <div
-      className="h-full min-h-0"
+      className="flex h-full min-h-0 flex-col overflow-clip"
       data-agents-panel=""
       data-agents-current={decodeSlug(subPath.split("/")[0] ?? "")}
     >
