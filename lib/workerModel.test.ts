@@ -22,6 +22,7 @@ const CATALOGS: Record<string, { model: string; isDefault?: boolean }[]> = {
   ],
   codex: [{ model: "gpt-x", isDefault: true }],
   "acp-antigravity": [{ model: "gemini-4-neon", isDefault: true }],
+  "antigravity-plus": [{ model: "gemini-4-neon", isDefault: true }],
 };
 
 function rt(opts: {
@@ -29,7 +30,7 @@ function rt(opts: {
   routing?: Record<string, Row> | null;
   available?: string[];
 }): Runtime {
-  const available = opts.available ?? Object.keys(CATALOGS);
+  const available = opts.available ?? ["claude-code", "codex", "acp-antigravity"];
   return {
     primaryHostId: "host_1",
     settings: { ...testSettings, ...opts.settings },
@@ -170,6 +171,39 @@ describe("worker model precedence: explicit > routing > default setting", () => 
     });
     expect(await resolveModel(code, { kind: "code", where: scratch })).toMatchObject({
       error: expect.stringContaining("No coding provider"),
+    });
+  });
+
+  test("AGT-527: antigravity-plus default worker model works for code and edit work", async () => {
+    const neonDefault = {
+      defaultWorkerProvider: "antigravity-plus",
+      defaultWorkerModel: "gemini-4-neon",
+      defaultWorkerReasoning: "medium",
+    };
+    const r = rt({
+      settings: neonDefault,
+      available: ["claude-code", "codex", "antigravity-plus"],
+    });
+    expect(await resolveModel(r, { kind: "code", where: scratch })).toMatchObject({
+      provider: "antigravity-plus",
+      model: "gemini-4-neon",
+      source: "default",
+    });
+    expect(
+      await resolveModel(r, { kind: "other", where: { mode: "edit", projectId: "proj_x" } }),
+    ).toMatchObject({
+      provider: "antigravity-plus",
+      model: "gemini-4-neon",
+      source: "default",
+    });
+    const plusOnly = rt({
+      settings: { defaultWorkerProvider: "", defaultWorkerModel: "" },
+      available: ["antigravity-plus"],
+    });
+    expect(await resolveModel(plusOnly, { kind: "code", where: scratch })).toMatchObject({
+      provider: "antigravity-plus",
+      model: "gemini-4-neon",
+      source: "default",
     });
   });
 

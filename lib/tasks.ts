@@ -140,7 +140,7 @@ import {
 } from "./workBrief.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
-const CODE_PROVIDERS = ["codex", "claude-code"];
+const CODE_PROVIDERS = ["codex", "claude-code", "antigravity-plus"];
 
 /**
  * Work held to the coding providers: code, and anything in a project worktree
@@ -431,14 +431,14 @@ export async function resolveModel(
     if (!provider)
       return {
         error: coding
-          ? `No coding provider (${CODE_PROVIDERS.join(" or ")}) is available.`
+          ? `No coding provider (${CODE_PROVIDERS.join(", ")}) is available.`
           : "No provider is available.",
       };
   }
   const providerId = provider as string;
   if (needsCodeProvider(args) && !CODE_PROVIDERS.includes(providerId)) {
     return {
-      error: `Coding work runs only on ${CODE_PROVIDERS.join(" or ")}; "${providerId}" is not allowed for it.`,
+      error: `Coding work runs only on ${CODE_PROVIDERS.join(", ")}; "${providerId}" is not allowed for it.`,
     };
   }
   let chosen = named;
