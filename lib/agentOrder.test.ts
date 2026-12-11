@@ -42,6 +42,14 @@ describe("lastWhen", () => {
     for (const d of [iso(2026, 10, 30, 12), iso(2026, 10, 29), iso(2026, 4, 1), iso(2024, 1, 2)])
       expect((lastWhen(d, now)?.short ?? "").length).toBeLessThanOrEqual(9);
   });
+  test("AGT-528: compact label uses yest. for yesterday and matches short otherwise", () => {
+    expect(lastWhen(iso(2026, 10, 30, 9, 5), now, "en-GB")?.compact).toBe("09:05");
+    expect(lastWhen(iso(2026, 10, 30, 21, 5), now, "en-US")?.compact).toBe("9:05 PM");
+    expect(lastWhen(iso(2026, 10, 29, 23, 59), now)?.compact).toBe("yest.");
+    expect(lastWhen(iso(2026, 10, 29, 23, 59), now)?.short).toBe("yesterday");
+    expect(lastWhen(iso(2026, 10, 28, 18, 0), now)?.compact).toBe("28.11");
+    expect(lastWhen(iso(2025, 11, 31), now)?.compact).toBe("31.12.25");
+  });
 });
 
 describe("sortAgents", () => {

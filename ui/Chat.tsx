@@ -88,6 +88,7 @@ import {
   queuedLabel,
   type RunningItem,
   runningItems,
+  runningPhaseBadge,
   type StackSummary,
   stackQueuedLabel,
   stackSummary,
@@ -1386,11 +1387,11 @@ function RunningBar({
   return (
     <section
       aria-label="Working now"
-      className="mx-auto mt-1.5 w-full max-w-3xl px-3 text-xs text-muted-foreground md:px-6"
+      className="mx-auto mt-1 w-full max-w-3xl px-2 text-xs text-muted-foreground md:px-6"
     >
       <div
         className={`relative transition-[margin] duration-[180ms] ease-out motion-reduce:transition-none ${
-          stacked && !open ? "mb-3" : "mb-0"
+          stacked && !open ? "mb-[11px]" : "mb-0"
         }`}
       >
         {stacked ? (
@@ -1400,21 +1401,21 @@ function RunningBar({
               open ? "opacity-0" : "opacity-100"
             }`}
           >
-            <span className="absolute inset-x-2.5 -bottom-1.5 h-3.5 rounded-b-[14px] border border-t-0 border-border bg-muted/30" />
+            <span className="absolute inset-x-2.5 -bottom-[5px] h-3.5 rounded-b-xl border border-t-0 border-border bg-muted/30" />
             {items.length > 2 ? (
-              <span className="absolute inset-x-5 -bottom-[11px] h-3.5 rounded-b-[14px] border border-t-0 border-border bg-muted/30 opacity-70" />
+              <span className="absolute inset-x-5 -bottom-[10px] h-3.5 rounded-b-xl border border-t-0 border-border bg-muted/30 opacity-70" />
             ) : null}
           </div>
         ) : null}
         {/* Opaque under the tint, so the layers under a collapsed stack do not show through. */}
-        <div className="relative rounded-[14px] bg-background">
-          <div className="overflow-hidden rounded-[14px] border border-border bg-muted/50">
+        <div className="relative rounded-xl bg-background">
+          <div className="overflow-hidden rounded-xl border border-border bg-muted/50">
             {open ? (
               <button
                 type="button"
                 aria-expanded="true"
                 onClick={() => toggle(false)}
-                className="flex h-8 w-full items-center gap-2 border-b border-border px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground hover:bg-state-hover"
+                className="flex h-7 w-full items-center gap-2 border-b border-border px-2.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground hover:bg-state-hover"
               >
                 <span>{items.length} working</span>
                 <span className="ml-auto flex items-center gap-1">
@@ -1466,44 +1467,63 @@ function RunningRow({
   const waiting = i.state === "queued" || activity?.phase === "quiet";
   const queued = stack ? stack.queuedTotal : i.queued;
   const queuedText = stack ? stackQueuedLabel(stack) : queuedLabel(i.queued);
+  const time = i.state !== "queued" && i.startedAt ? elapsed(i.startedAt, now) : "";
+  const phaseBadge = runningPhaseBadge(i.state, activity?.phase);
   const body = (
     <>
       <Icon
         name={waiting ? "Clock" : "Spinner"}
-        className={`size-3.5 shrink-0 ${waiting ? "" : "animate-spin"}`}
+        className={`size-[13px] shrink-0 ${waiting ? "" : "animate-spin"}`}
       />
-      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={i.title}>
-        {i.title}
-      </span>
-      {/* AGT-438 v2: under 400 px the model gives way, the state and time stay. */}
-      {i.modelLabel ? (
-        <span className="hidden shrink-0 min-[400px]:inline">{i.modelLabel}</span>
-      ) : null}
-      {/* The collapsed stack shows how long its front work runs too; the count follows. */}
-      <span className="shrink-0 tabular-nums">
-        {workStateLine(i.state, activity?.phase, i.startedAt ? elapsed(i.startedAt, now) : "")}
-      </span>
-      {stack ? (
-        <span className="h-5 min-w-[22px] shrink-0 rounded-full bg-state-hover px-1.5 text-center text-xs font-semibold leading-5 tabular-nums text-foreground">
-          {stack.count}
+      <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          <span
+            className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[17px] text-foreground"
+            title={i.title}
+          >
+            {i.title}
+          </span>
+          {/* The collapsed stack keeps the time; its count follows, never replaces it. */}
+          {time ? (
+            <span className="shrink-0 whitespace-nowrap text-[11px] leading-[15px] tabular-nums text-muted-foreground">
+              {time}
+            </span>
+          ) : null}
+          {stack ? (
+            <span className="h-[19px] min-w-[20px] shrink-0 rounded-full bg-state-hover px-[5px] text-center text-[11px] font-semibold leading-[19px] tabular-nums text-foreground">
+              {stack.count}
+            </span>
+          ) : null}
+          {queued > 0 ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-[3px] text-[11px] tabular-nums text-muted-foreground"
+              role="img"
+              aria-label={queuedText}
+              title={queuedText}
+            >
+              <Icon name="MessageSquare" className="size-3" />
+              {queued}
+            </span>
+          ) : null}
         </span>
-      ) : null}
-      {queued > 0 ? (
-        <span
-          className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
-          role="img"
-          aria-label={queuedText}
-          title={queuedText}
-        >
-          <Icon name="MessageSquare" className="size-3" />
-          {queued}
-        </span>
-      ) : null}
+        {i.modelLabel || phaseBadge ? (
+          <span className="flex min-w-0 items-center gap-[5px] text-[11px] leading-[14px] text-muted-foreground/80">
+            {i.modelLabel ? <span className="min-w-0 truncate">{i.modelLabel}</span> : null}
+            {phaseBadge ? (
+              <span
+                className={`shrink-0 whitespace-nowrap font-medium ${phaseBadge.warn ? "text-warning-text" : "text-muted-foreground"}`}
+              >
+                {i.modelLabel ? `· ${phaseBadge.label}` : phaseBadge.label}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
+      </span>
     </>
   );
-  const bodyClass = "flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-3";
+  const bodyClass = "flex min-w-0 flex-1 items-center gap-2 py-[5px] pl-2.5 pr-1.5";
   return (
-    <div className={`flex h-11 items-center ${top ? "" : "border-t border-border"}`}>
+    <div className={`flex min-h-[42px] items-stretch ${top ? "" : "border-t border-border"}`}>
       {onExpand && stack ? (
         <button
           type="button"
@@ -1521,7 +1541,7 @@ function RunningRow({
         type="button"
         aria-label={`Open worker: ${i.title}`}
         onClick={onOpen}
-        className="flex size-11 shrink-0 items-center justify-center border-l border-border text-foreground hover:bg-state-hover"
+        className="flex w-9 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:bg-state-hover hover:text-foreground"
       >
         <Icon name="ChevronRight" className="size-[18px]" />
       </button>

@@ -10,7 +10,7 @@ export function UnreadMark({ unreadCount }: { unreadCount: number }) {
   return (
     <span className="flex shrink-0 items-center gap-1" title={mark.label}>
       <ThreadStatusGlyph indicator="unread-success" size="compact" />
-      <span className="text-[11px] font-medium tabular-nums leading-5 text-ring">
+      <span className="text-[10.5px] font-medium tabular-nums leading-4 text-ring">
         {mark.count}
         <span className="sr-only"> unread</span>
       </span>
