@@ -1,5 +1,6 @@
 // Shared data shapes for the plain-file store.
 
+import type { ApprovalDetail } from "./approvalFormat.ts";
 import type { Grant } from "./grants.ts";
 import type { RequestCore, ReturnReason } from "./requestLife.ts";
 import type { RoutineTrigger } from "./routine-time.ts";
@@ -295,6 +296,10 @@ export interface NeedsYou {
   stepKind?: "payment" | "communicate" | "physical" | "other";
   snoozedUntil?: string | null;
   text: string;
+  /** AGT-519: an approval card's full subject, for the user's card. */
+  approval?: ApprovalDetail;
+  /** AGT-519: the whole command past the inline budget (a private handoff file; server only). */
+  approvalFile?: string;
   interactionId: string | null;
   /** The user dismissed this mark (tasks.dismissNeeds). */
   dismissedAt?: string | null;
@@ -1349,6 +1354,10 @@ export interface PendingReturn {
     type: NeedsYou["type"];
     options?: string[];
     action?: string;
+    /** AGT-519: an approval card's full subject. */
+    approval?: ApprovalDetail;
+    /** AGT-519: the private file with the whole command (server only). */
+    approvalFile?: string;
   };
   /**
    * An answer keeps how the request it answers began (ExchangeRef.origin), so
@@ -1444,6 +1453,10 @@ export interface Choice {
   laterUntil?: string;
   /** AGT-506: why the card is no longer open (not set for a tap). */
   closedBy?: ChoiceClosedBy;
+  /** AGT-519: what an approval card approves, in full. */
+  detail?: ApprovalDetail;
+  /** AGT-519: the private file with the whole command; never in a ChoiceView. */
+  detailFullFile?: string;
 }
 
 /** AGT-506: how a card stopped being open, other than by a tap on it. */
@@ -1474,6 +1487,8 @@ export interface ChoiceView {
   laterUntil?: string;
   /** AGT-506: why it closed. */
   closedBy?: ChoiceClosedBy;
+  /** AGT-519: what an approval card approves, in full (no file path). */
+  detail?: ApprovalDetail;
 }
 
 // ----- routines --------------------------------------

@@ -8,6 +8,8 @@
 // (ui/Chat.tsx CardAsk renders the worker thread's ThreadChat), and after the
 // user acts the line shows how it ended.
 
+import { clipWords, inlineCode, oneLine } from "./approvalFormat.ts";
+
 /** The loose shape this module reads; the SDK's PendingInteraction fits it. */
 export interface CardLike {
   status?: string;
@@ -42,8 +44,7 @@ function hostOf(value: unknown): string | null {
 }
 
 function clip(text: string, max: number): string {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  return clipWords(oneLine(text), max);
 }
 
 type CardKind =
@@ -109,7 +110,7 @@ export function cardAsk(card: CardLike, language: string | null | undefined): st
     const s = p.subject ?? {};
     const what =
       s.kind === "command" && s.command
-        ? `\`${clip(s.command, 80)}\``
+        ? inlineCode(clipWords(oneLine(s.command), 80))
         : s.kind === "tool_use" && s.tool
           ? s.tool
           : "";

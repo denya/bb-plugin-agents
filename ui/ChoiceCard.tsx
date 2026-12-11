@@ -6,6 +6,7 @@
 // shows until when, and its buttons still work.
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { ApprovalDetail } from "../lib/approvalFormat.ts";
 import type { chatLabels } from "../lib/language.ts";
 import type { ChoiceView } from "../lib/types.ts";
 import { timeLabel } from "./format.ts";
@@ -33,6 +34,167 @@ export async function postTap(
   });
   const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
   return { ok: res.ok && !!body?.ok, ...(body?.error ? { error: body.error } : {}) };
+}
+
+/** AGT-519: a short command is shown whole at once; a longer one folds. */
+const SHORT_CHARS = 300;
+const SHORT_LINES = 6;
+
+/** Thousands apart with a no-break space: 2 614 → «2 614». */
+function groupNumber(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
+}
+
+/** The first `lines` lines and at most `chars` code points, cut at a line or word. */
+function previewOf(text: string, lines: number, chars: number): string {
+  const head = text.split("\n").slice(0, lines).join("\n");
+  const cps = [...head];
+  if (cps.length <= chars) return head;
+  const cut = cps.slice(0, chars).join("");
+  const at = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf(" "));
+  return at > chars / 2 ? cut.slice(0, at) : cut;
+}
+
+/** The whole command of a truncated card, loaded from the plugin (POST: Origin is checked). */
+async function loadFull(
+  slug: string,
+  choiceId: string,
+): Promise<{ ok: true; command: string } | { ok: false; expired: boolean }> {
+  try {
+    const res = await fetch("/api/v1/plugins/agents/http/choice-detail", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, choiceId }),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      command?: string;
+      expired?: boolean;
+    } | null;
+    if (res.ok && body?.ok && typeof body.command === "string")
+      return { ok: true, command: body.command };
+    return { ok: false, expired: !!body?.expired };
+  } catch {
+    return { ok: false, expired: false };
+  }
+}
+
+/**
+ * AGT-519 (D-109): what an approval card approves, before and after the tap.
+ * The command is a plain text node in <pre><code>, never Markdown: backticks,
+ * fences and blank lines show as they are. Wraps at phone width.
+ */
+export function ApprovalDetailBlock({
+  slug,
+  choiceId,
+  detail,
+  open,
+  labels,
+}: {
+  slug: string;
+  choiceId: string;
+  detail: ApprovalDetail;
+  /** The card is still open (a longer preview). */
+  open: boolean;
+  labels: Labels;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [full, setFull] = useState<string | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "expired">("idle");
+  const [copied, setCopied] = useState(false);
+  const body = detail.command ?? detail.details ?? "";
+  const chars = detail.totalChars ?? [...body].length;
+  const lines = detail.totalLines ?? body.split("\n").length;
+  const short = !detail.truncated && chars <= SHORT_CHARS && lines <= SHORT_LINES;
+  const preview = open ? previewOf(body, SHORT_LINES, SHORT_CHARS) : previewOf(body, 3, 180);
+  const whole = full ?? body;
+  const shown = short || expanded ? whole : preview;
+  const cut = !short && !expanded;
+  const size = labels.size(groupNumber(chars), lines);
+  const fetchFull = async (): Promise<string> => {
+    if (!detail.truncated || full !== null) return whole;
+    setState("loading");
+    const out = await loadFull(slug, choiceId);
+    if (out.ok) {
+      setFull(out.command);
+      setState("idle");
+      return out.command;
+    }
+    setState(out.expired ? "expired" : "idle");
+    return body;
+  };
+  const copy = async () => {
+    const text = await fetchFull();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // No clipboard access (an insecure origin): the text is selectable.
+    }
+  };
+  const tapTarget = "[@media(pointer:coarse)]:min-h-11";
+  return (
+    <div className="flex min-w-0 max-w-full flex-col gap-1.5" data-approval-detail="">
+      {detail.tool ? (
+        <div className="break-all font-mono text-[11px] text-muted-foreground">{detail.tool}</div>
+      ) : null}
+      {body ? (
+        <pre
+          className={`m-0 min-w-0 max-w-full whitespace-pre-wrap rounded-md border border-border bg-muted/50 p-2.5 font-mono text-xs leading-5 [overflow-wrap:anywhere] ${expanded ? "max-h-[360px] overflow-y-auto" : ""}`}
+        >
+          <code>
+            {shown}
+            {cut && shown.length < body.length ? "…" : ""}
+          </code>
+        </pre>
+      ) : null}
+      {detail.cwd ? (
+        <div className="break-all font-mono text-[11px] text-muted-foreground">
+          {labels.cwd} {detail.cwd}
+        </div>
+      ) : null}
+      {detail.reason ? (
+        <div className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+          {labels.reason} {detail.reason}
+        </div>
+      ) : null}
+      {state === "loading" ? (
+        <div className="text-xs text-muted-foreground">{labels.loading}</div>
+      ) : state === "expired" ? (
+        <div className="text-xs text-muted-foreground">{labels.expired}</div>
+      ) : null}
+      {body ? (
+        <div className="flex min-w-0 flex-wrap gap-2">
+          {short ? null : (
+            <Button
+              size="sm"
+              variant="outline"
+              className={`h-auto min-h-9 max-w-full whitespace-normal break-words py-1.5 text-left ${tapTarget}`}
+              aria-expanded={expanded}
+              onClick={() => {
+                if (expanded) setExpanded(false);
+                else {
+                  setExpanded(true);
+                  void fetchFull();
+                }
+              }}
+            >
+              {expanded ? labels.hideFull : labels.showFull(size)}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className={`min-h-9 text-muted-foreground ${tapTarget}`}
+            onClick={() => void copy()}
+          >
+            {copied ? labels.copied : labels.copy}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function ChoiceCard({
@@ -123,6 +285,15 @@ export function ChoiceCard({
       ) : null}
       {!isOpen && showQuestion ? (
         <div className="whitespace-pre-wrap break-words">{choice.question}</div>
+      ) : null}
+      {choice.detail ? (
+        <ApprovalDetailBlock
+          slug={owner}
+          choiceId={choice.id}
+          detail={choice.detail}
+          open={isOpen}
+          labels={labels}
+        />
       ) : null}
       {choice.action ? (
         <div className="break-words text-sm text-foreground">

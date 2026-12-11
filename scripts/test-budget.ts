@@ -95,7 +95,10 @@ import { testPlan } from "./test-area.ts";
 // the three-run incident, a refused and a failed start, other work left alone, the 24 h expiry, dismiss/close.
 // AGT-511 (D-108): +8 for the cacheable brief order (lib/workerBriefCache.test.ts, one routine
 // and one successor test): background order, shared prefix, TELL, overflow, continuation, note ties.
-const TEST_CEILING = 1869;
+// AGT-519 (D-109): +5 for approval cards that reach the user whole (lib/cardApproval.test.ts):
+// the 2 600-character escalation, a passed 700-character card, backticks and cardBans, the
+// 45 000-character overflow file, clipWords/inlineCode.
+const TEST_CEILING = 1874;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
