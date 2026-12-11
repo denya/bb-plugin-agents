@@ -13,10 +13,24 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
-## Unreleased
+## 0.9.15 — 2026-12-11
 
 - When a routine starts a new run, earlier runs of it that still wait on you (a question, a captcha in the browser) are closed as replaced. Your answer or giving the browser back continues only the newest run; the old ones no longer wake up and repeat the same result. Their history stays, and a replaced run is not counted as a failure. A routine question left unanswered for 24 h now closes its run the same way. Needs Agent VM 0.1.12 for the browser part (AGT-518).
 - An agent no longer answers from the start of a long result as if it were all of it. The preview it gets now says that it is cut, how long the whole text is and how to open it, and the agent is told to read it before it answers, quotes it or acts on it. This is an instruction to the agent, not a check in code. A routine's result passed into one of your threads arrives whole, also when it is longer than 18,000 characters (past 30,000: the start and the file with the whole text) (AGT-515).
+- You answer and consent with buttons in the agent's chat. A tap counts the first time; the button names the question and the exact action it approves, and anything else is refused in code. Long labels wrap inside the button on a phone. An open choice card marks the agent as waiting on you (AGT-496, AGT-498).
+- A question is answered once and closes everywhere. Every question card has ✕ «Don't answer» and «Later»; a reply to a card goes on with that card's request, and work that is gone closes its card. Questions only you can settle come to the front desk as one card, and the agents' talk around them folds into one line (AGT-504, AGT-506).
+- When a step is blocked, the result ends as a plain question with «Разрешить» and «Не надо» buttons instead of a technical "needs access" line; the tap opens the step or passes your consent, and the card always shows the action itself (AGT-510).
+- An approval card reaches you whole: a long command is no longer cut in the middle of a word or breaks the formatting (AGT-519).
+- Messages in an agent's chat get one header line on the right: colour, run time and time at the edge. The blue work title opens its thread; the model shows on hover or tap (AGT-501).
+- One work gives one result: a worker woken again by its own background task no longer posts a second result, and finished work is stopped right after its result (AGT-501, AGT-503).
+- Your words reach the worker as you wrote them: the front desk passes them verbatim instead of retelling them, and the agent's background comes first in a new worker's brief (AGT-511, AGT-516).
+- A routine run's first message is the same every time, so the provider's prompt cache is reused; the run's own data goes in a file the worker reads first (AGT-511).
+- Edit a routine in the Routines panel: its name, schedule and task text, on the desktop and the phone (AGT-492).
+- The Telegram stream watches the chats your probes list, and a reaction to a message no longer starts a probe run (AGT-505, AGT-509).
+- A request from another circle to a member of a closed circle goes to that circle's communicator instead of being refused; a super delegate reaches the agent it configures directly (AGT-507).
+- A front desk on Antigravity+ (Neon) runs in auto mode and may read a non-secret file it needs (AGT-513).
+- One proof of your consent serves every "only you" check, and no model checks a message into your own threads (AGT-270, AGT-479).
+- The test runner allows a hung test 30 s, and time budgets still check speed (AGT-493).
 
 ## 0.9.14 — 2026-12-10
 
