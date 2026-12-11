@@ -27,9 +27,12 @@ const CATALOGS: Record<string, { model: string; isDefault?: boolean; levels?: st
   ],
   codex: [{ model: "gpt-x", isDefault: true, levels: ["low", "medium", "high"] }],
   "acp-antigravity": [{ model: "gemini-4-neon", isDefault: true, levels: ["low", "high"] }],
+  "antigravity-plus": [
+    { model: "gemini-4-neon", isDefault: true, levels: ["low", "medium", "high"] },
+  ],
 };
-const providers = {
-  list: async () => Object.keys(CATALOGS).map((id) => ({ id, available: true })),
+const providersFor = (available: string[]) => ({
+  list: async () => available.map((id) => ({ id, available: true })),
   models: async ({ providerId }: { providerId: string }) => {
     const models = CATALOGS[providerId];
     if (!models) throw new Error("no such provider");
@@ -44,7 +47,8 @@ const providers = {
       modelLoadError: null,
     };
   },
-};
+});
+const providers = providersFor(["claude-code", "codex", "acp-antigravity"]);
 const NEON = { provider: "acp-antigravity", model: "gemini-4-neon", reasoning: "high" };
 const OPUS = {
   defaultWorkerProvider: "claude-code",
@@ -238,6 +242,21 @@ test("7: code work steps down from Neon to the plugin default with a visible lin
     where: { mode: "read", path: tmpdir() } as never,
   });
   expect(last(rt)).toMatchObject({ model: "gemini-4-neon", modelSource: "agent" });
+});
+
+test("7b: AGT-527: code work on antigravity-plus (Neon) stays on Neon without stepping down", async () => {
+  const { rt } = await world({
+    workerModel: { provider: "antigravity-plus", model: "gemini-4-neon", reasoning: "medium" },
+  });
+  await turnFrom(rt, fromDev);
+  await startTask(rt, "sec", { ...judge, kind: "code" });
+  expect(last(rt)).toMatchObject({
+    provider: "antigravity-plus",
+    model: "gemini-4-neon",
+    reasoning: "medium",
+    modelSource: "agent",
+  });
+  expect(last(rt)?.recoveryNote).toBeUndefined();
 });
 
 test("8: no worker model: the plugin default; an empty default lets BB pick", async () => {

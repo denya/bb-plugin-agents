@@ -9,6 +9,7 @@ import type { Task } from "./types.ts";
 const MODES: Record<string, string[]> = {
   "claude-code": ["accept-edits", "auto", "full"],
   codex: ["accept-edits", "auto", "full"],
+  "antigravity-plus": ["accept-edits", "auto", "full"],
   "acp-antigravity": ["accept-edits", "full"],
   "acp-grok": ["accept-edits", "full"],
   "only-full": ["full"],
@@ -108,6 +109,24 @@ describe("coding providers: judging is not coding", () => {
       where: edit,
     });
     expect("error" in other && other.error).toContain("Coding work runs only on");
+  });
+
+  test("AGT-527: antigravity-plus is allowed for code and edit work", async () => {
+    const r = { ...sdkRt, primaryHostId: "host_1" } as unknown as Runtime;
+    expect(
+      await resolveModel(r, {
+        kind: "code",
+        provider: "antigravity-plus",
+        where: { mode: "scratch" },
+      }),
+    ).toMatchObject({ provider: "antigravity-plus" });
+    expect(
+      await resolveModel(r, {
+        kind: "other",
+        provider: "antigravity-plus",
+        where: edit,
+      }),
+    ).toMatchObject({ provider: "antigravity-plus" });
   });
 });
 
