@@ -83,6 +83,7 @@ const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 /** Scoped green styling for BB's built-in Stop/Transcribing button inside VoiceInputTextarea. */
 const VOICE_ACTIVE_STYLE =
   `[data-voice-active="true"] button[aria-label="${BB_VOICE_STOP_LABEL}"]{background-color:var(--success);color:oklch(18% 0 0);box-shadow:0 0 0 2px color-mix(in oklab,var(--success) 32%,transparent)}` +
+  `[data-voice-active="true"] button[aria-label="${BB_VOICE_STOP_LABEL}"] svg,[data-voice-active="true"] button[aria-label="${BB_VOICE_STOP_LABEL}"] path{fill:currentColor}` +
   `[data-voice-active="true"] button[aria-label="${BB_VOICE_STOP_LABEL}"]:hover{filter:brightness(0.95)}` +
   `[data-voice-active="true"] button[aria-label="${BB_VOICE_TRANSCRIBING_LABEL}"]{background-color:color-mix(in oklab,var(--success) 20%,transparent);color:var(--success-foreground)}`;
 
