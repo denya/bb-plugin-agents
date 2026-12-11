@@ -255,7 +255,7 @@ export function cardPreview(data: unknown) {
   return {
     key,
     title: clipTo(plainPreview(task.title), 300),
-    description: clipTo(plainPreview(description), 500),
+    description: clipTo(plainPreview(description), 2400),
     decision: summary ? clipTo(plainPreview(summary), 320) || null : null,
     status: previewText(task.status),
     priority: previewText(task.priority),
