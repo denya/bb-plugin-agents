@@ -17,7 +17,11 @@
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls store.run(y).
 
 import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import { z } from "zod";
+import { type ApprovalDetail, clipWords } from "./approvalFormat.ts";
 import {
   choiceKey,
   closeEverywhere,
@@ -72,6 +76,8 @@ export function choiceView(c: Choice): ChoiceView {
     ...(c.head ? { head: c.head } : {}),
     ...(c.laterUntil ? { laterUntil: c.laterUntil } : {}),
     ...(c.closedBy ? { closedBy: c.closedBy } : {}),
+    // AGT-519: the detail goes to the chat; the file path never does.
+    ...(c.detail ? { detail: c.detail } : {}),
   };
 }
 
@@ -194,6 +200,9 @@ export async function postChoice(
     shownIn?: { slug: string; entryId: string } | undefined;
     /** AGT-506: the user's message the turn that asks began with (listing only). */
     root?: Choice["root"] | undefined;
+    /** AGT-519: an approval card's full subject, and its private overflow file. */
+    detail?: ApprovalDetail | undefined;
+    detailFullFile?: string | undefined;
   },
 ): Promise<Choice> {
   const all = list(rt, slug);
@@ -208,7 +217,7 @@ export async function postChoice(
   const c: Choice = {
     id: newChoiceId(),
     at: now.toISOString(),
-    question: input.question.trim().slice(0, 600),
+    question: clipWords(input.question.trim(), 600),
     options: input.options.slice(0, 4),
     ...(input.action && input.options.some((o) => o.consent)
       ? { action: input.action.trim().slice(0, 300) }
@@ -220,6 +229,8 @@ export async function postChoice(
     ...(input.head ? { head: input.head.slice(0, 120) } : {}),
     ...(input.shownIn ? { shownIn: input.shownIn.slug } : {}),
     ...(input.root ? { root: input.root } : {}),
+    ...(input.detail ? { detail: input.detail } : {}),
+    ...(input.detail && input.detailFullFile ? { detailFullFile: input.detailFullFile } : {}),
   };
   c.key = choiceKey(c);
   if (input.shownIn) {
@@ -653,8 +664,12 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
         : d.type === "step"
           ? [{ label: STEP_DONE }]
           : optionList(d.options ?? [], d.action);
+    // AGT-519: an approval card says what it approves in one clean line; the
+    // whole command is the card's detail (never cut at 200/600 characters).
+    const approval = d.type === "approval" ? d.approval : undefined;
     await postChoice(rt, fd, {
-      question: questionLine(r.text),
+      question: approval ? firstLine(r.text) : questionLine(r.text),
+      ...(approval ? { detail: approval, detailFullFile: d.approvalFile } : {}),
       options,
       action: d.type === "question" ? d.action : undefined,
       from: { kind: "held", held: q.id, owner: q.owner, task: q.task },
@@ -664,7 +679,10 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
     });
     return true;
   });
-  if (posted && task) await rt.notify(fd, task, r.text, "needs_you", { key: `${fd}:desk:${q.id}` });
+  if (posted && task)
+    await rt.notify(fd, task, d.approval ? firstLine(r.text) : r.text, "needs_you", {
+      key: `${fd}:desk:${q.id}`,
+    });
 }
 
 /**
@@ -738,9 +756,41 @@ function optionList(options: readonly string[], action: string | undefined): Cho
     .map((label, i) => (i === 0 && action ? { label, consent: true as const } : { label }));
 }
 
-/** The question as the card shows it: the worker's text, without a handoff tail. */
+/** The question as the card shows it: the worker's text, cut at a word. */
 function questionLine(text: string): string {
-  return text.trim().slice(0, 600);
+  return clipWords(text.trim(), 600);
+}
+
+/** An approval card's summary: the first line of its text (cardDetail's head). */
+function firstLine(text: string): string {
+  return clipWords(text.trim().split("\n")[0] ?? "", 600);
+}
+
+/**
+ * AGT-519 (D-109): the whole command of an approval card whose text is past
+ * the inline budget, for the card's «Show full command». Only the file the
+ * record names, and only inside the plugin's handoff folder. A read.
+ */
+export async function readChoiceDetail(
+  rt: Runtime,
+  slug: string,
+  choiceId: string,
+): Promise<{ ok: true; command: string } | { ok: false; expired?: true; status: number }> {
+  const c = choiceOf(rt, slug, choiceId);
+  if (!c?.detail) return { ok: false, status: 404 };
+  if (!c.detail.truncated) return { ok: true, command: c.detail.command ?? c.detail.details ?? "" };
+  const file = c.detailFullFile;
+  const root = `${resolve(rt.store.root)}-handoffs${sep}`;
+  if (!file || !resolve(file).startsWith(root)) return { ok: false, expired: true, status: 410 };
+  try {
+    const text = await readFile(resolve(file), {
+      encoding: "utf8",
+      flag: constants.O_RDONLY | constants.O_NOFOLLOW,
+    });
+    return { ok: true, command: text };
+  } catch {
+    return { ok: false, expired: true, status: 410 };
+  }
 }
 
 /**

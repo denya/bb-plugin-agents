@@ -10,6 +10,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRuntime.ts";
 import { skillsBlock } from "./agentSkills.ts";
+import { approvalSummary, extractApprovalDetail } from "./approvalFormat.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type BanChecker, threadBanChecker } from "./banCheck.ts";
@@ -6499,10 +6500,15 @@ export class Runtime {
         (!task.exchange || task.exchange.asker === info.slug) &&
         !!this.store.require(info.slug).agent.frontDesk.threadId;
       const askedOf = toAgent ?? (toDesk ? info.slug : null);
+      // AGT-519 (D-109): the whole subject travels with the card, so the user's
+      // card at a front desk shows the full command (a long one: its head here,
+      // the rest in a private handoff file the card loads).
+      const approval = await this.approvalOf(info.slug, task, interaction);
       awaitCard(task, {
         type,
         // A routed card carries its full subject: the asker and the check decide on it.
         text: askedOf ? cardDetail(interaction) : text,
+        ...approval,
         interactionId: interaction.id,
         since: nowIso(),
         ...(askedOf ? { questionId: newQuestionId() } : {}),
@@ -6546,6 +6552,25 @@ export class Runtime {
         await toFrontDesk(this, info.slug, task);
       } else await this.notify(info.slug, task, ask, "needs_you");
     });
+  }
+
+  /**
+   * AGT-519 (D-109): an approval card's full detail; past the inline budget
+   * the whole text goes to a private handoff file (path kept server-side).
+   */
+  private async approvalOf(
+    slug: string,
+    task: Task,
+    interaction: Interaction,
+  ): Promise<Pick<NeedsYou, "approval" | "approvalFile">> {
+    const got = extractApprovalDetail(interaction);
+    if (!got) return {};
+    if (!got.overflowText) return { approval: got.detail };
+    const note = await this.store
+      .handoffText(slug, got.overflowText, 0, task.ref)
+      .catch(() => null);
+    const file = note ? /: (\/.+)$/.exec(note)?.[1] : undefined;
+    return { approval: got.detail, ...(file ? { approvalFile: file } : {}) };
   }
 
   /**
@@ -7586,7 +7611,8 @@ export function cardDetail(i: Interaction): string {
   if (p.kind !== "approval" || !p.subject) return describeInteraction(i);
   const s = p.subject;
   const lines = [describeInteraction(i)];
-  if (typeof s.command === "string" && s.command.length > 200)
+  // AGT-519: always the raw command, so cardBans never reads the summary line.
+  if (typeof s.command === "string")
     lines.push(`Full command: ${s.command.slice(0, CARD_DETAIL_MAX)}`);
   if (typeof s.cwd === "string" && s.cwd) lines.push(`In: ${s.cwd}`);
   const rest = Object.fromEntries(
@@ -7601,14 +7627,9 @@ export function cardDetail(i: Interaction): string {
 export function describeInteraction(i: Interaction): string {
   const p = i.payload;
   switch (p.kind) {
-    case "approval": {
-      const s = p.subject;
-      if (s.kind === "command") return `approval: run \`${s.command.slice(0, 200)}\``;
-      if (s.kind === "file_change") return "approval: change files";
-      if (s.kind === "plan") return "approval: a plan";
-      if (s.kind === "tool_use") return `approval: use ${s.tool}`;
-      return "approval: permissions";
-    }
+    case "approval":
+      // AGT-519: cut at a word, a valid code span, never a multi-line one.
+      return approvalSummary(i as Parameters<typeof approvalSummary>[0]);
     case "user_question":
       return (
         p.questions

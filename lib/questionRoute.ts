@@ -222,6 +222,8 @@ export async function toFrontDesk(rt: Runtime, owner: string, task: Task): Promi
       type: q.type,
       ...(q.options?.length ? { options: q.options } : {}),
       ...(q.action ? { action: q.action } : {}),
+      ...(q.approval ? { approval: q.approval } : {}),
+      ...(q.approvalFile ? { approvalFile: q.approvalFile } : {}),
     },
   });
   return fd;

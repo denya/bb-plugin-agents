@@ -38,6 +38,7 @@ import {
   CHOICE_ID_RE,
   CHOICE_TEXT_MAX,
   choiceParams,
+  readChoiceDetail,
   tapChoice,
 } from "./lib/choices.ts";
 import {
@@ -2759,6 +2760,33 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             : await laterChoice(rt, d.slug, d.choiceId)
           : await tapChoice(rt, d.slug, d.choiceId, "text" in d ? { text: d.text } : d.option);
       return Response.json(out, { status: out.ok ? 200 : out.status });
+    },
+    { auth: "local" },
+  );
+
+  // AGT-519 (D-109): the whole command of an approval card past the inline
+  // budget. POST, so a browser always sends Origin; the same checks as a tap.
+  const choiceDetailBody = z.object({
+    slug: z.string().min(1).max(80),
+    choiceId: z.string().regex(CHOICE_ID_RE),
+  });
+  bb.http.route(
+    "POST",
+    "/choice-detail",
+    async (c) => {
+      const forwarded = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() ?? null;
+      if (!checkOrigin(c.req.header("origin") ?? null, c.req.header("host") ?? null, forwarded))
+        return Response.json({ ok: false, error: "Bad origin" }, { status: 403 });
+      const body = choiceDetailBody.safeParse(await c.req.json().catch(() => null));
+      if (!body.success || !store.get(body.data.slug))
+        return Response.json({ ok: false, error: "Bad request" }, { status: 400 });
+      const out = await readChoiceDetail(rt, body.data.slug, body.data.choiceId);
+      return out.ok
+        ? Response.json(out, { headers: { "Cache-Control": "private, no-store" } })
+        : Response.json(
+            { ok: false, ...(out.expired ? { expired: true } : {}) },
+            { status: out.status },
+          );
     },
     { auth: "local" },
   );

@@ -441,10 +441,13 @@ export function cardBans(cardText: string): Grant[] | null {
   const t = `\n${cardText}`;
   const cwd = field(t, "\nIn: ")?.trim() || null;
   const out: Grant[] = [];
-  if (cardText.startsWith("approval: run `")) {
+  if (cardText.startsWith("approval: run ")) {
     // The whole command, also across lines: the full one when the card has it.
+    // AGT-519: the summary line's code span may use more backticks; the raw
+    // command is always on «Full command:». Older records: one backtick pair.
     let command = field(t, "\nFull command: ");
     if (command === null) {
+      if (!cardText.startsWith("approval: run `")) return null;
       const body = cardText.slice("approval: run `".length);
       const stop = MARKERS.map((m) => body.indexOf(m)).filter((i) => i >= 0);
       const shown = body.slice(0, stop.length ? Math.min(...stop) : body.length);
