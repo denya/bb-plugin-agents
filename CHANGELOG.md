@@ -13,6 +13,11 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.10.3 — 2026-12-12
+
+- **Compact mobile agent list.** Removed the empty right column and the `Reply · ` prefix in the sidebar, shortened the communicator tag to `Comm` and scaled down circle avatars, freeing 100–115 px so agent names stay readable on iPhone.
+- **Cleaner running tasks bar.** Dropped the redundant `working · ` label, moved the model name to a compact subtitle line, and tightened padding so task titles remain visible even on narrow screens.
+
 ## 0.10.2 — 2026-12-11
 
 - **Compact task cards in chat.** Task cards now show a compact preview with tags, status and subtask progress, expand in place without collapsing the surrounding result, and open directly in the Tasks plugin from the header on desktop and iPhone.
