@@ -54,7 +54,7 @@ request, and a super delegate's request, count as the user's message here too
 | Key | Default |
 |---|---|
 | `frontDeskProvider` / `frontDeskModel` / `frontDeskReasoning` | `claude-code` / `claude-opus-5-5` / `medium` |
-| `frontDeskPermissionMode` | `accept-edits` — a front desk on Antigravity (`antigravity-plus`, `acp-*`) always runs in `auto`. A front desk's request to read a file is allowed once when its full path holds no secret; in `auto` Antigravity reads without asking, so that check covers only the reads it asks about |
+| `frontDeskPermissionMode` | `accept-edits` — a front desk on Antigravity+ (`antigravity-plus`) or an ACP provider (`acp-*`) always runs in `auto`. A front desk's request to read a file is allowed once when its full path holds no secret; in `auto` Antigravity reads without asking, so that check covers only the reads it asks about |
 | `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | empty: the first available coding provider, its default model and level. Also on the settings page, or `bb agents worker-model set <provider> [model] [reasoning]` / `reset` |
 | `workerPermissionMode` | `auto` |
 | `maxWorkers` | `1` |
