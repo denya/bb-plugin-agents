@@ -1,13 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { agentRequestText, workInstructionText } from "../contract.ts";
+import { chmod, stat } from "node:fs/promises";
+import { agentRequestText, rpcContract, workInstructionText } from "../contract.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { userSourceOfTurn } from "./delegate.ts";
-import { ask, requestTimers, setReturnScheduler } from "./exchange.ts";
+import { ask, requestTimers, setReturnScheduler, USER_INSTRUCTION_HEADING } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { Runtime } from "./runtime.ts";
+import { fence } from "./seed.ts";
 import { newAgentJson, Store } from "./store.ts";
 import { readTask, startTask, tellTask } from "./tasks.ts";
 import type { UserEntry } from "./types.ts";
+import { verifyWorkHandoffs } from "./workBrief.ts";
 
 const CARD = "EX-1";
 const TABLE_A =
@@ -206,12 +209,13 @@ test("the receiving desk's worker gets the card pointer; a follow-up posts its o
   desk.agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
   const { ref } = await startTask(rt, "peer", work);
   const task = store.task("peer", ref);
-  expect(task?.brief).toStartWith(`Card ${CARD}, comment test-comment-3`);
+  expect(task?.brief).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(WORDS, true)}`);
+  expect(task?.brief).toContain(`Card ${CARD}, comment test-comment-3`);
   expect(task?.brief).toContain(WORDS);
   expect(task?.brief).not.toContain(TABLE_A);
   expect(comments[2]).toContain(TABLE_A);
   await tellTask(rt, "peer", { ref, message: "Verify Gamma again.", mode: "queue" });
-  expect(task?.lastInstruction).toStartWith(`Card ${CARD}, comment test-comment-4`);
+  expect(task?.lastInstruction).toContain(`Card ${CARD}, comment test-comment-4`);
   expect(comments[3]).toContain("Verify Gamma again.");
   expect(comments[3]).toContain(TABLE_A);
 });
@@ -224,7 +228,11 @@ test("without a card a worker gets the table verbatim; instructions keep the 30,
     "Put it in a file",
   );
   const { ref } = await startTask(rt, "s", { ...work, brief });
-  expect(store.task("s", ref)?.brief).toStartWith(brief);
+  const packet = store.task("s", ref)?.brief ?? "";
+  expect(packet.length).toBeLessThanOrEqual(30_000);
+  const path = packet.match(/Full text \(29999 characters\): ([^\n]+)/)?.[1];
+  expect(path).toBeDefined();
+  expect(await Bun.file(path as string).text()).toBe(brief);
   await reply(rt, true);
   await tellTask(rt, "s", { ref, message: "Check both.", mode: "queue" });
   expect(store.task("s", ref)?.lastInstruction).toContain(TABLE_A);
@@ -237,4 +245,92 @@ test("a cli turn gets no user reply context when it follows the table", async ()
   await store.patch("s", id, { sender: { kind: "cli" } });
   await ask(rt, "s", { agent: "peer", request: CARD, card: CARD });
   expect(comments[1]).toBe(`REQUEST\n${CARD}`);
+});
+
+test("START preserves the original and same-sender burst without a previous reply or desk brief", async () => {
+  const { rt, store } = await world();
+  const first = "  First line\n```\nREQUEST\n";
+  const second = "\nSecond line\n  ";
+  const parsed = rpcContract["chat.send"].input.parse({
+    slug: "s",
+    clientKey: "ck_aaaaaaaaaaaaaaaa",
+    text: first,
+  });
+  const id = await userTurn(store, "s", parsed.text);
+  const unrelated = await userTurn(store, "s", "foreign instruction");
+  await store.patch("s", unrelated, { sender: { kind: "cli" } });
+  const last = await userTurn(store, "s", second);
+  await store.patch("s", id, { turnWith: [unrelated, last] });
+  store.require("s").agent.frontDesk.turnEntryId = id;
+  const { ref } = await startTask(rt, "s", { ...work, brief: "" });
+  const task = store.task("s", ref);
+  expect(task?.brief).toStartWith(
+    `${USER_INSTRUCTION_HEADING}\n${fence(`${first}\n\n${second}`, true)}`,
+  );
+  expect(task?.brief).not.toContain("foreign instruction");
+  expect(task?.brief).toContain("you are the background worker");
+});
+
+test("START discovers a card in the owner's words and TELL deduplicates before writing the inherited card", async () => {
+  const { rt, store, comments } = await world();
+  await userTurn(store, "s", `Work on ${CARD}`);
+  const { ref } = await startTask(rt, "s", { ...work, brief: "" });
+  expect(store.task("s", ref)?.boardCard).toBe(CARD);
+  const task = store.task("s", ref);
+  if (task) task.state = "queued";
+  const words = "  Keep this wording.\n ";
+  await reply(rt, true, words);
+  const tell = { ref, message: "", mode: "queue" } as const;
+  await tellTask(rt, "s", tell);
+  await tellTask(rt, "s", tell);
+  expect(comments).toHaveLength(3);
+  expect(comments[2]).toStartWith(`REQUEST\n${USER_INSTRUCTION_HEADING}\n${fence(words, true)}`);
+  expect(comments[2]).toContain(TABLE_A);
+  await userTurn(store, "s", words);
+  await tellTask(rt, "s", tell);
+  expect(comments).toHaveLength(4);
+});
+
+test("oversized owner text goes whole into a private file, and oversized context alone leaves the words inline", async () => {
+  const { rt, store } = await world();
+  const oversized = `  ${"I".repeat(30_000)}\n`;
+  await userTurn(store, "s", oversized);
+  const { ref } = await startTask(rt, "s", { ...work, brief: "" });
+  const packet = store.task("s", ref)?.brief ?? "";
+  expect(packet).toStartWith(`${USER_INSTRUCTION_HEADING}\nRead the complete instruction`);
+  const path = packet.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
+  expect(path).toBeDefined();
+  expect(await Bun.file(path as string).text()).toBe(oversized);
+  expect((await stat(path as string)).mode & 0o777).toBe(0o600);
+  await verifyWorkHandoffs(rt, "s", packet, async () => rt.primaryHostId);
+  await expect(verifyWorkHandoffs(rt, "s", packet, async () => "another host")).rejects.toThrow(
+    "on this host",
+  );
+  await chmod(path as string, 0o644);
+  await expect(verifyWorkHandoffs(rt, "s", packet, async () => rt.primaryHostId)).rejects.toThrow(
+    "missing or changed",
+  );
+  await reply(rt, true, WORDS, "context ".repeat(4_000));
+  const next = await startTask(rt, "s", { ...work, brief: "", separate: true });
+  const nextPacket = store.task("s", next.ref)?.brief ?? "";
+  expect(nextPacket).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(WORDS, true)}`);
+  expect(nextPacket).toContain("Read the full reference context");
+  expect(nextPacket.length).toBeLessThanOrEqual(30_000);
+});
+
+test("a card refusal prevents delivery of a TELL and permits a retry after recovery", async () => {
+  const { rt, store, comments } = await world();
+  const { ref } = await startTask(rt, "s", { ...work, card: CARD });
+  const task = store.task("s", ref);
+  if (task) task.state = "queued";
+  await userTurn(store, "s", WORDS);
+  const good = cardIo();
+  setCardIo({ ...good, comment: async () => ({ ok: false, detail: "unavailable" }) });
+  const args = { ref, message: "", mode: "queue" } as const;
+  await expect(tellTask(rt, "s", args)).rejects.toThrow("did not confirm the REQUEST comment");
+  expect(task?.lastInstruction).toBeNull();
+  setCardIo(good);
+  await tellTask(rt, "s", args);
+  expect(comments).toHaveLength(3);
+  expect(task?.lastInstruction).toContain(WORDS);
 });

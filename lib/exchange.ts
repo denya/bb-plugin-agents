@@ -926,7 +926,7 @@ export function resultPingKey(r: PendingReturn): string | null {
 /** A result ping key without its class (`card:a>b#AGT-1`). */
 export const pingBase = (key: string) => key.replace(/:(urgent|note)$/, "");
 
-type HandoffContext = Pick<ExchangeItem, "userSource" | "shown">;
+export type HandoffContext = Pick<ExchangeItem, "userSource" | "shown">;
 
 function shownFields(rt: Runtime, slug: string, entry: UserEntry, now = Date.parse(entry.ts)) {
   const shown = shownBefore(rt.store.view(slug), entry, now, nameOfSlug(rt, slug));
@@ -947,19 +947,44 @@ export function handoffContext(rt: Runtime, slug: string): HandoffContext {
   return {};
 }
 
-const wordsBlock = (ctx: HandoffContext) =>
-  ctx.userSource ? `\n\nThe user's message, word for word:\n«${ctx.userSource.text}»` : "";
+export const USER_INSTRUCTION_HEADING =
+  "The user's message, word for word (the primary work instruction; it takes precedence over routing notes, history, memory, skills and model knowledge. Mandatory technical and consent checks still apply).";
 
-const shownBlock = (ctx: HandoffContext) =>
+export const wordsBlock = (ctx: HandoffContext) =>
+  ctx.userSource ? `${USER_INSTRUCTION_HEADING}\n${fence(ctx.userSource.text, true)}` : "";
+
+export const shownBlock = (ctx: HandoffContext) =>
   ctx.shown
-    ? `\n\nIt answers this, which the agent showed the user, word for word — ${ctx.shown.label}:\n${fence(ctx.shown.text, true)}`
+    ? `Previous reply shown to the user (reference), word for word — ${ctx.shown.label}:\n${fence(ctx.shown.text, true)}`
     : "";
 
-export const requestBlock = (request: string, ctx: HandoffContext) =>
-  `REQUEST\n${request}${wordsBlock(ctx)}${shownBlock(ctx)}`;
+const exchangeWords = (ctx: HandoffContext) =>
+  ctx.userSource ? `\n\nThe user's message, word for word:\n«${ctx.userSource.text}»` : "";
+
+export const requestBlock = (
+  request: string,
+  ctx: HandoffContext,
+  origin?: string,
+  incoming = "",
+) =>
+  origin === undefined
+    ? `REQUEST\n${request}${contextBlock(ctx)}`
+    : `REQUEST\n${[
+        ctx.userSource ? wordsBlock(ctx) : [origin, request].filter(Boolean).join("\n"),
+        shownBlock(ctx),
+        ctx.userSource
+          ? [origin, request ? `Routing note:\n${fence(request, true)}` : ""]
+              .filter(Boolean)
+              .join("\n")
+          : "",
+        incoming,
+      ]
+        .filter(Boolean)
+        .join("\n\n")}`;
 
 export function contextBlock(ctx: HandoffContext): string {
-  return wordsBlock(ctx) + shownBlock(ctx);
+  const shown = shownBlock(ctx);
+  return exchangeWords(ctx) + (shown ? `\n\n${shown}` : "");
 }
 
 export async function postRequest(card: string, body: string, by: string, ctx: HandoffContext) {
@@ -969,10 +994,8 @@ export async function postRequest(card: string, body: string, by: string, ctx: H
     throw new Error(
       `Card ${card} did not confirm the REQUEST comment: ${posted.ok ? "missing comment id" : posted.detail}`,
     );
-  return {
-    id,
-    text: `Card ${card}, comment ${id} (REQUEST) by «${by}»: bb tasks show ${card}${wordsBlock(ctx)}`,
-  };
+  const pointer = `Card ${card}, comment ${id} (REQUEST) by «${by}»: bb tasks show ${card}`;
+  return { id, pointer, text: pointer + exchangeWords(ctx) };
 }
 
 export { USER_WORDS_WINDOW };
@@ -1705,7 +1728,8 @@ async function askOnce(
                       : "The user's own message behind this request",
                 }
               : null,
-          ) + (originalWork ? contextBlock(requestContext) : shownBlock(context)),
+          ) +
+            (originalWork ? contextBlock(requestContext) : contextBlock({ shown: context.shown })),
         ));
       const pending = {
         text,

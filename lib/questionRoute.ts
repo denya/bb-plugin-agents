@@ -944,7 +944,8 @@ export async function tellAsUserAnswer(
   if (!claimed) throw new Error(USED_USER_MESSAGE);
   const by = turnEntry(rt, slug);
   const from = by?.sender.kind === "agent" ? nameOf(rt, by.sender.slug) : nameOf(rt, slug);
-  const note = turnReadOutside(rt, slug) ? null : { by: from, text: args.message.trim() };
+  const text = args.message.trim();
+  const note = !text || turnReadOutside(rt, slug) ? null : { by: from, text };
   await deliverUserAnswer(rt, slug, t, said, note, slug);
   return { state: "answered" };
 }

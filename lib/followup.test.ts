@@ -415,7 +415,7 @@ describe("agents_task_start and agents_task_tell", () => {
       "Pre-approved extra actions for this follow-up, on top of everything the task and project skills cover: «send the zip to Nora in Telegram»",
     );
     expect(rec.tasks.tasks[0]?.authorised).toEqual(["send the zip to Nora in Telegram"]);
-    expect(rec.tasks.tasks[0]?.lastInstruction).toBe("Zip it and send it to Nora.");
+    expect(rec.tasks.tasks[0]?.lastInstruction).toContain("zip it and send it to Nora");
   });
 
   test("AGT-46: the same follow-up told twice within two minutes reaches the worker once", async () => {

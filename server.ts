@@ -987,9 +987,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     labels: ["Starting work", "Started work"],
     parameters: z.object({
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
-      brief: workInstructionText.describe(
-        "Full instructions for the worker; name the items the user chose. The plugin adds the user's message and what it answers.",
-      ),
+      brief: workInstructionText
+        .default("")
+        .describe(
+          "Optional routing note when this turn carries verified user wording. The plugin passes that wording verbatim and adds context. Without it, supply the work instruction.",
+        ),
       card: z.string().optional().describe("BB Tasks card key for this work"),
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
@@ -1097,9 +1099,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
     parameters: z.object({
       ref: z.string(),
-      message: workInstructionText.describe(
-        "The follow-up; name the items the user chose. The plugin adds the user's message and what it answers.",
-      ),
+      message: workInstructionText
+        .default("")
+        .describe(
+          "Optional routing note when this turn carries verified user wording. Without it, supply the follow-up instruction.",
+        ),
+      card: z.string().optional().describe("BB Tasks card key for this follow-up"),
       mode: z.enum(["steer", "queue"]).default("steer"),
       authorised: z
         .array(z.string().max(300))

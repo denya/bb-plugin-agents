@@ -236,6 +236,7 @@ import {
   type ThreadRead,
   turnFacts,
 } from "./watchdog.ts";
+import { agentSnapshot, verifyWorkHandoffs, workerPlanHost } from "./workBrief.ts";
 import { flushInbox, workerBusy } from "./workerInbox.ts";
 import { resolveDeskModel } from "./workerModel.ts";
 import { rememberRevealed } from "./workerVisibility.ts";
@@ -1027,10 +1028,8 @@ export class Runtime {
 
   async rebuildSeed(slug: string): Promise<void> {
     const record = this.store.require(slug);
-    const [identity, state] = await Promise.all([
-      this.store.readFileText(slug, "identity"),
-      this.store.readFileText(slug, "state"),
-    ]);
+    const snapshot = await agentSnapshot(this, slug);
+    const { identity } = snapshot;
     record.fileMtimes = await this.store.fileMtimes(slug);
     this.roleLines.set(slug, whoLine(identity, record.agent.name));
     this.identities.set(slug, identity);
@@ -1038,11 +1037,8 @@ export class Runtime {
       slug,
       buildSeed({
         name: record.agent.name,
-        identity,
-        notes: record.notes.notes,
+        ...snapshot,
         notesLimit: notesLimitOf(record.agent),
-        state,
-        bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),
         ownerName: this.settings.ownerName,
         sharedMemory: this.memoryOn(slug),
@@ -5913,6 +5909,11 @@ export class Runtime {
       }
     }
     const brief = split ? split.lead : (override.brief ?? h?.brief ?? task.brief);
+    try {
+      await verifyWorkHandoffs(this, slug, brief, () => workerPlanHost(this, where.environment));
+    } catch (err) {
+      return errMessage(err);
+    }
     const input: WorkerPlan["input"] = [
       { type: "text", text: home ? withHomeLine(brief, home.path) : brief, mentions: [] },
     ];

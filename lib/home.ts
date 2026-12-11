@@ -13,6 +13,7 @@
 
 import { boundFolders, insideFolders, routineOrigin, routineRootOf, tooBroad } from "./exchange.ts";
 import { AGENTS_ROOT_DENY, canonicalPath, expandPath, type Runtime } from "./runtime.ts";
+import { mapUnfencedLines } from "./seed.ts";
 import type { Task, Where } from "./types.ts";
 
 export interface Home {
@@ -94,9 +95,10 @@ const SCRATCH_LINES = [
  */
 export function withHomeLine(brief: string, path: string): string {
   const line = homeBriefLine(path);
-  const kept = brief
-    .split("\n")
-    .filter((l) => !SCRATCH_LINES.some((p) => l.startsWith(p)))
-    .join("\n");
-  return kept.includes(line) ? kept : `${kept}\n${line}`;
+  let hasHome = false;
+  const kept = mapUnfencedLines(brief, (l) => {
+    if (l === line) hasHome = true;
+    return SCRATCH_LINES.some((p) => l.startsWith(p)) ? null : l;
+  });
+  return hasHome ? kept : `${kept}\n${line}`;
 }

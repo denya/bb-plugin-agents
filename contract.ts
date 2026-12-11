@@ -25,10 +25,7 @@ import {
 import { VIS_ID } from "./lib/visId.ts";
 
 export const agentRequestText = z.string().min(1);
-export const workInstructionText = z
-  .string()
-  .min(1)
-  .max(30_000, "Put it in a file and pass the path.");
+export const workInstructionText = z.string().max(30_000, "Put it in a file and pass the path.");
 
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
@@ -346,7 +343,10 @@ export const rpcContract = defineRpcContract({
       .object({
         slug,
         clientKey: z.string().regex(/^ck_[a-z0-9]{16}$/),
-        text: z.string().trim().min(1).max(20000),
+        text: z
+          .string()
+          .max(20000)
+          .refine((text) => text.trim().length > 0, "Enter a message."),
         attachments: z
           .array(
             z.object({

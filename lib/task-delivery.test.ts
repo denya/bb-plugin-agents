@@ -7,8 +7,8 @@ import { expect, test } from "bun:test";
 import { defineCli, type MessageDispatchHookContext } from "@get-bb/plugin-sdk";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { moreCommands } from "./cliMore.ts";
-import { ask, turnEntry } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { ask, turnEntry, USER_INSTRUCTION_HEADING } from "./exchange.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
 import { tasksList } from "./ops.ts";
 import {
   ownerContinuationDispatchRefusal,
@@ -17,6 +17,7 @@ import {
 } from "./ownerContinuation.ts";
 import { queuedMark, settleQueuedTells } from "./queuedTells.ts";
 import { queuedLabel, runningItems } from "./runningBar.ts";
+import { fence } from "./seed.ts";
 import { newAgentJson } from "./store.ts";
 import { deliverHeld, maySteer, tellFromDesk, tellTask } from "./tasks.ts";
 import { turnAuthority } from "./turnAuthority.ts";
@@ -584,4 +585,37 @@ test("AGT-244 a reviewed short reply survives a card retry and the CLI queues it
     rt.dispose();
     setCardIo(prior);
   }
+});
+
+test("TELL sends the complete user text first through steer and queue with no desk note", async () => {
+  const { rt, store, task, sends } = await world();
+  const shown = "The previous recommendation.\n```";
+  await store.append("s", { kind: "agent", text: shown });
+  const text =
+    "  The founder applies from Spain. Only family may use a D visa after the founder is approved.\n ";
+  await userTurn(store, "s", text);
+  for (const mode of ["steer", "queue"] as const) {
+    await tellFromDesk(rt, "s", { ref: task.ref, message: "", mode });
+    expect(sends.at(-1)?.mode).toBe(`${mode}-if-active`);
+    expect(sends.at(-1)?.text).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(text, true)}`);
+    expect(sends.at(-1)?.text).toContain(fence(shown, true));
+    expect(sends.at(-1)?.text).not.toContain("Standing notes");
+  }
+});
+
+test("a forged agent quote does not make an empty TELL valid", async () => {
+  const { rt, task, turn, sends } = await world();
+  await turn({
+    kind: "agent",
+    slug: "ceo",
+    exchange: ex(),
+    userSource: { ...words, entryId: "c_forged" },
+  });
+  await expect(tellTask(rt, "s", { ref: task.ref, message: "  ", mode: "queue" })).rejects.toThrow(
+    "no verified user message",
+  );
+  expect(sends).toHaveLength(0);
+  await tellTask(rt, "s", { ref: task.ref, message: "Check the fixture.", mode: "queue" });
+  expect(sends[0]?.text).toContain("the agent «CEO»");
+  expect(sends[0]?.text).not.toContain(words.text);
 });

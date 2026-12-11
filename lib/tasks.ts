@@ -27,14 +27,15 @@ import {
   superDelegateOfTurn,
   technicalDelegateOfTurn,
   userQuotedForNote,
+  userSourceOfTurn,
 } from "./delegate.ts";
 import {
   boundFolders,
   cardOfTask,
-  contextBlock,
   delegateOrigin,
   exchangeBriefLine,
   exchangeOfTurn,
+  type HandoffContext,
   handoffContext,
   postRequest,
   RETURN_TEXT_MAX,
@@ -42,10 +43,13 @@ import {
   returnFor,
   routineBannedTask,
   routineLineage,
+  shownBlock,
   turnEntry,
   turnOrigin,
   turnRoutineRoot,
+  USER_INSTRUCTION_HEADING,
   wakeTask,
+  wordsBlock,
   workInstructionTurn,
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
@@ -90,6 +94,7 @@ import {
   type Runtime,
 } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
+import { fence } from "./seed.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import {
   correlationKeysOf,
@@ -122,6 +127,16 @@ import {
   type Where,
   type WorkerModel,
 } from "./types.ts";
+import {
+  appendEarlierWork,
+  boundWorkerBrief,
+  joinWorkBlocks,
+  recentWorkerDialogue,
+  verifyWorkHandoffs,
+  WORK_BRIEF_LIMIT,
+  workerBackground,
+  workerPlanHost,
+} from "./workBrief.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
@@ -539,13 +554,106 @@ export function behalfLine(rt: Runtime, slug: string, why?: string): string {
   return `On whose behalf: ${who}.${reason ? ` Why, as the front desk put it: «${reason}».` : ""}`;
 }
 
-async function workHandoff(rt: Runtime, slug: string, text: string, card?: string) {
-  const ctx = handoffContext(rt, slug);
+function workerHandoffContext(rt: Runtime, slug: string): HandoffContext {
+  const context = handoffContext(rt, slug);
+  if (turnEntry(rt, slug)?.sender.kind !== "agent" || userSourceOfTurn(rt, slug)) return context;
+  return { shown: context.shown };
+}
+
+function requireWorkInstruction(text: string, ctx: HandoffContext) {
+  if (!text.trim() && !ctx.userSource?.text.trim())
+    throw new Error("Supply a work instruction when this turn has no verified user message.");
+}
+
+async function workHandoff(
+  rt: Runtime,
+  slug: string,
+  work: {
+    ref: string;
+    note: string;
+    ctx: HandoffContext;
+    card?: string | undefined;
+    technical: string;
+    background?: string | undefined;
+    hostId: string | null;
+    receipt?: { task: Task; hash: string };
+  },
+) {
+  const { ref, note, ctx, card, technical, background, hostId } = work;
+  const source = ctx.userSource;
+  const origin = behalfLine(rt, slug);
+  const heading = source ? USER_INSTRUCTION_HEADING : origin;
+  const primary = source ? wordsBlock(ctx) : joinWorkBlocks(note, origin);
+  const routing =
+    source && note
+      ? `Routing note (context):
+${fence(note, true)}`
+      : "";
+  const sender = turnEntry(rt, slug)?.sender;
+  const incoming =
+    sender?.kind === "agent" && !sender.returnOf
+      ? rt.store
+          .get(sender.slug)
+          ?.exchanges.items.find((item) => item.id === sender.exchange.id && item.to === slug)?.text
+      : undefined;
+  const agentRequest = incoming
+    ? `Incoming agent request (context):\n${fence(incoming, true)}`
+    : "";
+  const context = joinWorkBlocks(
+    card ? "" : routing,
+    card ? "" : shownBlock(ctx),
+    card ? "" : agentRequest,
+    background ?? "",
+  );
+  // Reserve space for the confirmed pointer before writing a REQUEST. Keep
+  // the source and routing data in separate blocks through final assembly.
+  const budgetTail = card ? joinWorkBlocks(" ".repeat(512), technical) : technical;
+  const bounded = await boundWorkerBrief(
+    rt,
+    slug,
+    ref,
+    {
+      primary: !card || source ? primary : "",
+      heading,
+      original: source?.text ?? note,
+      context,
+      technical: budgetTail,
+    },
+    hostId,
+  );
+  let pointer = "";
   if (card) {
-    const by = rt.store.require(slug).agent.name;
-    return (await postRequest(card, requestBlock(text, ctx), by, ctx)).text;
+    const { receipt } = work;
+    const now = Date.now();
+    const recent =
+      receipt?.task.tellCardReceipts?.filter((item) => now - item.at < TELL_REPEAT_MS) ?? [];
+    const confirmed = recent.find((item) => item.hash === receipt?.hash);
+    if (confirmed) pointer = confirmed.pointer;
+    else {
+      pointer = (
+        await postRequest(
+          card,
+          requestBlock(note, ctx, origin, agentRequest),
+          rt.store.require(slug).agent.name,
+          ctx,
+        )
+      ).pointer;
+      if (receipt) {
+        receipt.task.tellCardReceipts = [
+          ...recent.slice(-15),
+          { hash: receipt.hash, pointer, at: now },
+        ];
+        await rt.store.saveTasks(slug);
+      }
+    }
   }
-  return rt.store.handoffText(slug, text + (ctx.shown ? contextBlock(ctx) : ""));
+  const instruction = joinWorkBlocks(bounded.primary, pointer, bounded.context);
+  const text = joinWorkBlocks(instruction, technical);
+  if (text.length > WORK_BRIEF_LIMIT)
+    throw new Error(
+      "Cannot deliver this work: the confirmed card pointer exceeds the input budget.",
+    );
+  return { instruction, text };
 }
 
 function turnCard(rt: Runtime, slug: string): string | undefined {
@@ -563,8 +671,14 @@ async function briefFooter(
   args: StartArgs,
   place: PlaceForTask | null = null,
   matterTitle: string | null = null,
+  sourceText = args.brief,
 ): Promise<string> {
-  const lines: string[] = ["", "---"];
+  const name = rt.store.require(slug).agent.name;
+  const owner = rt.settings.ownerName.replace(/[\r\n]/g, " ").trim();
+  const lines: string[] = [
+    "---",
+    `Technical context: you are the background worker for «${name}».${owner ? ` The user's name is ${owner}.` : ""}`,
+  ];
   if (place) lines.push(...computerBriefLines(place));
   // AGT-468: in the agent's home folder the worker shares a live folder: its
   // own files go to thread storage, never as loose folders into the repository.
@@ -639,7 +753,7 @@ async function briefFooter(
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
   // The language the user mostly writes in to this agent, not their latest message.
-  lines.push(`Result language: ${agentLanguage(rt, slug, args.brief)}`);
+  lines.push(`Result language: ${agentLanguage(rt, slug, sourceText)}`);
   return lines.join("\n");
 }
 
@@ -785,6 +899,8 @@ export async function startTask(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
+  const ctx = workerHandoffContext(rt, slug);
+  requireWorkInstruction(args.brief, ctx);
   // AGT-133: no new work under the emergency pause.
   const paused = pauseReason(rt, slug);
   if (paused) throw new Error(`Refused: ${paused}.`);
@@ -814,7 +930,10 @@ export async function startTask(
     throw new Error("That BB Tasks card could not be found.");
   // AGT-466 §2.4: with no card given or inherited, the brief's one known key links it.
   const boardCard =
-    explicitCard || turnCard(rt, slug) || (await briefCard(args.brief)) || undefined;
+    explicitCard ||
+    turnCard(rt, slug) ||
+    (await briefCard(args.brief.trim() || ctx.userSource?.text || "")) ||
+    undefined;
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
     args.matter?.trim() &&
@@ -862,7 +981,7 @@ export async function startTask(
     const addressed = known && why !== "archived" && incomingCardReview(rt, slug, known);
     const review = addressed && addressed.x.id !== known?.exchange?.id;
     if (known && why && why !== "archived" && why !== "full" && !review)
-      return startSuccessor(rt, slug, known, args, why, boardCard);
+      return startSuccessor(rt, slug, known, args, why, ctx, boardCard);
     if (known && (!why || why === "full" || review)) {
       // AGT-339 (D-032): a long thread is compacted in place, in the same send.
       // Only an idle thread is compacted; a running one gets the plain message now.
@@ -907,6 +1026,7 @@ export async function startTask(
               }
             : {}),
           matterUse: true,
+          context: ctx,
           ...(boardCard ? { card: boardCard } : {}),
         });
       } catch (err) {
@@ -917,7 +1037,7 @@ export async function startTask(
           slug,
           `«${known.title}»: compacting thread ${known.threadId} failed (${tokens}): ${err.message.slice(0, 200)}`,
         );
-        return startSuccessor(rt, slug, known, args, "compact-failed", boardCard);
+        return startSuccessor(rt, slug, known, args, "compact-failed", ctx, boardCard);
       }
       if (dropBrowser) await rt.store.saveTasks(slug);
       return {
@@ -1012,8 +1132,28 @@ export async function startTask(
   // B-142: says where a question goes only where questionTarget routes it.
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
-  const instruction = await workHandoff(rt, slug, args.brief.trim(), boardCard);
-  const brief = `${instruction}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n${await briefFooter(rt, slug, args, place, key ? matterTitle : null)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
+  const sourceText = ctx.userSource?.text ?? args.brief;
+  const technical = joinWorkBlocks(
+    args.chain ? CHAIN_BRIEF_LINE : "",
+    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText),
+    exchange
+      ? technicalDelegateOfTurn(rt, slug)
+        ? delegateBriefLine(askerName, routed)
+        : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)
+      : "",
+  );
+  const { text: brief } = await workHandoff(rt, slug, {
+    ref,
+    note: args.brief.trim(),
+    ctx,
+    card: boardCard,
+    technical,
+    hostId: await workerPlanHost(rt, where.environment),
+    background: joinWorkBlocks(
+      await workerBackground(rt, slug),
+      !key ? recentWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId) : "",
+    ),
+  });
   const now = new Date().toISOString();
   const task: Task = {
     ...(routineBornWake(rt, slug) || routineLineage(rt, slug)
@@ -1343,14 +1483,21 @@ async function stageWorkerContinuation(
   finish: () => void,
   override?: PendingTell["modelOverride"],
 ): Promise<void> {
-  const previous = await rt.store.handoffText(
+  const earlier = [
+    `Earlier work ran in thread ${old}: read it for context if needed. Leave that thread intact.`,
+    ...(task.lastInstruction ? [`Last instruction:\n${task.lastInstruction}`] : []),
+    ...(task.result ? [`Last result:\n${task.result.fullText ?? task.result.text}`] : []),
+  ].join("\n");
+  const brief = await appendEarlierWork(
+    rt,
     slug,
-    [
-      `Earlier work ran in thread ${old}: read it for context if needed. Leave that thread intact.`,
-      ...(task.result ? [`Last result:\n${task.result.fullText ?? task.result.text}`] : []),
-    ].join("\n"),
-    undefined,
     task.ref,
+    text,
+    joinWorkBlocks(
+      `Earlier work (reference):\n${fence(earlier, true)}`,
+      await workerBackground(rt, slug),
+    ),
+    task.hostId ?? rt.primaryHostId,
   );
   const attachments = [...rt.attachmentRecords(slug)]
     .filter(([, record]) =>
@@ -1363,7 +1510,7 @@ async function stageWorkerContinuation(
   const shown = task.matter?.shown;
   try {
     finish();
-    task.brief = `${text}\n\n${previous}`;
+    task.brief = brief;
     task.attachments = attachments;
     task.handover = {
       brief: task.brief,
@@ -1481,6 +1628,7 @@ async function tellTaskInner(
      * use's own; nothing granted for an earlier use carries over.
      */
     matterUse?: boolean | undefined;
+    context?: HandoffContext | undefined;
     card?: string | undefined;
     /** true: a standing order to go on item after item; false: ends it (lib/chain.ts). */
     chain?: boolean | undefined;
@@ -1526,6 +1674,10 @@ async function tellTaskInner(
   }
   if (task.pendingTell?.ownerContinuation)
     throw new Error("A verified owner continuation is still waiting. Retry after it is delivered.");
+  const ctx = args.context ?? workerHandoffContext(rt, slug);
+  const note = args.message.trim();
+  requireWorkInstruction(note, ctx);
+  const language = agentLanguage(rt, slug, ctx.userSource?.text ?? note);
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
   // A follow-up carries a ban grant only on the user's own turn or their verified words,
@@ -1557,7 +1709,10 @@ async function tellTaskInner(
 
   const addressed = incomingCardReview(rt, slug, task);
   const review = addressed?.x.id === task.exchange?.id ? null : addressed;
-  if (addressed && args.card && cardKey(args.card) !== addressed.item.boardCard)
+  const explicitCard = args.card && cardKey(args.card);
+  if (args.card && (!explicitCard || !(await cardIo().known(explicitCard))))
+    throw new Error("That BB Tasks card could not be found.");
+  if (addressed && explicitCard && explicitCard !== addressed.item.boardCard)
     throw new Error("The follow-up card does not match the addressed request.");
   if (
     addressed?.item.resolvedAt !== undefined ||
@@ -1595,6 +1750,60 @@ async function tellTaskInner(
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
   }
+  const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
+  // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
+  // call retried after a slow answer) reaches the worker once.
+  const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
+  const card =
+    explicitCard ||
+    cardOfTask(rt, slug, task) ||
+    turnCard(rt, slug) ||
+    (await briefCard(note || ctx.userSource?.text || "")) ||
+    undefined;
+  const tellHash = sha256(
+    JSON.stringify([
+      note,
+      ctx.userSource,
+      ctx.shown,
+      turnEntry(rt, slug)?.id,
+      args.attachments ?? [],
+      args.sources ?? [],
+      granted,
+      followUnchecked,
+      args.modelOverride,
+      args.mode,
+      args.chain,
+      args.wake,
+      args.computer,
+      args.compactFirst,
+      args.matterUse,
+      args.section,
+      card,
+    ]),
+  );
+  const pending = task.pendingTell;
+  const pendingHashes = pending?.followup
+    ? [...(pending.followup.earlier ?? []), pending.followup.hash]
+    : [];
+  if (
+    !review &&
+    pending &&
+    pendingHashes.includes(tellHash) &&
+    Date.now() - Date.parse(pending.at) < TELL_REPEAT_MS
+  )
+    return { state: task.state, note: "The same follow-up is already saved and waiting." };
+  if (
+    !review &&
+    (task.lastTellHash
+      ? task.lastTellHash === tellHash || task.lastTellEarlierHashes?.includes(tellHash)
+      : !ctx.userSource && task.lastInstruction === args.message) &&
+    repeatMs >= 0 &&
+    repeatMs < TELL_REPEAT_MS
+  )
+    return {
+      state: task.state,
+      note: `The same message reached this work ${Math.round(repeatMs / 1000)} s ago; it was not sent again.`,
+    };
   // AGT-330: a follow-up can give the worker the agent's browser; refused like a
   // fresh start when the VM cannot serve it, before anything changes.
   let gained: PlaceForTask | null = null;
@@ -1617,7 +1826,6 @@ async function tellTaskInner(
       await showInSection(rt.sdk, task.threadId, section);
     task.section = section;
   }
-  const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
   const records = rt.attachmentRecords(slug);
   const unknownFiles = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknownFiles.length)
@@ -1639,7 +1847,7 @@ async function tellTaskInner(
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
     ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
-    `Result language: ${agentLanguage(rt, slug, args.message)}`,
+    `Result language: ${language}`,
   ];
   if (gained)
     tail.unshift(
@@ -1652,52 +1860,23 @@ async function tellTaskInner(
         : []),
       "",
     );
-  if (!review) task.language = agentLanguage(rt, slug, args.message);
-  // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
-  // call retried after a slow answer) reaches the worker once.
-  const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
-  const hasExtras = !!(args.attachments?.length || args.sources?.length || args.modelOverride);
-  const tellHash = sha256(
-    hasExtras
-      ? JSON.stringify([
-          args.message,
-          args.attachments ?? [],
-          args.sources ?? [],
-          args.modelOverride,
-        ])
-      : args.message,
-  );
-  const pending = task.pendingTell;
-  const pendingHashes = pending?.followup
-    ? [...(pending.followup.earlier ?? []), pending.followup.hash]
-    : [];
-  if (
-    !review &&
-    pending &&
-    pendingHashes.includes(tellHash) &&
-    Date.now() - Date.parse(pending.at) < TELL_REPEAT_MS
-  )
-    return { state: task.state, note: "The same follow-up is already saved and waiting." };
-  if (
-    !review &&
-    (task.lastTellHash
-      ? task.lastTellHash === tellHash || task.lastTellEarlierHashes?.includes(tellHash)
-      : !hasExtras && task.lastInstruction === args.message) &&
-    repeatMs >= 0 &&
-    repeatMs < TELL_REPEAT_MS
-  )
-    return {
-      state: task.state,
-      note: `The same message reached this work ${Math.round(repeatMs / 1000)} s ago; it was not sent again.`,
-    };
-  const instruction = await workHandoff(
-    rt,
-    slug,
-    args.message,
-    args.card ?? cardOfTask(rt, slug, task),
-  );
+  if (!review) task.language = language;
+  const mode = task.where?.mode;
+  const hostId =
+    task.hostId ??
+    (mode === "scratch" || mode === "read" || mode === "write" ? rt.primaryHostId : null);
+  const { instruction, text: workText } = await workHandoff(rt, slug, {
+    ref: task.ref,
+    ctx,
+    note,
+    card,
+    technical: joinWorkBlocks(args.chain ? CHAIN_BRIEF_LINE : "", tail.join("\n")),
+    hostId,
+    receipt: { task, hash: tellHash },
+  });
+  if (card && card !== cardOfTask(rt, slug, task)) args = { ...args, card };
   const followup = { hash: tellHash, instruction, earlier: pendingHashes };
-  let text = `${instruction}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
+  let text = workText;
   if (review) {
     const { entry, x, item } = review;
     const mark = startMark(rt, slug);
@@ -1717,7 +1896,7 @@ async function tellTaskInner(
           origin: mark.startOrigin,
           tainted: mark.startTainted,
           authorised: granted,
-          language: agentLanguage(rt, slug, args.message),
+          language,
           wake: args.wake ?? false,
           ...(args.matterUse ? { matterUse: true } : {}),
           ...(args.chain === undefined ? {} : { chain: args.chain }),
@@ -1802,6 +1981,14 @@ async function tellTaskInner(
   };
   if (gained) task.computer = { place: gained.place };
   if (!task.threadId) {
+    const brief = await appendEarlierWork(
+      rt,
+      slug,
+      task.ref,
+      text,
+      `Previous instruction, still to be completed where applicable:\n${task.brief}`,
+      hostId,
+    );
     if (args.matterUse || args.modelOverride) {
       const choice = await workerChoice(rt, slug, task, args.modelOverride);
       applyWorkerChoice(task, choice, args.modelOverride);
@@ -1809,7 +1996,7 @@ async function tellTaskInner(
     grant();
     task.tellTurn = tellTurn;
     setChain();
-    task.brief = `${task.brief}\n\nFollow-up from the user: ${text}`;
+    task.brief = brief;
     rememberFollowup(task, followup);
     await rt.store.saveTasks(slug);
     return { state: task.state };
@@ -2113,6 +2300,7 @@ async function sendWorkerFollowup(
     choice.model,
     rt.settings.workerPermissionMode,
   );
+  await verifyWorkHandoffs(rt, slug, p.text, async () => task.hostId ?? rt.primaryHostId);
   const previous = task.pendingTell;
   const key = p.ownerContinuation ? `oc_${p.ownerContinuation.key}` : newClientKey();
   if (p.ownerContinuation && !ownerContinuationText(rt, slug, task, p.ownerContinuation))
@@ -3345,6 +3533,7 @@ async function startSuccessor(
   task: Task & { matter: NonNullable<Task["matter"]> },
   args: StartArgs,
   why: SuccessorWhy,
+  ctx: HandoffContext,
   boardCard?: string,
 ): Promise<{ ref: string; state: string; note: string }> {
   const record = rt.store.require(slug);
@@ -3383,7 +3572,26 @@ async function startSuccessor(
       ? ["You now have the browser; refusals of it in the earlier thread no longer apply."]
       : []),
   ].join("\n");
-  task.brief = `${await workHandoff(rt, slug, args.brief.trim(), boardCard ?? cardOfTask(rt, slug, task))}\n\n${await rt.store.handoffText(slug, earlier, undefined, task.ref)}\n${await briefFooter(rt, slug, { ...args, where }, place, task.matter.title)}`;
+  const { text: brief } = await workHandoff(rt, slug, {
+    ref: task.ref,
+    ctx,
+    note: args.brief.trim(),
+    card: boardCard ?? cardOfTask(rt, slug, task),
+    technical: await briefFooter(
+      rt,
+      slug,
+      { ...args, where },
+      place,
+      task.matter.title,
+      ctx.userSource?.text ?? args.brief,
+    ),
+    background: joinWorkBlocks(
+      await workerBackground(rt, slug),
+      `Earlier work (reference):\n${fence(earlier, true)}`,
+    ),
+    hostId: await workerPlanHost(rt, plan.environment),
+  });
+  task.brief = brief;
   if (boardCard) task.boardCard = boardCard;
   if (place) task.computer = { place: place.place };
   else delete task.computer;
