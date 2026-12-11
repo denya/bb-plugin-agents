@@ -5,8 +5,9 @@
 // work word for word. «Не надо»: the work finishes without the step. The block
 // is remembered on the work, so it is never asked again.
 import { grantAccess } from "./accessGrant.ts";
-import { blockedAnswer, blockedKey } from "./blocked.ts";
+import { blockedAction, blockedAnswer, blockedKey } from "./blocked.ts";
 import { choiceOf, normAction } from "./choices.ts";
+import { expectedLanguage } from "./language.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 
@@ -21,8 +22,12 @@ export function blockedTapOf(rt: Runtime, task: Task, said: TapSaid): "allow" | 
   const q = task.needsYou;
   if (!q?.blocked || !said.entryId.startsWith("choice:")) return null;
   const c = choiceOf(rt, said.agent, said.entryId.slice("choice:".length));
-  if (!c?.chosen || c.chosen.option < 0 || !c.action || !q.action) return null;
-  if (normAction(c.action) !== normAction(q.action)) return null;
+  if (!c?.chosen || c.chosen.option < 0 || !c.action) return null;
+  // A host or folder: the tap must approve the plugin's own action for it,
+  // never an action the worker wrote (Security, AGT-519 pre-release audit).
+  const want =
+    q.blocked.kind === "step" ? q.action : blockedAction(q.blocked, expectedLanguage(task));
+  if (!want || normAction(c.action) !== normAction(want)) return null;
   return c.options[c.chosen.option]?.consent ? "allow" : "deny";
 }
 
