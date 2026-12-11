@@ -60,14 +60,14 @@ export function clockLabel(d: Date, locale?: string): string {
 
 /**
  * When the last message was written, for a list row: "12:40" today,
- * "yesterday" the calendar day before, "28.11" this year,
+ * "yesterday" ("yest." in compact) the calendar day before, "28.11" this year,
  * "28.11.25" before. `full` is the hover text with date and time.
  */
 export function lastWhen(
   iso: string | null,
   now: Date = new Date(),
   locale?: string,
-): { short: string; full: string } | null {
+): { short: string; compact: string; full: string } | null {
   if (!iso) return null;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
@@ -75,15 +75,25 @@ export function lastWhen(
   const dm = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}`;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   let short: string;
-  if (sameDay(d, now)) short = clockLabel(d, locale);
-  else if (sameDay(d, yesterday)) short = "yesterday";
-  else if (d.getFullYear() === now.getFullYear()) short = dm;
-  else short = `${dm}.${String(d.getFullYear()).slice(-2)}`;
+  let compact: string;
+  if (sameDay(d, now)) {
+    short = clockLabel(d, locale);
+    compact = short;
+  } else if (sameDay(d, yesterday)) {
+    short = "yesterday";
+    compact = "yest.";
+  } else if (d.getFullYear() === now.getFullYear()) {
+    short = dm;
+    compact = dm;
+  } else {
+    short = `${dm}.${String(d.getFullYear()).slice(-2)}`;
+    compact = short;
+  }
   let full: string;
   try {
     full = d.toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" });
   } catch {
     full = `${dm}.${d.getFullYear()} ${hm}`;
   }
-  return { short, full };
+  return { short, compact, full };
 }

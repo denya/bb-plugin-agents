@@ -104,7 +104,9 @@ import { testPlan } from "./test-area.ts";
 // and antigravity-plus (Neon) allowed for kind: code workers (lib/permission, workerModel, agentWorkerModel).
 // AGT-524 (Designer review): +2 for expanded task card inside WorkResultText (lib/resultPreview.test.ts)
 // and collapsed preview blank-line compaction (lib/taskMention.test.ts).
-const TEST_CEILING = 1886;
+// AGT-528 (D-110): +1 for compact sidebar date labels (lib/agentOrder.test.ts) alongside
+// updated RunningBar/elapsed checks (lib/runningBar.test.ts, ui/format.test.ts).
+const TEST_CEILING = 1887;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -92,12 +92,27 @@ export function workStateWord(
   return "working";
 }
 
-/** "working · 3 min", "quiet · 16 min", or "waiting for a slot" (no time while it waits). */
+/**
+ * AGT-528: only special states get an explicit phase badge on the RunningBar
+ * subline; normal "working" is already shown by the spinner and stack header.
+ */
+export function runningPhaseBadge(
+  state: TaskView["state"] | undefined,
+  phase: Parameters<typeof workStateWord>[1],
+): { label: string; warn: boolean } | null {
+  if (state === "queued") return { label: "waiting for a slot", warn: false };
+  if (phase === "quiet" || phase === "retrying") return { label: phase, warn: true };
+  if (phase === "checking") return { label: "checking", warn: false };
+  return null;
+}
+
+/** "3m", "quiet · 16m", or "waiting for a slot" (no time while it waits). */
 export function workStateLine(
   state: TaskView["state"] | undefined,
   phase: Parameters<typeof workStateWord>[1],
   time: string,
 ): string {
   const word = workStateWord(state, phase);
-  return state === "queued" || !time ? word : `${word} · ${time}`;
+  if (state === "queued" || !time) return word;
+  return word === "working" ? time : `${word} · ${time}`;
 }

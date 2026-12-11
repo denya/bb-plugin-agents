@@ -74,7 +74,7 @@ function RightMark({ agent }: { agent: AgentSummary }) {
     <>
       {agent.needsYou > 0 ? (
         <span
-          className="rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text"
+          className="rounded-full bg-warning/20 px-[5px] text-[10.5px] font-medium leading-4 text-warning-text"
           title={waitingLabel(agent.waiting)}
         >
           {agent.needsYou}
@@ -188,39 +188,46 @@ function AgentRow({
           }}
           aria-current={active ? "page" : undefined}
           aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left ${nested ? "min-h-12" : "min-h-14"} ${active ? ACTIVE_ROW_CLS : "hover:bg-state-hover"}`}
+          className={`flex w-full items-center gap-2 rounded-lg px-1.5 text-left ${nested ? "min-h-10 py-1" : "min-h-11 py-[5px]"} ${active ? ACTIVE_ROW_CLS : "hover:bg-state-hover"}`}
         >
           <Avatar
             slug={agent.slug}
             name={agent.name}
             avatar={agent.avatar}
-            size={nested ? 32 : 40}
+            size={nested ? 24 : 32}
             activity={agent.activity}
           />
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-baseline gap-1.5">
               <span
-                className={`min-w-0 flex-1 truncate text-sm leading-5 ${active ? "font-semibold" : "font-medium"}`}
+                className={`min-w-0 flex-1 truncate text-[13.5px] leading-[18px] ${active ? "font-semibold" : "font-medium"}`}
               >
                 {agent.name}
               </span>
-              <LastReplyDate agent={agent} />
+              <LastReplyDate agent={agent} compact />
             </span>
-            {communicator ? (
-              <span className="block truncate text-xs leading-4 text-muted-foreground">
-                Communicator
+            <span className="mt-[1px] flex min-w-0 items-center gap-[5px]">
+              {communicator ? (
+                <span
+                  className="shrink-0 rounded border border-border bg-muted/50 px-1 text-[10px] font-semibold leading-[14px] text-muted-foreground"
+                  title="Communicator"
+                >
+                  Comm
+                </span>
+              ) : null}
+              <span
+                className="min-w-0 flex-1 truncate text-[11.5px] leading-[15px] text-muted-foreground"
+                title={agent.lastLine || undefined}
+              >
+                {agent.lastLine || agent.role || " "}
               </span>
-            ) : null}
-            <span
-              className="block truncate text-xs leading-4 text-muted-foreground"
-              title={agent.lastLine || undefined}
-            >
-              {agent.lastLine || agent.role || " "}
+              {agent.needsYou > 0 || agent.unreadCount > 0 ? (
+                <span className="flex shrink-0 items-center gap-1">
+                  <RightMark agent={agent} />
+                </span>
+              ) : null}
             </span>
-            <WorkCompletedDate agent={agent} />
-          </span>
-          <span className="flex min-w-5 shrink-0 items-center justify-end gap-1 group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
-            <RightMark agent={agent} />
+            <WorkCompletedDate agent={agent} compact />
           </span>
         </button>
         <div
@@ -232,7 +239,7 @@ function AgentRow({
               <button
                 type="button"
                 aria-label={`${agent.name}: menu`}
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground data-[state=open]:bg-state-hover data-[state=open]:text-foreground"
+                className="flex size-6 items-center justify-center rounded-md bg-background/90 text-muted-foreground shadow-sm hover:bg-state-hover hover:text-foreground data-[state=open]:bg-state-hover data-[state=open]:text-foreground"
               >
                 <Icon name="MoreHorizontal" className="size-4" />
               </button>
@@ -478,7 +485,7 @@ export function AgentList({ subPath }: { subPath: string }) {
   return (
     <nav
       ref={setNavRef}
-      className="relative flex flex-col gap-0.5 p-2"
+      className="relative flex flex-col gap-0.5 p-1.5"
       aria-label="Agents"
       data-agents-panel=""
     >
@@ -576,11 +583,11 @@ export function AgentList({ subPath }: { subPath: string }) {
         );
         const showHeader = section !== null || sections.length > 0;
         return (
-          <div key={sid ?? "unassigned"} className={gi > 0 && showHeader ? "mt-2" : ""}>
+          <div key={sid ?? "unassigned"} className={gi > 0 && showHeader ? "mt-2.5" : ""}>
             {showHeader ? (
               <div
                 ref={drag.headerRef(sid)}
-                className={`group/sec flex items-center gap-1 px-2 ${compact ? "min-h-11" : "h-7"}`}
+                className="group/sec flex h-[26px] items-center gap-1 px-1.5"
               >
                 {section && renaming === section.id ? (
                   <NameField
@@ -594,7 +601,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                     }}
                   />
                 ) : communicator || !section ? (
-                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-[0.01em] text-muted-foreground">
                     {section?.name ?? "Unassigned"}
                   </span>
                 ) : (
@@ -603,7 +610,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                     aria-expanded={!folded}
                     aria-controls={memberListId}
                     onClick={toggle}
-                    className={`flex min-w-0 flex-1 items-center gap-1 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground ${compact ? "min-h-11" : ""}`}
+                    className={`relative flex min-h-[26px] min-w-0 flex-1 items-center gap-1 text-left text-[11px] font-semibold tracking-[0.01em] text-muted-foreground hover:text-foreground ${compact ? "after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']" : ""}`}
                   >
                     <Icon
                       name={folded ? "ChevronRight" : "ChevronDown"}
@@ -651,7 +658,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                         }
                         aria-expanded={sectionMenu?.id === section.id}
                         aria-haspopup="menu"
-                        className={`flex items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground ${compact ? "size-11" : "size-5"}`}
+                        className={`relative flex h-[26px] w-7 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground ${compact ? "after:absolute after:-inset-y-2 after:-inset-x-1.5 after:content-['']" : ""}`}
                       >
                         <Icon name="MoreHorizontal" className="size-3.5" />
                       </button>
@@ -670,54 +677,55 @@ export function AgentList({ subPath }: { subPath: string }) {
             ) : null}
             {communicator ? row(communicator) : null}
             {communicator && members.length ? (
-              // AGT-470: a quiet fold row under the communicator, aligned with its
-              // text column (8 + 40 + 10 px). No visible words: folded it shows the
-              // chevron, the first three faces and one activity dot; open, only
-              // the turned chevron.
+              // AGT-470 / AGT-528: compact fold row aligned with the tree line (14 px),
+              // with an expanded invisible touch target (>= 40 px) on compact viewports.
               <button
                 type="button"
                 aria-expanded={!folded}
                 aria-controls={memberListId}
                 aria-label={`${folded ? "Show" : "Hide"} agents in ${section?.name ?? ""}${hiddenActivity.length ? `: ${hiddenActivity.join(", ")}` : ""}`}
                 onClick={toggle}
-                className={`relative flex w-full items-center gap-2 rounded-lg pl-[58px] pr-2 text-left text-muted-foreground hover:bg-state-hover hover:text-foreground ${
-                  folded
-                    ? compact
-                      ? "min-h-11"
-                      : "h-8"
-                    : compact
-                      ? "h-7 after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
-                      : "h-6"
-                }`}
+                className={`relative flex w-full items-center gap-1.5 rounded-lg pl-3.5 pr-1.5 text-left text-[11px] text-muted-foreground hover:bg-state-hover hover:text-foreground ${
+                  folded ? "h-[30px]" : "h-6"
+                } ${compact ? "after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']" : ""}`}
               >
                 <Icon
                   name="ChevronRight"
-                  className={`size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none ${folded ? "" : "rotate-90"}`}
+                  className={`size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none ${folded ? "" : "rotate-90"}`}
                 />
                 {folded ? (
-                  <span className="isolate flex -space-x-1.5" aria-hidden="true">
-                    {members.slice(0, 3).map((member, index) => (
+                  <>
+                    <span className="isolate flex -space-x-1" aria-hidden="true">
+                      {members.slice(0, 3).map((member, index) => (
+                        <span
+                          key={member.slug}
+                          className="rounded-full bg-background ring-[1.5px] ring-background"
+                          style={{ zIndex: 3 - index }}
+                        >
+                          <Avatar
+                            slug={member.slug}
+                            name={member.name}
+                            avatar={member.avatar}
+                            size={18}
+                          />
+                        </span>
+                      ))}
+                    </span>
+                    <span className="tabular-nums" aria-hidden="true">
+                      {members.length}
+                    </span>
+                    {hiddenActivity.length ? (
                       <span
-                        key={member.slug}
-                        className="rounded-full bg-background ring-2 ring-background"
-                        style={{ zIndex: 3 - index }}
-                      >
-                        <Avatar
-                          slug={member.slug}
-                          name={member.name}
-                          avatar={member.avatar}
-                          size={18}
-                        />
-                      </span>
-                    ))}
+                        aria-hidden="true"
+                        className={`size-1.5 shrink-0 rounded-full ${flag === "needs" ? "bg-warning" : flag === "unread" ? "bg-ring" : "border border-ring"}`}
+                      />
+                    ) : null}
+                  </>
+                ) : (
+                  <span aria-hidden="true">
+                    {members.length} {members.length === 1 ? "agent" : "agents"}
                   </span>
-                ) : null}
-                {folded && hiddenActivity.length ? (
-                  <span
-                    aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full ${flag === "needs" ? "bg-warning" : flag === "unread" ? "bg-ring" : "border border-ring"}`}
-                  />
-                ) : null}
+                )}
               </button>
             ) : null}
             <div
@@ -725,7 +733,7 @@ export function AgentList({ subPath }: { subPath: string }) {
               hidden={folded}
               className={
                 communicator
-                  ? "relative ml-7 pl-2 before:absolute before:inset-y-1 before:left-0 before:w-px before:bg-border before:content-['']"
+                  ? "relative ml-3.5 pl-[7px] before:absolute before:inset-y-[3px] before:left-0 before:w-px before:bg-border before:content-['']"
                   : undefined
               }
             >
@@ -764,14 +772,14 @@ export function AgentList({ subPath }: { subPath: string }) {
                 : "";
             navigate.toPluginPanel(PANEL_ID, { subPath: sid ? `new/${sid}` : "new" });
           }}
-          className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          className="flex h-[30px] items-center gap-1.5 rounded-md px-[7px] text-[12.5px] text-muted-foreground hover:bg-state-hover hover:text-foreground"
         >
           <Icon name="Plus" className="size-4" /> New agent
         </button>
         <button
           type="button"
           onClick={() => setAdding({ moveSlug: null })}
-          className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          className="flex h-[30px] items-center gap-1.5 rounded-md px-[7px] text-[12.5px] text-muted-foreground hover:bg-state-hover hover:text-foreground"
         >
           <Icon name="Plus" className="size-4" /> New section
         </button>

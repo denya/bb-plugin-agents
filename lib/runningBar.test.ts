@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { elapsed } from "../ui/format.ts";
 import {
   queuedLabel,
+  runningPhaseBadge,
   stackQueuedLabel,
   stackSummary,
   workStateLine,
@@ -28,14 +30,36 @@ test("AGT-438: the stack sums the queue of every item, hidden ones included", ()
   );
 });
 
-test("AGT-438 v2: a work's state is a word and a time, never its command", async () => {
-  expect(workStateLine("running", undefined, "3 min")).toBe("working · 3 min");
-  expect(workStateLine("running", "running", "1 min")).toBe("working · 1 min");
-  expect(workStateLine("running", "quiet", "16 min")).toBe("quiet · 16 min");
-  expect(workStateLine("running", "retrying", "2 min")).toBe("retrying · 2 min");
+test("AGT-438 v2 / AGT-528: a work's state never prints its command and drops redundant working", async () => {
+  expect(workStateLine("running", undefined, "3m")).toBe("3m");
+  expect(workStateLine("running", "running", "1m")).toBe("1m");
+  expect(workStateLine("running", undefined, "")).toBe("working");
+  expect(workStateLine("running", "quiet", "16m")).toBe("quiet · 16m");
+  expect(workStateLine("running", "retrying", "2m")).toBe("retrying · 2m");
+  expect(workStateLine("running", "checking", "1m")).toBe("checking · 1m");
   expect(workStateLine("running", "checking", "")).toBe("checking");
-  expect(workStateLine("queued", undefined, "4 min")).toBe("waiting for a slot");
+  expect(workStateLine("queued", undefined, "4m")).toBe("waiting for a slot");
   expect(workStateWord("starting", "working")).toBe("working");
+
+  expect(runningPhaseBadge("queued", undefined)).toEqual({
+    label: "waiting for a slot",
+    warn: false,
+  });
+  expect(runningPhaseBadge("running", "quiet")).toEqual({ label: "quiet", warn: true });
+  expect(runningPhaseBadge("running", "retrying")).toEqual({ label: "retrying", warn: true });
+  expect(runningPhaseBadge("running", "checking")).toEqual({ label: "checking", warn: false });
+  expect(runningPhaseBadge("running", "working")).toBeNull();
+  expect(runningPhaseBadge("running", "running")).toBeNull();
+  expect(runningPhaseBadge("running", undefined)).toBeNull();
+
+  // Compact elapsed units (AGT-528)
+  const base = Date.parse("2026-12-11T12:00:00.000Z");
+  expect(elapsed("2026-12-11T11:59:30.000Z", base)).toBe("30s");
+  expect(elapsed("2026-12-11T11:57:00.000Z", base)).toBe("3m");
+  expect(elapsed("2026-12-11T09:00:00.000Z", base)).toBe("3h");
+  expect(elapsed("2026-12-08T12:00:00.000Z", base)).toBe("3d");
+  expect(elapsed(null, base)).toBe("");
+  expect(elapsed("not-a-date", base)).toBe("");
 
   // AGT-438 v2: the chat never prints a worker's command, on a phone or a desktop.
   // The live label, the live detail and the panel's live step carry the command;
@@ -53,16 +77,17 @@ test("AGT-438 v2: a work's state is a word and a time, never its command", async
   expect(chat).not.toContain("more working");
   expect(chat).toContain(["Open worker: $", "{i.title}"].join(""));
   expect(chat).toContain(["Open worker: $", "{entry.title}"].join(""));
-  // The state and time cell of a tray line is shown at every width.
+  // The state and time cell of a tray line is shown at every width; model is always on the subline.
   const row = chat.slice(
     chat.indexOf("function RunningRow("),
     chat.indexOf("// ----- a worker's card"),
   );
-  expect(row).toContain("workStateLine(");
+  expect(row).toContain("runningPhaseBadge(");
+  expect(row).not.toContain("min-[400px]:inline");
   expect(row).not.toMatch(/hidden shrink-0 tabular-nums/);
+  // Special phase badge never truncates (shrink-0).
+  expect(row).toMatch(/phaseBadge \?[\s\S]{0,160}shrink-0/);
   // The collapsed stack keeps the time; its count follows, never replaces it.
-  expect(row).not.toMatch(
-    /\{stack \? \([\s\S]{0,400}\) : \(\s*<span className="shrink-0 tabular-nums">/,
-  );
-  expect(row.indexOf("workStateLine(")).toBeLessThan(row.indexOf("{stack.count}"));
+  expect(row.indexOf("{time}")).toBeGreaterThan(-1);
+  expect(row.indexOf("{time}")).toBeLessThan(row.indexOf("{stack.count}"));
 });
