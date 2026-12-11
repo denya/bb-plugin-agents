@@ -13,6 +13,11 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.10.2 — 2026-12-11
+
+- **Compact task cards in chat.** Task cards now show a compact preview with tags, status and subtask progress, expand in place without collapsing the surrounding result, and open directly in the Tasks plugin from the header on desktop and iPhone.
+- **Keep your default worker model for coding tasks.** Workers configured on Antigravity Provider + (such as Gemini 4 Neon) are now used for coding tasks as well instead of falling back to another provider.
+
 ## 0.10.1 — 2026-12-11
 
 - **Paste on iPhone.** The chat stays in place when you paste long text into the composer (AGT-453).
