@@ -16,21 +16,42 @@ export async function agentSnapshot(rt: Runtime, slug: string) {
   return { identity, state, notes: notes.notes, bindings: agent.bindings };
 }
 
+const BACKGROUND_LABELS = ["Agent identity", "Standing notes", "Bindings", "Working state"];
+
 /**
  * AGT-511 (D-108): the agent's reference background, most stable first. A new
  * worker's brief starts with it, so briefs of one agent share a cacheable prefix.
  */
 export async function workerBackground(rt: Runtime, slug: string): Promise<string> {
   const { identity, state, notes, bindings } = await agentSnapshot(rt, slug);
-  return [
-    ["Agent identity", identity],
-    ["Standing notes", renderNotes(notes)],
-    ["Bindings", bindings.length ? renderBindings(bindings, (id) => rt.projectName(id)) : ""],
-    ["Working state", state],
-  ]
+  const texts = [
+    identity,
+    renderNotes(notes),
+    bindings.length ? renderBindings(bindings, (id) => rt.projectName(id)) : "",
+    state,
+  ];
+  return BACKGROUND_LABELS.map((label, i) => [label, texts[i]])
     .filter(([, text]) => !!text)
     .map(([label, text]) => `${label} (reference):\n${fence(text ?? "")}`)
     .join("\n\n");
+}
+
+/**
+ * AGT-511: a brief without the agent background that leads it, for readers that
+ * show or check the work itself (result check, task rows, follow-up matching).
+ */
+export function withoutBackground(brief: string): string {
+  let rest = brief;
+  for (const label of BACKGROUND_LABELS) {
+    const head = `${label} (reference):\n`;
+    if (!rest.startsWith(head)) continue;
+    const f = /^`{3,}/.exec(rest.slice(head.length))?.[0];
+    if (!f) break;
+    const close = rest.indexOf(`\n${f}`, head.length + f.length);
+    if (close < 0) break;
+    rest = rest.slice(close + f.length + 1).replace(/^\n\n/, "");
+  }
+  return rest;
 }
 
 /** Follow explicit reply links only. Adjacency alone cannot establish that two messages concern the same work. */

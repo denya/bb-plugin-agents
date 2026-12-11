@@ -3,6 +3,7 @@
 
 import { isOpenMatter } from "./matters.ts";
 import type { Task } from "./types.ts";
+import { withoutBackground } from "./workBrief.ts";
 
 /** Finished unnamed work shown to the front desk, by count (B-168: no time window). */
 export const RECENT_MAX = 6;
@@ -11,6 +12,8 @@ export const RECENT_MAX = 6;
 export function ownBrief(brief: string): string {
   // Old saved tasks may lack a brief.
   if (typeof brief !== "string") return "";
+  // AGT-511: the agent background that leads a new worker's brief is not the work.
+  brief = withoutBackground(brief);
   const cut = brief.indexOf("\n\n---\n");
   return cut >= 0 ? brief.slice(0, cut) : brief;
 }

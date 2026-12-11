@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { USER_INSTRUCTION_HEADING } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
+import { ownBrief } from "./followup.ts";
 import { renderNotes } from "./notes.ts";
 import { fence } from "./seed.ts";
 import { startTask, tellTask } from "./tasks.ts";
@@ -12,6 +13,7 @@ import {
   appendEarlierWork,
   verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
+  withoutBackground,
   workerBackground,
 } from "./workBrief.ts";
 
@@ -68,6 +70,10 @@ test("two new workers of one agent share a byte-identical background prefix; the
   let common = 0;
   while (common < a.length && a[common] === b[common]) common++;
   expect(common).toBeGreaterThanOrEqual(bg.length);
+  // Readers of the work itself (result check, task rows, follow-ups) skip the background.
+  expect(withoutBackground(a)).toStartWith(USER_INSTRUCTION_HEADING);
+  expect(ownBrief(b)).toStartWith(USER_INSTRUCTION_HEADING);
+  expect(withoutBackground("no background")).toBe("no background");
   // The technical envelope (workspace, language, behalf) stays last.
   expect(a.indexOf("Result language:")).toBeGreaterThan(a.indexOf(USER_INSTRUCTION_HEADING));
 });
