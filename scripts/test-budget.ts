@@ -91,7 +91,9 @@ import { testPlan } from "./test-area.ts";
 // the cut reply quote, a forward past 18,000 and past 30,000 characters, an amended result.
 // AGT-516: six delivery regressions (verbatim start and tell, card retry and
 // deduplication, source provenance and private overflow).
-const TEST_CEILING = 1855;
+// AGT-518 (D-107): +6 for a newer routine run replacing waiting ones (lib/routineSupersede.test.ts):
+// the three-run incident, a refused and a failed start, other work left alone, the 24 h expiry, dismiss/close.
+const TEST_CEILING = 1861;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
