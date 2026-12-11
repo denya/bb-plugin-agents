@@ -15,6 +15,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 ## Unreleased
 
+- When a routine starts a new run, earlier runs of it that still wait on you (a question, a captcha in the browser) are closed as replaced. Your answer or giving the browser back continues only the newest run; the old ones no longer wake up and repeat the same result. Their history stays, and a replaced run is not counted as a failure. A routine question left unanswered for 24 h now closes its run the same way. Needs Agent VM 0.1.12 for the browser part (AGT-518).
 - An agent no longer answers from the start of a long result as if it were all of it. The preview it gets now says that it is cut, how long the whole text is and how to open it, and the agent is told to read it before it answers, quotes it or acts on it. This is an instruction to the agent, not a check in code. A routine's result passed into one of your threads arrives whole, also when it is longer than 18,000 characters (past 30,000: the start and the file with the whole text) (AGT-515).
 
 ## 0.9.14 — 2026-12-10

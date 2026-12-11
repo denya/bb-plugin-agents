@@ -126,6 +126,25 @@ export async function pausePlace(sdk: RpcCaller, slug: string) {
   }
 }
 
+/**
+ * AGT-518 (D-107): the work of this thread ended (closed, stopped, replaced by a newer run):
+ * its wait for the user on the agent's place and any wake not delivered yet are dropped, so a
+ * later give-back never wakes it. Null when the VM plugin cannot (not installed, or an older
+ * build without owner_cancel_wait); the plugin's own guards still keep the run asleep.
+ */
+export async function cancelBrowserWait(sdk: RpcCaller, slug: string, threadId: string) {
+  try {
+    return await call(
+      sdk,
+      "owner_cancel_wait",
+      { key: slug, threadId },
+      z.object({ cancelled: z.boolean() }),
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function agentPlace(sdk: RpcCaller, slug: string) {
   try {
     return await call(sdk, "owner_place", { key: slug }, owned);

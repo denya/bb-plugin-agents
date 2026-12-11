@@ -680,8 +680,10 @@ describe("a run's open question (B-052)", () => {
     expect(run?.status).toBe("failed");
     expect(routines[0]?.failures).toBe(1);
     expect(spawned).toHaveLength(1);
-    // Nor waiting on the user: the run is over (B-110).
-    expect(task.needsYou?.dismissedAt).toBeTruthy();
+    // Nor waiting on the user: the run is over (B-110). AGT-518: it is closed, so a later
+    // give-back or answer never wakes it.
+    expect(task.state).toBe("closed");
+    expect(task.needsYou).toBeNull();
     expect(
       waitingOnUser([task], rt.store.view("s"), { cursor: null, ahead: [] }).map((w) => w.ref),
     ).toEqual([]);

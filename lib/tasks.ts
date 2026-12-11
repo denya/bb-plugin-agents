@@ -12,6 +12,7 @@ import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
 import {
   bindPlace,
+  cancelBrowserWait,
   computerBriefLines,
   ensurePlace,
   type PlaceForTask,
@@ -2845,6 +2846,7 @@ export async function stopTask(
       model: task.modelLabel,
       eventKey: `${task.ref}:${task.revision}:stopped`,
     });
+    await dropBrowserWait(rt, slug, task);
     await rt.drain(slug);
   }
   return kept.length > 0 ? { state: task.state, kept } : { state: task.state };
@@ -3026,6 +3028,16 @@ export async function doneStep(rt: Runtime, slug: string, ref: string): Promise<
   rt.signal(slug, "task");
 }
 
+/**
+ * AGT-518 (D-107): the browser work of this thread ended or no longer waits: the VM plugin
+ * drops its wait on the agent's place, so a give-back never wakes it. Best effort.
+ */
+export async function dropBrowserWait(rt: Runtime, slug: string, task: Task): Promise<void> {
+  if (!task.computer || !task.threadId) return;
+  const r = await cancelBrowserWait(rt.sdk, slug, task.threadId);
+  if (r === null) rt.bb.log.warn(`browser wait of «${task.title}» not cancelled (VM plugin)`);
+}
+
 export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Promise<void> {
   const task = requireTask(rt, slug, ref);
   if (task.state !== "needs_you" || !task.needsYou || task.needsYou.dismissedAt) return;
@@ -3033,6 +3045,9 @@ export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Prom
   task.needsYou.dismissedAt = new Date().toISOString();
   await rt.store.saveTasks(slug);
   rt.signal(slug, "task");
+  // AGT-518: a dismissed mark no longer holds the browser, so a give-back must not wake it.
+  // The user can still go on in the thread themselves.
+  await dropBrowserWait(rt, slug, task);
   if (!blocked) return;
   try {
     await stopBlocked(rt, slug, task, "its approval was dismissed.");
@@ -3107,6 +3122,7 @@ export async function closeTask(
   const delivered = task.state === "done" || task.state === "review";
   close(task);
   await rt.store.saveTasks(slug);
+  await dropBrowserWait(rt, slug, task);
   if (delivered) rt.moveTaskCard(slug, task, "accept");
   await rt.append(slug, {
     kind: "task",
