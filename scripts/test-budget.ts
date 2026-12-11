@@ -84,7 +84,9 @@ import { testPlan } from "./test-area.ts";
 // the same request's card closes from another chat, copies close together, ✕,
 // «Later» on a desk and a worker card, gone work and a ✕ told again.
 // AGT-510 (D-103): +4 for a block as a question with Разрешить / Не надо (lib/blocked.test.ts, questionRoute).
-const TEST_CEILING = 1830;
+// AGT-513: +7 for the Neon front desk: its auto mode, a read allowed by full path,
+// secrets and unknown paths refused, the «neon» name.
+const TEST_CEILING = 1837;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

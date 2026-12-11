@@ -39,7 +39,12 @@ stays fast and cheap however long the topic lives.
    and sessions and peek at them read-only, keep notes, recall shared memory
    when it is on, and manage routines. Anything that needs commands, files, the web or edits
    is a worker's job. BB may still expose provider tools to the front desk.
-   The plugin declines native tool approval requests from its own desks.
+   The plugin declines native tool approval requests from its own desks,
+   except a request to read a file whose full path holds no secret (keys,
+   credentials, tokens, `.env`), which it allows once. A Neon desk runs in
+   the provider's `auto` mode, where Antigravity reads files and runs what it
+   judges safe without asking; there the limit is the provider's, not the
+   plugin's.
    Enforcing a tool allowlist before any call depends on BB session support.
 3. **Every message gets an answer.** A message from the user always gets its
    own turn and an answer, a pending state or a visible failure; a wake or a

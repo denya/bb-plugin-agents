@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { fakeRuntime } from "./fakes.ts";
 import { sessionModeOption, spawnModeFor } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
-import { retryTask, tellTask } from "./tasks.ts";
+import { resolveModel, retryTask, tellTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
 
 // Live on 2026-11-30: `bb provider list --json` and `bb provider models <id> --json`.
@@ -18,6 +18,8 @@ const MODES: Record<string, string[]> = {
   "acp-antigravity": ["accept-edits", "full"],
   "acp-grok": ["accept-edits", "full"],
   "acp-cursor": ["accept-edits", "full"],
+  // Live on 2026-12-11 (AGT-513).
+  "antigravity-plus": ["accept-edits", "auto", "full"],
 };
 const select = (id: string, value: string, values: string[]) => ({
   id,
@@ -35,6 +37,7 @@ const MODEL: Record<string, { model: string; sessionOptions: unknown[] }> = {
   "acp-antigravity": { model: "gemini-4-neon", sessionOptions: [NEON_MODE] },
   "acp-grok": { model: "grok-4.7", sessionOptions: [] },
   "acp-cursor": { model: "default", sessionOptions: [CURSOR_MODE] },
+  "antigravity-plus": { model: "gemini-4-neon", sessionOptions: [] },
 };
 const providers = {
   list: async () =>
@@ -59,7 +62,34 @@ const EXPECTED: Record<string, { permissionMode: string; sessionOptions?: unknow
   "acp-antigravity": { permissionMode: "accept-edits", sessionOptions: { mode: "auto" } },
   "acp-grok": { permissionMode: "accept-edits" },
   "acp-cursor": { permissionMode: "accept-edits" },
+  "antigravity-plus": { permissionMode: "auto" },
 };
+
+test("AGT-513 «neon» is Antigravity+ first, then the built-in ACP provider", async () => {
+  let listed = ["acp-antigravity", "antigravity-plus"];
+  let broken: string | null = null;
+  const { rt } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        list: async () => listed.map((id) => ({ id, available: true })),
+        models: async ({ providerId }: { providerId: string }) => ({
+          models: [{ id: "gemini-4-neon", model: "gemini-4-neon" }],
+          modelLoadError: providerId === broken ? "offline" : null,
+        }),
+      },
+    },
+  );
+  const neon = () =>
+    resolveModel(rt, { kind: "architecture", model: "Neon", where: { mode: "scratch" } });
+  expect(await neon()).toMatchObject({ provider: "antigravity-plus", model: "gemini-4-neon" });
+  // The other one's broken catalog does not stop a name that already resolved.
+  broken = "acp-antigravity";
+  expect(await neon()).toMatchObject({ provider: "antigravity-plus" });
+  broken = null;
+  listed = ["acp-antigravity"];
+  expect(await neon()).toMatchObject({ provider: "acp-antigravity", model: "gemini-4-neon" });
+});
 
 describe("the provider's own mode option", () => {
   test("Neon offers auto: the option is set to it", () => {

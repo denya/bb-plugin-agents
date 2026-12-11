@@ -3,9 +3,9 @@ import { confirmedOwnerProposal } from "./ownerContinuation.ts";
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue and owns the event handlers.
 
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRuntime.ts";
@@ -134,7 +134,7 @@ import {
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
-import { readOnlyCommand, readOnlyTool } from "./readOnlyCommand.ts";
+import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnlyCommand.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision } from "./reset.ts";
@@ -359,6 +359,21 @@ export function ownToolCard(i: {
     /^agents_[a-z_]+$/.test(s.tool ?? "") &&
     (i.payload.availableDecisions ?? ["allow_once"]).includes("allow_once")
   );
+}
+
+/** The item a provider's approval card asks to read with its own file tool; null otherwise. */
+function fileReadItem(i: { origin?: { kind?: string } | null; payload?: unknown }): string | null {
+  const p = i.payload as
+    | {
+        kind?: string;
+        subject?: { kind?: string; tool?: string; itemId?: string } | null;
+        availableDecisions?: string[];
+      }
+    | undefined;
+  const s = p?.subject;
+  if (i.origin?.kind !== "provider" || p?.kind !== "approval") return null;
+  if (!(p.availableDecisions ?? ["allow_once"]).includes("allow_once")) return null;
+  return s?.kind === "tool_use" && READ_TOOLS.test(s.tool ?? "") ? (s.itemId ?? null) : null;
 }
 
 /** The command of a provider's approval card for a read-only shell command; null otherwise. */
@@ -1816,9 +1831,12 @@ export class Runtime {
    * an approval prompt is a bug. A Claude desk in accept-edits never asks for
    * the plugin's tools; an ACP desk (Antigravity) asks before every tool call
    * unless its own session mode is "auto", so ACP desks always run in auto.
+   * AGT-513: so does Antigravity+, which takes "auto" as BB's permission mode.
    */
   deskMode(provider: string): PermissionMode {
-    return provider.startsWith("acp-") ? "auto" : this.settings.frontDeskPermissionMode;
+    return provider.startsWith("acp-") || provider === "antigravity-plus"
+      ? "auto"
+      : this.settings.frontDeskPermissionMode;
   }
 
   /** Puts an ACP desk's own session mode back to auto before a send (desks made before 0.2.79). */
@@ -6361,6 +6379,7 @@ export class Runtime {
       // The plugin's own tools check who may do what
       // themselves; a provider's card for one of them is approved at once.
       if (await this.allowOwnTool(thread.id, interaction)) return;
+      if (info.role === "front-desk" && (await this.allowDeskRead(thread.id, interaction))) return;
       const origin = (interaction as { origin?: { kind?: string } }).origin;
       const subject = interaction.payload.kind === "approval" ? interaction.payload.subject : null;
       if (
@@ -6545,6 +6564,46 @@ export class Runtime {
       return true;
     } catch (err) {
       this.bb.log.warn(`own tool card ${i.id}: ${errMessage(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * AGT-513 (D-104): a front desk's card to read a file is allowed once when the
+   * file's full path holds no secret. The card carries only the file's name; the
+   * path is in the thread's fileRead event with the same item id. What cannot be
+   * checked is left to the desk's refusal.
+   */
+  private async allowDeskRead(threadId: string, interaction: Interaction): Promise<boolean> {
+    const itemId = fileReadItem(interaction);
+    if (!itemId) return false;
+    try {
+      const rows = (await this.sdk.threads.events.list({
+        threadId,
+        types: ["item/started"],
+        order: "desc",
+        limit: "100",
+      } as never)) as unknown as Array<{
+        data?: { item?: { type?: string; id?: string; path?: unknown } };
+      }>;
+      const path = rows
+        .map((r) => r.data?.item)
+        .find((item) => item?.id === itemId && item.type === "fileRead")?.path;
+      if (typeof path !== "string" || !isAbsolute(path))
+        throw new Error("no full path in the thread's events");
+      if (secretPath(path)) return false;
+      // A link with a plain name may point at a key; a folder is not one file's read.
+      const real = await realpath(path);
+      if (secretPath(real) || !(await stat(real)).isFile()) return false;
+      await this.sdk.threads.interactions.resolve({
+        threadId,
+        interactionId: interaction.id,
+        resolution: { decision: "allow_once", grantedPermissions: null },
+      } as never);
+      this.bb.log.info(`allowed a front desk's file read in ${threadId}: ${path}`);
+      return true;
+    } catch (err) {
+      this.bb.log.warn(`front-desk read card ${interaction.id}: ${errMessage(err)}`);
       return false;
     }
   }

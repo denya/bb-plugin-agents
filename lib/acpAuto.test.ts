@@ -4,9 +4,13 @@
 // start a worker on another provider when a clean request names it.
 
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { exchangeRefusal, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { spawnModeFor } from "./permission.ts";
+import { secretPath } from "./readOnlyCommand.ts";
 import { ownToolCard } from "./runtime.ts";
 import { newAgentJson } from "./store.ts";
 import type { NoticeEntry, Task, UserEntry } from "./types.ts";
@@ -196,4 +200,178 @@ test("a Neon agent asked cleanly may start an Opus worker on claude-code; a say-
   expect(exchangeRefusal(rt, "security", "agents_propose_continuation", {})).toContain(
     "only on the user's own message",
   );
+});
+
+// AGT-513: Security's desk on Neon (antigravity-plus) asked to read its skill
+// file and the plugin refused, so it took no work. A desk may read a file whose
+// full path holds no secret. The card carries only the file's name; the path is
+// in the thread's fileRead event with the same item id.
+
+/** A real file under a throwaway folder; the path stands in for the live one. */
+async function file(rel: string): Promise<string> {
+  const path = join(await mkdtemp(join(tmpdir(), "agents-read-")), rel);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "x");
+  return path;
+}
+
+const fileRead = (id: string, path: string) => ({
+  type: "item/started",
+  data: { item: { type: "fileRead", id, path, status: "pending" } },
+});
+
+/** The plugin's decision on a Neon desk's read card, given the thread's events. */
+async function deskReads(name: string, events: () => Promise<unknown[]>) {
+  const decisions: string[] = [];
+  const { rt } = await fakeRuntime({
+    interactions: {
+      list: async () => [],
+      resolve: async (a: { resolution: { decision: string } }) => {
+        decisions.push(a.resolution.decision);
+        return {};
+      },
+    },
+    events: { list: events },
+  });
+  // The live card's shape: no availableDecisions, only the file's name.
+  const card = {
+    id: "pint_read000001",
+    status: "pending",
+    origin: { kind: "provider", providerId: "antigravity-plus" },
+    payload: {
+      kind: "approval",
+      subject: { kind: "tool_use", itemId: "item-2", tool: "read", presentation: { title: name } },
+      reason: null,
+    },
+  };
+  rt.onInteractionPending({ id: "thr_fd", providerId: "antigravity-plus" } as never, card as never);
+  await rt.store.run("s", async () => undefined);
+  return decisions;
+}
+
+const reading = (path: string) =>
+  deskReads(basename(path), async () => [
+    fileRead("item-9", "/elsewhere/other.md"),
+    fileRead("item-2", path),
+  ]);
+
+test("AGT-513 the Neon desk reads its skill and a tool schema: allowed once", async () => {
+  for (const rel of ["skills/agent-teamwork/SKILL.md", "mcp/bb-bridge/agents_task_start.json"])
+    expect(await reading(await file(rel))).toEqual(["allow_once"]);
+});
+
+test("AGT-513 a key or .env file is refused, also through a link with a plain name", async () => {
+  for (const rel of [".ssh/id_ed25519", "app/.env"])
+    expect(await reading(await file(rel))).toEqual(["deny"]);
+  const key = await file(".ssh/config");
+  const link = join(dirname(dirname(key)), "notes.md");
+  await symlink(key, link);
+  expect(await reading(link)).toEqual(["deny"]);
+});
+
+test("AGT-513 no full path, no read: no event, a failed lookup, no such file, a folder", async () => {
+  const skill = await file("skills/x/SKILL.md");
+  expect(await deskReads("SKILL.md", async () => [])).toEqual(["deny"]);
+  expect(await deskReads("SKILL.md", async () => [fileRead("item-9", skill)])).toEqual(["deny"]);
+  expect(
+    await deskReads("SKILL.md", async () => {
+      throw new Error("offline");
+    }),
+  ).toEqual(["deny"]);
+  expect(await reading("skills/x/SKILL.md")).toEqual(["deny"]);
+  expect(await reading(join(dirname(skill), "gone.md"))).toEqual(["deny"]);
+  expect(await reading(dirname(skill))).toEqual(["deny"]);
+});
+
+test("AGT-513 which paths hold a secret", () => {
+  for (const path of [
+    "/h/.gemini/antigravity-cli/mcp/bb-bridge/agents_my_model.json",
+    "/h/.bb/runtime/global-skills/a1/skills/secrets/SKILL.md",
+    "/h/.claude/skills/1password-environments/SKILL.md",
+    "/h/.bb/agents/security/notes.md",
+    "/h/code/app/src/environment.ts",
+    "/h/code/app/src/keys.ts",
+  ])
+    expect([path, secretPath(path)]).toEqual([path, false]);
+  for (const path of [
+    "/h/.ssh/id_ed25519",
+    "/h/.SSH/config",
+    "/h/.ssh/SKILL.md",
+    "/h/.aws/config",
+    "/h/.config/gcloud/configurations/config_default",
+    "/h/.config/gh/hosts.yml",
+    "/h/.gnupg/pubring.kbx",
+    "/h/.kube/config",
+    "/h/.docker/config.json",
+    "/h/.azure/profile.json",
+    "/h/Library/Keychains/login.keychain-db",
+    "/h/.netrc",
+    "/h/.npmrc",
+    "/h/.pypirc",
+    "/h/app/.env",
+    "/h/app/.env.local",
+    "/h/.config/tool/telegram.env",
+    "/h/app/.envrc",
+    "/h/tls/server.pem",
+    "/h/tls/server.key",
+    "/h/keys/id_rsa_4096",
+    "/h/keys/id_ecdsa.pub",
+    "/h/.gemini/oauth_creds.json",
+    "/h/.codex/auth.json",
+    "/h/.claude/.credentials.json",
+    "/h/app/client_secret_1.json",
+    "/h/app/secrets/db.yml",
+    "/h/.vault-token",
+    "/h/vault/1password-export.csv",
+  ])
+    expect([path, secretPath(path)]).toEqual([path, true]);
+});
+
+test("AGT-513 Security stays on Neon: its desk starts on antigravity-plus in auto", async () => {
+  const spawns: Array<Record<string, unknown>> = [];
+  const { rt } = await fakeRuntime(
+    {
+      spawn: async (a: Record<string, unknown>) => {
+        spawns.push(a);
+        return { id: "thr_neon", providerId: a.providerId };
+      },
+      list: async () => [],
+      queuedMessages: { list: async () => [] },
+    },
+    {
+      providers: {
+        list: async () => [
+          {
+            id: "antigravity-plus",
+            capabilities: { permissionModes: ["accept-edits", "auto", "full"] },
+          },
+        ],
+        models: async () => ({
+          models: [{ id: "gemini-4-neon", model: "gemini-4-neon", sessionOptions: [] }],
+          modelLoadError: null,
+        }),
+      },
+    },
+  );
+  expect(rt.deskMode("antigravity-plus")).toBe("auto");
+  expect(rt.deskMode("claude-code")).toBe(rt.settings.frontDeskPermissionMode);
+  const record = rt.store.require("s");
+  record.agent.model = { provider: "antigravity-plus", model: "gemini-4-neon", reasoning: "high" };
+  record.agent.frontDesk.threadId = null;
+  await rt.chatSend("s", {
+    clientKey: "ck_0000000000000001",
+    text: "Audit the release",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  rt.dispose();
+  expect(spawns).toHaveLength(1);
+  expect(spawns[0]).toMatchObject({
+    providerId: "antigravity-plus",
+    model: "gemini-4-neon",
+    reasoningLevel: "high",
+    permissionMode: "auto",
+  });
+  expect(spawns[0]).not.toHaveProperty("sessionOptions");
 });

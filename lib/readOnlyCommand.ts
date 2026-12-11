@@ -163,6 +163,23 @@ function pipeline(command: string): string[] | null {
 const SECRET =
   /(^|[/~\s'"])\.(ssh|aws|gnupg|netrc|docker|kube|config\/gh|npmrc|pypirc)\b|\.env\b|id_(rsa|ed25519|ecdsa)|credentials|keychain|1password|\.pem\b|\.key\b|secrets?\b|token/i;
 
+/**
+ * AGT-513: folders, file names and words of a full path that hold keys,
+ * credentials or tokens. A front desk's read of one is refused, so a secret
+ * does not enter its context and thread log.
+ */
+const SECRET_DIR = /\/(\.(ssh|aws|gnupg|kube|docker|azure)|\.config\/(gcloud|gh)|keychains)(\/|$)/i;
+const SECRET_FILE =
+  /^(\.(netrc|npmrc|pypirc|envrc)|\.env\..*|.*\.(env|pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa).*|oauth_creds.*|auth\.json)$/i;
+const SECRET_WORD = /credential|secret|token|keychain|1password/i;
+
+export function secretPath(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (SECRET_DIR.test(path) || SECRET_FILE.test(name)) return true;
+  // A skill's instructions are not a secret, whatever its folder is called.
+  return name !== "SKILL.md" && SECRET_WORD.test(path);
+}
+
 /** Splits on `&&` outside quotes; null when a part is empty. */
 function splitAnd(text: string): string[] | null {
   const parts: string[] = [];
@@ -231,7 +248,7 @@ export function readOnlyCommand(command: string): boolean {
 }
 
 /** A provider's own file-read tool, as Antigravity names it (its card carries only the file's name). */
-const READ_TOOLS =
+export const READ_TOOLS =
   /^(read|read_file|view_file|list_dir|list_directory|grep|grep_search|find_by_name|glob|search|codebase_search|ls)$/;
 
 /** True for a tool card that only reads files, on a path that holds no secret. */

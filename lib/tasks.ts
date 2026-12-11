@@ -256,10 +256,11 @@ type ModelCatalog = Awaited<ReturnType<Runtime["sdk"]["providers"]["models"]>>;
 type CatalogModel = ModelCatalog["models"][number];
 
 // The owner's named models denote these catalog entries, not older versions or related models.
+// A name with two entries is one model under two providers: the first one there is wins.
 const preferredNamedModels = new Map([
-  ["astra", "codex/gpt-6.2-astra"],
-  ["fable", "claude-code/claude-fable-5-2"],
-  ["neon", "acp-antigravity/gemini-4-neon"],
+  ["astra", ["codex/gpt-6.2-astra"]],
+  ["fable", ["claude-code/claude-fable-5-2"]],
+  ["neon", ["antigravity-plus/gemini-4-neon", "acp-antigravity/gemini-4-neon"]],
 ]);
 
 function findNamedModel(
@@ -268,9 +269,10 @@ function findNamedModel(
 ) {
   const fullId = ({ provider, model }: (typeof candidates)[number]) => `${provider}/${model.model}`;
   const preferred = preferredNamedModels.get(name.toLowerCase());
+  const there = preferred?.find((id) => candidates.some((c) => fullId(c) === id));
   const exact = candidates.filter((candidate) =>
     preferred
-      ? fullId(candidate) === preferred
+      ? fullId(candidate) === there
       : candidate.model.model === name || candidate.model.id === name,
   );
   const words = (value: string) =>
@@ -293,7 +295,7 @@ function findNamedModel(
   return {
     error: unique.size
       ? `Ambiguous model "${name}". Matches: ${ids.join(", ")}.`
-      : `${preferred ? `Model "${name}" (${preferred}) is unavailable.` : `Unknown model "${name}".`} Valid models: ${ids.join(", ") || "none available"}.`,
+      : `${preferred ? `Model "${name}" (${preferred.join(" or ")}) is unavailable.` : `Unknown model "${name}".`} Valid models: ${ids.join(", ") || "none available"}.`,
   };
 }
 
@@ -364,8 +366,10 @@ export async function resolveModel(
     try {
       const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
       if (model && source === "explicit") {
-        const pinnedProvider = preferredNamedModels.get(model.toLowerCase())?.split("/")[0];
-        const candidates = providers.filter(({ id }) => !pinnedProvider || id === pinnedProvider);
+        const pinned = preferredNamedModels.get(model.toLowerCase());
+        const candidates = providers.filter(
+          ({ id }) => !pinned || pinned.some((full) => full.startsWith(`${id}/`)),
+        );
         const catalogs = await Promise.all(
           candidates.map(async (p) => ({
             provider: p.id,
@@ -375,10 +379,6 @@ export async function resolveModel(
         const unavailable = catalogs
           .filter(({ catalog }) => !catalog || catalog.modelLoadError)
           .map(({ provider }) => provider);
-        if (unavailable.length)
-          return {
-            error: `Cannot resolve model "${model}" while these catalogs are unavailable: ${unavailable.join(", ")}. Retry or specify both the provider and full model ID.`,
-          };
         const match = findNamedModel(
           model,
           catalogs.flatMap(({ provider, catalog }) =>
@@ -387,6 +387,11 @@ export async function resolveModel(
               : [],
           ),
         );
+        // A pinned name that resolved needs no other catalog; a search by words needs all.
+        if (unavailable.length && (!pinned || "error" in match))
+          return {
+            error: `Cannot resolve model "${model}" while these catalogs are unavailable: ${unavailable.join(", ")}. Retry or specify both the provider and full model ID.`,
+          };
         if ("error" in match) return match;
         provider = match.provider;
         named = match.model;
