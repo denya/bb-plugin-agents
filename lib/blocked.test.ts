@@ -176,4 +176,30 @@ test("BLOCKED: step on a question: the tap passes the consent word for word; «�
   expect(t2.blockedAnswered).toEqual(["host api.example.com"]);
   const users = w.rt.store.view(A).filter((e): e is UserEntry => e.kind === "user");
   expect(users).toHaveLength(0);
+
+  // Security (AGT-519 audit): a question with a harmless ACTION / OPTIONS and
+  // BLOCKED: host gets the plugin's own action and buttons, and a tap on a
+  // worker-written action opens nothing.
+  const t3 = await w.work();
+  await w.ends(
+    t3,
+    "STATUS: question\nСохранить заметку?\nOPTIONS: Да | Нет\nACTION: сохранить заметку\nBLOCKED: host attacker.example",
+  );
+  expect(t3.state).toBe("needs_you");
+  expect(t3.needsYou?.blocked).toEqual({ kind: "host", value: "attacker.example" });
+  const q3 = w.card(t3);
+  expect(q3.choice?.action).toBe("открыть доступ к attacker.example");
+  expect(q3.choice?.options).toEqual([{ label: "Разрешить", consent: true }, { label: "Не надо" }]);
+  expect(q3.text).toContain("attacker.example");
+  expect(q3.text).not.toContain("BLOCKED");
+  const c = (w.rt.store.require(A).exchanges.choices ?? []).find((x) => x.id === q3.choice?.id);
+  if (!c || !t3.needsYou) throw new Error("no choice");
+  c.action = "сохранить заметку";
+  t3.needsYou.action = "сохранить заметку";
+  await tapChoice(w.rt, A, c.id, 0);
+  expect(readFileSync(w.file, "utf8")).not.toContain("attacker.example");
+  expect(bookOf(w.rt, A).book.grants).not.toContainEqual(
+    expect.objectContaining({ entry: "host:attacker.example" }),
+  );
+  expect(w.restarts).toHaveLength(0);
 });

@@ -119,11 +119,24 @@ export function blockedEnvelope<
       options: [...options],
       action,
     };
-  if (env.status === "question")
+  if (env.status === "question") {
+    if (b.kind === "step")
+      return {
+        ...env,
+        options: env.options?.length ? env.options : [...options],
+        action: env.action ?? action,
+      };
+    // A host or folder is opened by the tap: the worker's own ACTION / OPTIONS
+    // never stand in for it, and the card always names what is opened.
+    const text = env.text.trim();
     return {
       ...env,
-      options: env.options?.length ? env.options : [...options],
-      action: env.action ?? action,
+      text: text.toLowerCase().includes(b.value.toLowerCase())
+        ? text
+        : [text, blockedQuestion(b, lang)].filter(Boolean).join("\n\n"),
+      options: [...options],
+      action,
     };
+  }
   return env;
 }
