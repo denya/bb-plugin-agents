@@ -13,6 +13,12 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.10.1 — 2026-12-11
+
+- **Paste on iPhone.** The chat stays in place when you paste long text into the composer (AGT-453).
+- **Find your selected agent.** The sidebar highlights the selected agent and scrolls it into view on desktop and iPhone (AGT-452).
+- **Stop a voice recording.** The stop button is visible in both themes and keeps the composer focused (AGT-450).
+
 ## 0.10.0 — 2026-12-11
 
 Everything from the private betas since 0.9.14, in one release.
