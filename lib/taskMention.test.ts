@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { inlineTasks, plainText, richParts, taskMention } from "../ui/Vis.tsx";
+import {
+  inlineTasks,
+  isLongDescription,
+  plainText,
+  richParts,
+  taskMention,
+  taskPanelHref,
+} from "../ui/Vis.tsx";
 import { cardPreview, cardPreviewReader } from "./cardComment.ts";
 
 test("a standalone task mention is extracted without losing its neighboring text", () => {
@@ -90,6 +97,24 @@ test("previews show task metadata and progress without internal IDs or comment t
   expect(live?.description).toBe(
     "P1, after AGT-388.\nArea ≤ 10 s, budget.\nPreserve the visible goal after the edit.",
   );
+  expect(taskPanelHref("AGT-524")).toBe("/plugins/tasks/tasks/task/AGT-524");
+  expect(isLongDescription("Short one-liner.")).toBe(false);
+  expect(isLongDescription("a\nb\nc\nd")).toBe(true);
+  expect(isLongDescription("x".repeat(161))).toBe(true);
+  const longText = "Sentence. ".repeat(80).trim();
+  const expanded = cardPreview({
+    task: {
+      key: "AGT-524",
+      title: "Compact card",
+      status: "in_progress",
+      priority: "medium",
+      description: longText,
+    },
+    labels: [{ name: "ui" }, { name: "ux" }],
+    subtasks: [],
+  });
+  expect(expanded?.description.length).toBeGreaterThan(500);
+  expect(expanded?.labels).toEqual(["ui", "ux"]);
 });
 
 test("previews share an in-flight read and bound simultaneous task processes", async () => {

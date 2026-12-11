@@ -2,12 +2,8 @@
 // never placed in BB's page: it runs in a sandboxed frame served by the
 // plugin, which itself frames the HTML once more (wrapper → body).
 
-import {
-  Markdown,
-  useBbNavigate,
-  useRpc,
-  experimental_useRpcQuery as useRpcQuery,
-} from "@get-bb/plugin-sdk/app";
+import { Markdown, useRpc, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
+import type { MouseEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { rpcContract } from "../contract.ts";
 import { cardKey } from "../lib/cardKey.ts";
@@ -186,41 +182,182 @@ export function taskMention(line: string): { key: string; title?: string } | nul
   return title ? { key, title } : { key };
 }
 
+/** Cross-plugin route to a card in the built-in BB Tasks plugin (`navPanel` id/path `"tasks"`). */
+export const taskPanelHref = (taskKey: string): string =>
+  `/plugins/tasks/tasks/task/${encodeURIComponent(taskKey)}`;
+
+const STATUS_DOT: Record<string, string> = {
+  done: "bg-emerald-500",
+  in_review: "bg-violet-500",
+  in_progress: "bg-amber-500",
+  todo: "bg-sky-500",
+  backlog: "bg-muted-foreground/60",
+};
+
+const PRIORITY_STYLE: Record<string, string> = {
+  urgent: "border-destructive/30 bg-destructive/10 text-destructive",
+  high: "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+  medium: "border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400",
+  low: "border-border/70 bg-muted/60 text-muted-foreground",
+};
+
+export function isLongDescription(text: string): boolean {
+  return text.length > 160 || text.split("\n").length > 3;
+}
+
 function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
-  const navigate = useBbNavigate();
+  const [expanded, setExpanded] = useState(false);
   const { data } = useRpcQuery({
     contract: rpcContract,
     method: "boardCard.preview",
     input: { key: taskKey },
   });
   const card = data?.card;
+  const href = taskPanelHref(taskKey);
   const version = card?.version?.replace(/^(?:next-|release[- :]+|v)/i, "");
-  const details = [
-    card?.status.replaceAll("_", " "),
-    card?.priority && card.priority !== "none" ? `${card.priority} priority` : null,
-    version && `v${version}`,
-    card?.size && `Size ${card.size}`,
-    card?.total ? `${card.done}/${card.total} done` : null,
-    ...(card?.labels.filter((label) => label !== card.version) ?? []),
-  ].filter(Boolean);
+  const labels = card?.labels.filter((label) => label !== card.version) ?? [];
+  const statusKey = card?.status.toLowerCase().replaceAll(" ", "_") ?? "";
+  const statusLabel = card?.status ? card.status.replaceAll("_", " ") : null;
+  const dotClass = STATUS_DOT[statusKey] ?? "bg-muted-foreground/60";
+  const priority = card?.priority && card.priority !== "none" ? card.priority.toLowerCase() : null;
+  const description = card?.description ?? "";
+  const decision = card?.decision ?? null;
+  const expandable = isLongDescription(description) || (!!decision && decision.length > 140);
+  const hasMeta =
+    Boolean(priority) ||
+    Boolean(version) ||
+    Boolean(card?.size) ||
+    Boolean(card?.total) ||
+    labels.length > 0;
+  const hasBody = Boolean(description) || Boolean(decision) || hasMeta;
+  const heading = card?.title || title;
+
+  const openTask = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    window.history.pushState({}, "", href);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  };
+
   return (
-    <div className="my-2 rounded-lg border border-border bg-card px-3 py-2 [overflow-wrap:anywhere]">
-      <button
-        type="button"
-        className="text-left font-medium hover:underline"
-        onClick={() => navigate.toPluginPanel("tasks", { subPath: `task/${taskKey}` })}
+    <div className="my-2 overflow-hidden rounded-lg border border-border/80 bg-card text-card-foreground shadow-2xs [overflow-wrap:anywhere]">
+      <a
+        href={href}
+        onClick={openTask}
+        className="group flex items-center gap-2 px-3 py-2 text-left no-underline transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none"
       >
-        {taskKey}
-        {(card?.title || title) && ` · ${card?.title || title}`}
-      </button>
-      {card?.description && <p className="mt-1 whitespace-pre-line text-sm">{card.description}</p>}
-      {card?.decision && (
-        <p className="mt-1 text-sm">
-          <strong>Plan</strong> · {card.decision}
-        </p>
-      )}
-      {details.length > 0 && (
-        <p className="mt-1 text-xs text-muted-foreground">{details.join(" · ")}</p>
+        <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+        <span className="shrink-0 font-mono text-[11px] font-medium text-muted-foreground">
+          {taskKey}
+        </span>
+        {heading && (
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-foreground group-hover:underline">
+            {heading}
+          </span>
+        )}
+        {!heading && <span className="min-w-0 flex-1" />}
+        {statusLabel && (
+          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+            {statusLabel}
+          </span>
+        )}
+        <svg
+          className="size-3.5 shrink-0 text-muted-foreground/70 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M6 3.5L10.5 8L6 12.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </a>
+
+      {hasBody && (
+        <div className="border-t border-border/50 px-3 pt-1.5 pb-2">
+          {description && (
+            <p
+              className={`whitespace-pre-line text-xs leading-relaxed text-muted-foreground ${
+                expanded ? "" : "line-clamp-3"
+              }`}
+            >
+              {description}
+            </p>
+          )}
+          {decision && (
+            <p
+              className={`mt-1 text-xs leading-relaxed text-muted-foreground ${
+                expanded ? "" : "line-clamp-2"
+              }`}
+            >
+              <strong className="font-medium text-foreground">Plan</strong> · {decision}
+            </p>
+          )}
+          {expandable && (
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              aria-expanded={expanded}
+              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <span>{expanded ? "Show less" : "Show more"}</span>
+              <svg
+                className={`size-3 transition-transform ${expanded ? "rotate-180" : ""}`}
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4 6L8 10L12 6"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          )}
+          {hasMeta && (
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              {priority && (
+                <span
+                  className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                    PRIORITY_STYLE[priority] ?? PRIORITY_STYLE.low
+                  }`}
+                >
+                  {priority}
+                </span>
+              )}
+              {version && (
+                <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-muted-foreground">
+                  v{version}
+                </span>
+              )}
+              {card?.size && (
+                <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                  Size {card.size}
+                </span>
+              )}
+              {card?.total ? (
+                <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                  {card.done}/{card.total} done
+                </span>
+              ) : null}
+              {labels.map((label) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center rounded-md border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+                >
+                  #{label}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
