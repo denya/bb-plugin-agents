@@ -16,17 +16,42 @@ export async function agentSnapshot(rt: Runtime, slug: string) {
   return { identity, state, notes: notes.notes, bindings: agent.bindings };
 }
 
+const BACKGROUND_LABELS = ["Agent identity", "Standing notes", "Bindings", "Working state"];
+
+/**
+ * AGT-511 (D-108): the agent's reference background, most stable first. A new
+ * worker's brief starts with it, so briefs of one agent share a cacheable prefix.
+ */
 export async function workerBackground(rt: Runtime, slug: string): Promise<string> {
   const { identity, state, notes, bindings } = await agentSnapshot(rt, slug);
-  return [
-    ["Agent identity", identity],
-    ["Standing notes", renderNotes(notes)],
-    ["Working state", state],
-    ["Bindings", bindings.length ? renderBindings(bindings, (id) => rt.projectName(id)) : ""],
-  ]
+  const texts = [
+    identity,
+    renderNotes(notes),
+    bindings.length ? renderBindings(bindings, (id) => rt.projectName(id)) : "",
+    state,
+  ];
+  return BACKGROUND_LABELS.map((label, i) => [label, texts[i]])
     .filter(([, text]) => !!text)
     .map(([label, text]) => `${label} (reference):\n${fence(text ?? "")}`)
     .join("\n\n");
+}
+
+/**
+ * AGT-511: a brief without the agent background that leads it, for readers that
+ * show or check the work itself (result check, task rows, follow-up matching).
+ */
+export function withoutBackground(brief: string): string {
+  let rest = brief;
+  for (const label of BACKGROUND_LABELS) {
+    const head = `${label} (reference):\n`;
+    if (!rest.startsWith(head)) continue;
+    const f = /^`{3,}/.exec(rest.slice(head.length))?.[0];
+    if (!f) break;
+    const close = rest.indexOf(`\n${f}`, head.length + f.length);
+    if (close < 0) break;
+    rest = rest.slice(close + f.length + 1).replace(/^\n\n/, "");
+  }
+  return rest;
 }
 
 /** Follow explicit reply links only. Adjacency alone cannot establish that two messages concern the same work. */
@@ -63,18 +88,31 @@ export function recentWorkerDialogue(
 
 export const joinWorkBlocks = (...blocks: string[]) => blocks.filter(Boolean).join("\n\n");
 
-/** Keep the primary text inline until it alone exceeds the budget with the technical envelope. */
+/**
+ * Keep the primary text inline until it alone exceeds the budget with the technical envelope.
+ * AGT-511: `staticBackground` leads the brief while it fits; on overflow it goes to the
+ * private file with the rest of the reference context, never ahead of the primary text.
+ */
 export async function boundWorkerBrief(
   rt: Runtime,
   slug: string,
   ref: string,
-  parts: { primary: string; heading: string; original: string; context: string; technical: string },
+  parts: {
+    primary: string;
+    heading: string;
+    original: string;
+    context: string;
+    technical: string;
+    staticBackground?: string;
+  },
   hostId: string | null,
 ) {
   const { heading, original, technical } = parts;
   let { primary, context } = parts;
-  if (joinWorkBlocks(primary, context, technical).length <= WORK_BRIEF_LIMIT)
-    return { primary, context };
+  const staticBackground = parts.staticBackground ?? "";
+  if (joinWorkBlocks(staticBackground, primary, context, technical).length <= WORK_BRIEF_LIMIT)
+    return { staticBackground, primary, context };
+  context = joinWorkBlocks(staticBackground, context);
   // The browser VM is separate from the worker. A worker on a different host
   // cannot read our private files, so do not give it a dead pointer.
   if (!hostId || hostId !== rt.primaryHostId)
@@ -90,10 +128,14 @@ export async function boundWorkerBrief(
     throw new Error(
       "Cannot deliver this work: the technical envelope exceeds the worker input limit.",
     );
-  return { primary, context };
+  return { staticBackground: "", primary, context };
 }
 
-/** A new worker may need earlier work as well as today's instruction. */
+/**
+ * A new worker may need earlier work as well as today's instruction. AGT-511: the
+ * agent's `staticBackground` leads while everything fits; otherwise it joins the
+ * earlier work in the private file and today's instruction leads.
+ */
 export async function appendEarlierWork(
   rt: Runtime,
   slug: string,
@@ -101,9 +143,11 @@ export async function appendEarlierWork(
   text: string,
   earlier: string,
   hostId: string | null,
+  staticBackground = "",
 ) {
-  const full = joinWorkBlocks(text, earlier);
+  const full = joinWorkBlocks(staticBackground, text, earlier);
   if (full.length <= WORK_BRIEF_LIMIT) return full;
+  earlier = joinWorkBlocks(earlier, staticBackground);
   if (!hostId || hostId !== rt.primaryHostId)
     throw new Error(
       "Cannot deliver earlier work: its worker cannot read the private handoff file on the primary host.",

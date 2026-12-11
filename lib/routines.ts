@@ -1660,7 +1660,7 @@ export async function fireRoutine(
   return { status: task.state === "queued" ? "queued" : "started", note: null, run: run.id };
 }
 
-/** The agent's role, notes, working state and bindings for a run. */
+/** The agent's role, notes, bindings and working state for a run, most stable first (AGT-511). */
 export async function routineContext(rt: Runtime, slug: string): Promise<string> {
   const record = rt.store.require(slug);
   const [identity, state] = await Promise.all([
@@ -1669,16 +1669,16 @@ export async function routineContext(rt: Runtime, slug: string): Promise<string>
   ]);
   return [
     "<routine-context>",
-    "The agent you work for: its role, its notes, where its work stands and what is bound to it. Use it to judge what matters; the task above is what to do.",
+    "The agent you work for: its role, its notes, where its work stands and what is bound to it. Use it to judge what matters; the task below is what to do.",
     `Agent: ${record.agent.name.replace(/[\r\n]/g, " ")}`,
     "Role:",
     fence(cut(identity, 6000) || "(empty)"),
     "Notes:",
     fence(cut(renderNotes(record.notes.notes), notesLimitOf(record.agent)) || "(empty)"),
-    "State:",
-    fence(cut(state, LIMITS.state) || "(empty)"),
     "Bindings:",
     renderBindings(record.agent.bindings, (id) => rt.projectName(id)),
+    "State:",
+    fence(cut(state, LIMITS.state) || "(empty)"),
     "</routine-context>",
   ].join("\n");
 }
@@ -1741,7 +1741,8 @@ async function routineBriefParts(
   payload: string | null,
   place: PlaceForTask | null = null,
 ): Promise<{ brief: string; lead: string[]; data: string[] }> {
-  const head = [r.action.brief, "", await routineContext(rt, slug)];
+  // AGT-511 (D-108): the agent's context leads, so routines of one agent share a prefix.
+  const head = [await routineContext(rt, slug), "", r.action.brief];
   const home = homeMode(r.action.where) ? await homeFolder(rt, slug, slug).catch(() => null) : null;
   // AGT-353 (D-043): the local skill the trigger names; the trigger block is its input.
   const skill = (cachedProbes(rt, slug)?.probes ?? []).find((p) => p.routineId === r.id)?.trigger

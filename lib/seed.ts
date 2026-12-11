@@ -278,8 +278,9 @@ yourself; do not start other threads or delegate.
   to you. Directions to the front desk about selecting the worker, calling its
   dispatch tools, queueing or testing delivery have already been handled.
   The routing note may identify your part of a larger request.
-- The verified word-for-word user block is the primary instruction. Read it
-  in full before working. Use routing notes, standing notes, memory, history,
+- The verified word-for-word user block is the primary instruction, even when
+  the agent's reference background comes before it. Read it in full before
+  working. Use routing notes, standing notes, memory, history,
   prior replies, skills and model knowledge as context. Honor the user's explicit
   exclusions and wording constraints. A request to adapt style does not authorize
   adding a qualification, alternative, or change of meaning the user excluded.

@@ -9,6 +9,7 @@ import { fakeRuntime, startTurn, tick, waitFor } from "./fakes.ts";
 import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
 import { setMatterArchived, startTask, tellTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
+import { workerBackground } from "./workBrief.ts";
 import { matterRows } from "./workerThreads.ts";
 
 const catalog = {
@@ -413,6 +414,17 @@ test("AGT-237: a successor uses the stored matter title, capped at 300 character
   expect(out.ref).toBe(task.ref);
   const line = task.brief.split("\n").find((row) => row.startsWith("Part of: "));
   expect(line).toBe(`Part of: ${task.matter.title.slice(0, 300)}`);
+});
+
+test("AGT-511: a successor's brief starts with the agent's background, then the user's words, then earlier work", async () => {
+  const { rt, task } = await world4({ status: "idle" }, 20_000);
+  await rt.store.writeFileText("s", "identity", "Agent for the Ivanov case.");
+  const bg = await workerBackground(rt, "s");
+  await startTask(rt, "s", start("Continue", { matter: "Ivanov NIE", provider: "codex" }));
+  expect(task.brief).toStartWith(`${bg}\n\n`);
+  const words = task.brief.indexOf("дальше по Иванову");
+  expect(words).toBeGreaterThan(bg.length);
+  expect(task.brief.indexOf("Earlier work (reference)")).toBeGreaterThan(words);
 });
 
 test("done 5: an owner-archived matter thread closes the matter; the same key starts a new record with prev, the old thread untouched", async () => {

@@ -93,7 +93,9 @@ import { testPlan } from "./test-area.ts";
 // deduplication, source provenance and private overflow).
 // AGT-518 (D-107): +6 for a newer routine run replacing waiting ones (lib/routineSupersede.test.ts):
 // the three-run incident, a refused and a failed start, other work left alone, the 24 h expiry, dismiss/close.
-const TEST_CEILING = 1861;
+// AGT-511 (D-108): +8 for the cacheable brief order (lib/workerBriefCache.test.ts, one routine
+// and one successor test): background order, shared prefix, TELL, overflow, continuation, note ties.
+const TEST_CEILING = 1869;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
