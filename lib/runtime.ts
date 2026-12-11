@@ -150,7 +150,7 @@ import {
   trackRoute,
 } from "./route.ts";
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
-import { probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
+import { hasNewerRun, probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { placementOf } from "./sidebarSection.ts";
@@ -3052,6 +3052,14 @@ export class Runtime {
         });
       else if (task?.threadId === threadId) {
         if (outcome.turnId !== "start" && outcome.seq <= task.eventCursor) continue;
+        // AGT-518 (D-107): a closed routine run (replaced, or its question expired) that
+        // still ran a turn publishes nothing: no result, no card, no wake of the desk.
+        if (task.routine && task.state === "closed") {
+          task.eventCursor = Math.max(task.eventCursor, outcome.seq);
+          await this.store.saveTasks(slug);
+          this.bb.log.info(`«${task.title}»: a turn of a closed routine run is ignored`);
+          continue;
+        }
         // AGT-503/AGT-501: a turn nobody asked for (the provider woke the
         // thread when a background task ended) after the result was told: no
         // second result, no second return; new facts go into the result shown.
@@ -6254,6 +6262,15 @@ export class Runtime {
       }
       const task = this.store.task(info.slug, info.ref ?? "");
       if (!task || task.threadId !== thread.id) return;
+      // AGT-518 (D-107): a routine run a newer run replaced never wakes again (a give-back
+      // from an older VM plugin, a late retry, an old answer): its turn is stopped.
+      if (task.routine && (task.state === "closed" || task.state === "needs_you")) {
+        if (task.state === "closed" ? !!task.supersededBy : hasNewerRun(this, info.slug, task)) {
+          this.bb.log.info(`«${task.title}»: a replaced routine run is not woken`);
+          await this.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+          return;
+        }
+      }
       if (task.pendingTell?.instruction?.review && task.pendingTell.submitted) {
         await this.processThread(info.slug, thread.id);
         return;
@@ -6773,6 +6790,8 @@ export class Runtime {
     let changed = false;
     for (const task of record.tasks.tasks) {
       if (task.state !== "needs_you" || !task.needsYou || !task.threadId) continue;
+      // AGT-518: a routine run a newer run replaced is not revived by a message in its thread.
+      if (task.routine && hasNewerRun(this, slug, task)) continue;
       try {
         const settled = task.needsYou.interactionId
           ? await this.interactionSettled(task.threadId, task.needsYou.interactionId)

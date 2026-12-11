@@ -65,6 +65,7 @@ import { cut, fence, renderBindings } from "./seed.ts";
 import { closeEnded } from "./taskLife.ts";
 import {
   archiveCheck,
+  closeTask,
   conversationLanguage,
   recentUserTexts,
   resolveModel,
@@ -1643,6 +1644,9 @@ export async function fireRoutine(
   await rt.store.saveTasks(slug);
   run.status = "running";
   await rt.store.saveRoutines(slug);
+  // AGT-518 (D-107): the new run replaces earlier ones still waiting on the user. Before
+  // drain, so a replaced run's browser hold never keeps the new one queued.
+  await supersedeWaitingRuns(rt, slug, r.id, task, now);
   await rt.drain(slug);
   rt.signal(slug, "routines");
   // drain settles a spawn that failed at once (runtime.drain → onRoutineSettled).
@@ -2115,6 +2119,78 @@ async function routineTask(
   };
 }
 
+// ----- superseded runs (AGT-518, D-107) ---------------------------------------
+
+/**
+ * Earlier runs of this routine that wait on the user (a question, a step, a captcha in the
+ * browser) when a newer run of it was admitted. A run blocked on an approval is live and
+ * keeps the routine busy, so it is never among them.
+ */
+export function supersededRuns(tasks: readonly Task[], routineId: string, newRef: string): Task[] {
+  return tasks.filter(
+    (t) =>
+      t.routine?.id === routineId &&
+      t.ref !== newRef &&
+      !t.route &&
+      t.state === "needs_you" &&
+      !isLive(t),
+  );
+}
+
+/**
+ * A newer run of the same routine was admitted after this one: by its own mark, or by the
+ * routine's run history (which outlives pruned tasks). Such a run never wakes again.
+ */
+export function hasNewerRun(rt: Runtime, slug: string, task: Task): boolean {
+  if (!task.routine) return false;
+  if (task.supersededBy) return true;
+  const runs = rt.store.get(slug)?.routines.runs ?? [];
+  const mine = runs.find((x) => x.id === task.routine?.run);
+  if (!mine) return false;
+  return runs.some(
+    (x) =>
+      x.routine === mine.routine &&
+      x.id !== mine.id &&
+      x.task !== null &&
+      x.task !== task.ref &&
+      x.status !== "skipped" &&
+      !(x.status === "failed" && x.neverStarted) &&
+      Date.parse(x.firedAt) > Date.parse(mine.firedAt),
+  );
+}
+
+/**
+ * Closes the runs `next` replaces (Denis 11.12: «забываем про старые рутины… не надо их
+ * перезапускать»). Each is closed as superseded, not failed: its run row reads «skipped»,
+ * the failure count is untouched, its question card closes, its thread is stopped if a card
+ * still holds a turn, and the VM plugin drops its browser wait. History is kept.
+ */
+async function supersedeWaitingRuns(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  next: Task,
+  now: number,
+): Promise<void> {
+  const record = rt.store.require(slug);
+  for (const old of supersededRuns(record.tasks.tasks, routineId, next.ref)) {
+    old.supersededBy = next.ref;
+    const openCard = !!old.needsYou?.interactionId;
+    try {
+      // closeTask settles the question entry and its Choice (B-142 sweep on save), drops
+      // the browser wait and archives the thread.
+      await closeTask(rt, slug, old.ref);
+    } catch (err) {
+      rt.bb.log.warn(`supersede ${old.ref}: ${errMessage(err)}`);
+      continue;
+    }
+    if (openCard && old.threadId)
+      await rt.sdk.threads.stop({ threadId: old.threadId }).catch(() => null);
+    await settleRun(rt, slug, old, now);
+    await rt.store.appendLog(slug, `routine run replaced by a newer run «${old.title}»`);
+  }
+}
+
 // ----- settle ----------------------------------------------------------------
 
 async function countFailure(
@@ -2212,12 +2288,20 @@ export async function settleRun(
       if (now - questionSince(task) < ROUTINE_QUESTION_MS) return;
       run.status = "failed";
       run.note = "its question went unanswered for 24 h";
-      // The run is over: its question no longer waits on the user.
+      // The run is over: its question no longer waits on the user. AGT-518: nor does the
+      // run, so it is closed and a later give-back or answer never wakes it.
       task.needsYou.dismissedAt = iso(now);
       await rt.store.saveTasks(slug);
       rt.signal(slug, "task");
       if (r) await countFailure(rt, slug, r, run.note, task);
-      break;
+      await rt.store.saveRoutines(slug);
+      try {
+        await closeTask(rt, slug, task.ref);
+      } catch (err) {
+        rt.bb.log.warn(`close unanswered run ${task.ref}: ${errMessage(err)}`);
+      }
+      rt.signal(slug, "routines");
+      return;
     }
     case "done":
       run.status = task.routine.quiet ? "quiet" : "reported";
@@ -2236,6 +2320,12 @@ export async function settleRun(
       break;
     case "stopped":
     case "closed":
+      // AGT-518: replaced by a newer run of the routine: neither a failure nor a report.
+      if (task.supersededBy) {
+        run.status = "skipped";
+        run.note = "superseded by a newer run";
+        break;
+      }
       // Stopped by the plugin on an approval nobody gave: a run that cannot
       // work unattended. It counts, so three in a row pause the routine
       // instead of a stop and a push on every run. The user's own Stop does not.

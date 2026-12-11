@@ -484,6 +484,8 @@ export interface Task {
   /** AGT-61: the revision whose native question the plugin already sent back once. */
   nativeAskRedirected?: number;
   stoppedFor?: "approval";
+  /** AGT-518 (D-107): a newer run of the same routine replaced this waiting one (its ref). */
+  supersededBy?: string;
   /** Started in an exchange turn; its wake carries the lineage on. */
   /** AGT-295: the card of the ask this work answers, or the one its own asks carry. */
   boardCard?: string;
