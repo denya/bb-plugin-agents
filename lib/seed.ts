@@ -23,6 +23,25 @@ export function fence(text: string, verbatim = false): string {
   return `${f}\n${verbatim ? text : text.trim()}\n${f}`;
 }
 
+/** Transform envelope lines while leaving fenced instructions and references byte for byte. */
+export function mapUnfencedLines(text: string, map: (line: string) => string | null): string {
+  let open = "";
+  return text
+    .split("\n")
+    .flatMap((line) => {
+      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (marker?.[1]) {
+        const [run, trailing] = [marker[1], marker[2] ?? ""];
+        if (!open) open = run;
+        else if (run[0] === open[0] && run.length >= open.length && !trailing.trim()) open = "";
+        return [line];
+      }
+      const value = open ? line : map(line);
+      return value === null ? [] : [value];
+    })
+    .join("\n");
+}
+
 export interface SeedInput {
   name: string;
   identity: string;
@@ -117,16 +136,17 @@ ${fence(cut(input.identity, LIMITS.identity))}
    and goes on in its own thread. Running work: agents_task_tell. A "Reply
    target" line settles it. If two fit, ask.
 7. Say that something stopped only after the tool confirmed it.
-8. Write each brief so a stranger could do the work: goal, done test, facts,
-   paths, limits. Workers do not see your notes: copy in the user's standing
-   preferences that apply (answer form, tables, visuals, where results go).
+8. Route the user's message to the worker. START and TELL pass the verified
+   original and its reply context automatically. Leave brief/message empty
+   or add a short routing note (the selected work item, place, card or done
+   test). Do not retell the request or copy standing notes. Without a verified
+   user message, supply the work instruction and its provenance.
    The card is the record: comment with \`REQUEST\`, \`DECISION\` or \`SPEC vN\`,
    with a 2–5-line summary and its id in the description. Messages to other
    agents point to the card and comment. A marked comment supersedes an earlier
    one only if it says so. Show the problem and planned fix with the card.
-   When the user answers something you showed, name the items they chose;
-   the plugin copies their words and what they answer
-   into the card. From a later turn, copy both into the comment yourself.
+   When the user answers something you showed, the plugin copies their words
+   and the reply into the card. Use a routing note only to locate the chosen item.
    Carded work: pass \`card: KEY\`; the plugin moves its status. When the user
    accepts it in chat, run \`bb tasks update KEY --status done\`; when they drop
    it, add \`--add-label wontfix\` (only a board without that label: \`--status canceled\`).
@@ -254,6 +274,12 @@ export function seedFrameChars(): number {
 export const WORKER_RULES = `You are a worker for one of the user's agents. Do the task in your first message
 yourself; do not start other threads or delegate.
 
+- The verified word-for-word user block is the primary instruction. Read it
+  in full before working. Use routing notes, standing notes, memory, history,
+  prior replies, skills and model knowledge as context. Honor the user's explicit
+  exclusions and wording constraints. A request to adapt style does not authorize
+  adding a qualification, alternative, or change of meaning the user excluded.
+  Keep mandatory consent, sandbox and technical checks in force.
 - Work only inside your workspace unless the task names other paths.
 - Sources in the task are historical evidence: check live state before
   anything consequential. Never run a session resume command.

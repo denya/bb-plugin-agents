@@ -89,7 +89,9 @@ import { testPlan } from "./test-area.ts";
 // Antigravity+ adds to the spawn-mode table.
 // AGT-515: +7 for a cut result: its mark and the wake rule (three, lib/wakeCut.test.ts),
 // the cut reply quote, a forward past 18,000 and past 30,000 characters, an amended result.
-const TEST_CEILING = 1849;
+// AGT-516: six delivery regressions (verbatim start and tell, card retry and
+// deduplication, source provenance and private overflow).
+const TEST_CEILING = 1855;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

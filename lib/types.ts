@@ -544,6 +544,8 @@ export interface Task {
   lastInstruction: string | null;
   /** AGT-46: when lastInstruction reached the worker (a repeat within a minute or two is dropped). */
   lastInstructionAt?: string;
+  /** Confirmed REQUEST comments reused if the worker did not accept the first TELL. */
+  tellCardReceipts?: Array<{ hash: string; pointer: string; at: number }>;
   lastTellHash?: string;
   lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
