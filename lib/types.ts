@@ -778,6 +778,8 @@ export interface OwnerContinuationProposal {
 export interface AgentEntry extends ChatBase {
   kind: "agent";
   text: string;
+  /** Technical verification details, folded by default. */
+  details?: string;
   vis?: string[];
   /** The task this reply is about: its turn's wake, reply target or the one task it started. */
   about?: string;

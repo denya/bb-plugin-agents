@@ -94,7 +94,7 @@ import {
   stackSummary,
   workStateLine,
 } from "../lib/runningBar.ts";
-import { splitResultDetails, withResultDetails } from "../lib/turns.ts";
+import { splitResultDetails } from "../lib/turns.ts";
 import type {
   Avatar as AvatarValue,
   FileLinkRecord,
@@ -639,25 +639,73 @@ function workResult(entry: PublicEntry): boolean {
   );
 }
 
-function WorkResultText({
+function splitEntryDetails(entry: PublicEntry & { text: string }): {
+  text: string;
+  details?: string;
+} {
+  const stored = entry.kind === "task" || entry.kind === "agent" ? entry.details : undefined;
+  const split = splitResultDetails(entry.text);
+  const details = stored ?? split.details;
+  return { text: split.text, ...(details ? { details } : {}) };
+}
+
+function TechnicalDetails({
   slug,
-  entry,
+  details,
+  label,
 }: {
   slug: string;
-  entry: PublicEntry & { text: string; vis?: string[] };
+  details: string | undefined;
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const detailsId = useId();
+  if (!details) return null;
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={detailsId}
+        onClick={() => setOpen((v) => !v)}
+        className="mt-1.5 -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)_and_(pointer:coarse)]:-my-2 [@media(hover:none)_and_(pointer:coarse)]:py-2.5 [@media(hover:none)_and_(pointer:coarse)]:min-h-11"
+      >
+        <Icon
+          name={open ? "ChevronDown" : "ChevronRight"}
+          className="size-3.5 shrink-0 text-muted-foreground/70"
+          aria-hidden
+        />
+        <span>{label}</span>
+      </button>
+      {open ? (
+        <div
+          id={detailsId}
+          data-result-details=""
+          className="mt-1 border-l-2 border-border/70 pl-2.5 py-0.5 text-xs leading-5 text-muted-foreground [&_code]:text-[11px] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:my-0.5"
+        >
+          <RichText slug={slug} text={details} vis={undefined} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WorkResultText({
+  slug,
+  text,
+  vis,
+}: {
+  slug: string;
+  text: string;
+  vis?: string[] | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [bottom, setBottom] = useState<number>();
   const [prefix, setPrefix] = useState("");
-  const [detailsHidden, setDetailsHidden] = useState(false);
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const firstHidden = useRef<HTMLElement>(null);
-  const { text, details } =
-    entry.kind === "task" && entry.details
-      ? { text: entry.text, details: entry.details }
-      : splitResultDetails(entry.text);
 
   useLayoutEffect(() => {
     const body = content.current;
@@ -670,7 +718,6 @@ function WorkResultText({
       restore = undefined;
       firstHidden.current = cut?.firstHidden ?? null;
       setBottom(cut?.bottom);
-      setDetailsHidden(!!cut?.firstHidden.closest("[data-result-details]"));
       setPrefix(expanded ? "" : (cut?.paragraph?.text ?? ""));
       if (expanded || !cut) return;
 
@@ -703,7 +750,6 @@ function WorkResultText({
   }, [expanded]);
 
   const folded = bottom !== undefined;
-  const inDetails = folded && detailsHidden;
   const previewHeight = expanded ? undefined : bottom;
   return (
     <>
@@ -724,13 +770,7 @@ function WorkResultText({
           }
         >
           <div ref={content} className="flow-root">
-            <RichText slug={slug} text={text} vis={entry.vis} />
-            {/* AGT-447: details show at once; only the whole result past the threshold folds. */}
-            {details ? (
-              <div className="mt-2 border-l border-border pl-2" data-result-details>
-                <RichText slug={slug} text={details} vis={undefined} />
-              </div>
-            ) : null}
+            <RichText slug={slug} text={text} vis={vis} />
           </div>
         </div>
         {prefix ? <span className="sr-only">{prefix}</span> : null}
@@ -770,13 +810,7 @@ function WorkResultText({
           }}
         >
           <Icon name={expanded ? "ChevronUp" : "ChevronDown"} className="size-4" aria-hidden />
-          {inDetails
-            ? expanded
-              ? "Hide details"
-              : "Show details"
-            : expanded
-              ? "Show less"
-              : "Show full result"}
+          {expanded ? "Show less" : "Show full result"}
         </button>
       ) : null}
     </>
@@ -786,6 +820,7 @@ function WorkResultText({
 function AgentMessage({
   slug,
   entry,
+  detailsLabel,
   starred,
   onStar,
   header,
@@ -796,6 +831,7 @@ function AgentMessage({
 }: {
   slug: string;
   entry: PublicEntry & { text: string; vis?: string[] };
+  detailsLabel: string;
   starred: boolean;
   onStar: () => void;
   /** AGT-501: the one right-hung header line (title, run time, arrow, time). */
@@ -806,6 +842,7 @@ function AgentMessage({
   unread?: boolean | undefined;
 }) {
   const swipe = useSwipeReply(onReply);
+  const { text, details } = splitEntryDetails(entry);
   return (
     <div
       className={`group/msg relative my-1.5 ${tint(unread)}`}
@@ -830,10 +867,11 @@ function AgentMessage({
         ) : null}
         <div data-agents-text className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
           {workResult(entry) ? (
-            <WorkResultText slug={slug} entry={entry} />
+            <WorkResultText slug={slug} text={text} vis={entry.vis} />
           ) : (
-            <RichText slug={slug} text={entry.text} vis={entry.vis} />
+            <RichText slug={slug} text={text} vis={entry.vis} />
           )}
+          <TechnicalDetails slug={slug} details={details} label={detailsLabel} />
         </div>
         {footer}
       </div>
@@ -845,9 +883,7 @@ function AgentMessage({
         onStar={onStar}
         onCopy={() =>
           void copyToClipboard({
-            text: plainText(
-              withResultDetails(entry.text, entry.kind === "task" ? entry.details : undefined),
-            ),
+            text: plainText(text),
           })
         }
         onReply={onReply}
@@ -3279,6 +3315,7 @@ export function AgentChat({
           key={e.id}
           slug={slug}
           entry={e}
+          detailsLabel={copy.technicalDetails}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
@@ -3315,6 +3352,7 @@ export function AgentChat({
           key={e.id}
           slug={slug}
           entry={e}
+          detailsLabel={copy.technicalDetails}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
@@ -3360,6 +3398,7 @@ export function AgentChat({
           key={e.id}
           slug={slug}
           entry={e}
+          detailsLabel={copy.technicalDetails}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
@@ -3498,6 +3537,7 @@ export function AgentChat({
             key={e.id}
             slug={slug}
             entry={{ ...e, text: e.text ?? "" }}
+            detailsLabel={copy.technicalDetails}
             starred={starred.has(`e:${e.id}`)}
             onStar={() => star(e.id)}
             unread={isUnread}

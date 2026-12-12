@@ -3291,7 +3291,14 @@ export class Runtime {
       } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
         const ex = await this.extract(slug, o.text, eventKey, null);
-        const text = scrub(ex.text, this.titleOf(slug), this.noteIdOf(slug));
+        const split = splitResultDetails(ex.text);
+        const mainText = scrub(split.text, this.titleOf(slug), this.noteIdOf(slug));
+        const rawDetails = split.details ? cutResult(maskSecrets(split.details)) : undefined;
+        const details = rawDetails
+          ? scrub(rawDetails, this.titleOf(slug), this.noteIdOf(slug)) || undefined
+          : undefined;
+        const text = mainText || details || "";
+        const keptDetails = mainText ? details : undefined;
         if (text !== "") {
           // A reply to this message continues the work its turn was about.
           const turnId = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
@@ -3304,6 +3311,7 @@ export class Runtime {
           await this.append(slug, {
             kind: "agent",
             text,
+            ...(keptDetails ? { details: keptDetails } : {}),
             ...(ex.ids.length ? { vis: ex.ids } : {}),
             ...(about ? { about } : {}),
             ...(answers ? { answers } : {}),
@@ -3313,7 +3321,11 @@ export class Runtime {
           // An answer to another agent folds to a peer row: the card keeps the content.
           card = answers ? "full" : this.wakeReplyCard(slug, wakeKey, about, said);
           // An answer to another agent's ask goes back to it.
-          await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
+          await returnFor(this, slug, {
+            kind: "answer",
+            text: withResultDetails(withoutVis(text), keptDetails),
+            turnId: o.turnId,
+          });
           // AGT-406: a late answer to the user's own message (they may have left
           // the chat) is pushed; a quick one is read in the chat.
           if (!answers) await this.pushLateReply(slug, turnId, said, eventKey);
@@ -4118,7 +4130,9 @@ export class Runtime {
           // B-191: a card already posted (a replay) is not pushed again.
           // AGT-406: a card that wakes the desk is pushed with the desk's reply.
           if (entry && !pending)
-            await this.notify(slug, task, r.plain, "result", { template: "done" });
+            await this.notify(slug, task, withoutVis(splitResultDetails(r.text).text), "result", {
+              template: "done",
+            });
           await returnFor(this, slug, { kind: "result", task, text: r.whole });
           if (chainStep?.kind === "pause")
             await this.append(slug, {
@@ -4283,7 +4297,9 @@ export class Runtime {
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);
         if (entry && !pending)
-          await this.notify(slug, task, r.plain, "review", { template: "done" });
+          await this.notify(slug, task, withoutVis(splitResultDetails(r.text).text), "review", {
+            template: "done",
+          });
         await returnFor(this, slug, { kind: "result", task, text: r.whole });
       }
     } else if (o.status === "empty") {

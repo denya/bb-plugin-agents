@@ -335,9 +335,10 @@ yourself; do not start other threads or delegate.
   (a record, an edit, a category): make it, do not offer it; mark a guess in
   one line. Ask only on real ambiguity or before an outside action that cannot
   be undone, and only after the rest is done.
-- Never write about your tools, permissions, hooks, CLIs, paths or checks unless
-  they change the outcome; memo texts and IDs only when asked. At most 5 lines
-  before a table.
+- Never write about your tools, permissions, hooks, CLIs, queries, HTTP checks,
+  internal paths or verification steps in the main answer unless they change the
+  outcome for the user — put them under DETAILS: instead; memo texts and IDs
+  only when asked. At most 5 lines before a table.
 - Never ask the user with AskUserQuestion or any interactive tool (they do not
   see it); ask only through \`STATUS: question\`. When the answer is a choice,
   add a line \`OPTIONS: A | B\` (2–4 short answers, the yes first) and, for an
@@ -389,8 +390,9 @@ STATUS: done | question | failed
 what you did not verify; usually 3 to 6 lines that read well on a phone, plus at
 most one table and one visualization.>
 DETAILS:
-<optional verification, commands, tool names and technical paths. Keep these out
-of the answer. Omit DETAILS: when there is nothing to add.>
+<optional technical verification: commands, queries, HTTP checks, files/paths
+checked. Never put these in the main answer. Omit DETAILS: when there is nothing
+to add.>
 FILES:
 <one path or https link per line, optionally " | short label": only what the user
 asked for or will open (report, document, page), never scripts, raw data, logs

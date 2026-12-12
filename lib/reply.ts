@@ -3,6 +3,7 @@
 
 import type { Runtime } from "./runtime.ts";
 import { runOf } from "./turnRun.ts";
+import { splitResultDetails, withResultDetails } from "./turns.ts";
 import type { PublicEntry, ReplyQuote, ShownReply, Task, UserEntry } from "./types.ts";
 import { wakeRefOf } from "./wakeRef.ts";
 
@@ -55,14 +56,14 @@ export function quoteOf(e: PublicEntry): ReplyQuote | null {
             text: clip(e.text),
           };
     case "agent":
-      return { by: "agent", label: "", text: clip(e.text) };
+      return { by: "agent", label: "", text: clip(splitResultDetails(e.text).text) };
     case "relay":
-      return { by: "relay", label: e.peer, text: clip(e.text) };
+      return { by: "relay", label: e.peer, text: clip(splitResultDetails(e.text).text) };
     case "task":
       return {
         by: "task",
         label: one(e.link?.title ?? e.title),
-        text: clip(e.text ?? ""),
+        text: clip(splitResultDetails(e.text ?? "").text),
         ...(e.event === "review" || e.event === "failed" || e.event === "needs_you"
           ? { event: e.event }
           : {}),
@@ -199,11 +200,16 @@ export function shownBefore(
     const by = name ? `«${name}»` : "the agent";
     const what =
       entry.kind === "task" ? `the result card «${entry.title}»` : `what ${by} showed the user`;
+    const raw = entry.text.replace(/^[^\S\r\n]*::agents-vis[^\r\n]*/gm, "[visual not quoted]");
+    const details =
+      (entry.kind === "task" || entry.kind === "agent") && entry.details
+        ? entry.details
+        : undefined;
     return {
       label: marked
         ? `${what} and the user replied to (${when} UTC)`
         : `${by}'s last message shown before it; the user did not mark a reply (${when} UTC)`,
-      text: entry.text.replace(/^[^\S\r\n]*::agents-vis[^\r\n]*/gm, "[visual not quoted]"),
+      text: withResultDetails(raw, details),
       ts: entry.ts,
       entryId: entry.id,
     };

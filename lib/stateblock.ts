@@ -4,6 +4,7 @@ import { ownBrief, plainWork, RECENT_MAX } from "./followup.ts";
 import { chatNum, sha256 } from "./ids.ts";
 import { isOpenMatter } from "./matters.ts";
 import { cutMark } from "./reply.ts";
+import { splitResultDetails } from "./turns.ts";
 import type { AgentJson, AttachmentRecord, PublicEntry, Task, UserEntry } from "./types.ts";
 import { OPEN_STATES } from "./types.ts";
 
@@ -66,10 +67,14 @@ const one = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-/** AGT-515: a work's text in at most `n` characters; a cut one says so. */
-function preview(text: string, n: number, ref: string): string {
-  const t = one(text);
-  return t.length > n ? `${clip(t, n)} ${cutMark(t.length, ref)}` : t;
+/** AGT-515 / AGT-530: a work's text in at most `n` characters; a cut one or one with details says so. */
+function preview(text: string, n: number, ref: string, hasDetails = false): string {
+  const split = splitResultDetails(text);
+  const t = one(split.text);
+  if (t.length > n) return `${clip(t, n)} ${cutMark(t.length, ref)}`;
+  if (!hasDetails && !split.details) return t;
+  const mark = `[+details: agents_task_read ${ref}]`;
+  return t ? `${t} ${mark}` : mark;
 }
 
 function age(task: Task, now: number): string {
@@ -221,14 +226,14 @@ function tailLine(entry: PublicEntry): string | null {
     case "user":
       return `${SENDER_NAME[entry.sender.kind]}: ${clip(one(entry.text), 400)}`;
     case "agent":
-      return `You: ${clip(one(entry.text), 400)}`;
+      return `You: ${clip(one(splitResultDetails(entry.text).text), 400)}`;
     case "task":
       if (entry.event === "result" || entry.event === "review")
-        return `Result «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task)}`;
+        return `Result «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
       if (entry.event === "needs_you")
-        return `Needs the user «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task)}`;
+        return `Needs the user «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
       if (entry.event === "failed")
-        return `Failed «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task)}`;
+        return `Failed «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
       if (entry.event === "started") return `Started «${one(entry.title)}»`;
       return null;
     default:
@@ -239,7 +244,7 @@ function tailLine(entry: PublicEntry): string | null {
 function newLine(entry: PublicEntry): string | null {
   if (entry.kind !== "task") return null;
   const ref = `(ref ${entry.task})`;
-  const text = preview(entry.text ?? "", 300, entry.task);
+  const text = preview(entry.text ?? "", 300, entry.task, !!entry.details);
   switch (entry.event) {
     case "result":
       return `- result · «${one(entry.title)}» ${ref}: ${text}`;

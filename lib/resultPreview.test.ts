@@ -84,3 +84,12 @@ test("an expanded task card inside a worker result is never folded away", () => 
   expect(cut?.bottom).toBe(1820);
   expect(cut?.hidden).toHaveLength(2);
 });
+
+test("AGT-530: measureResultCut measures only the main answer and ignores data-result-details flattening", () => {
+  // Short main answer (5 lines = 100 px) never folds; details live outside content behind TechnicalDetails.
+  expect(measureResultCut(result(5), 2_000)).toBeUndefined();
+  // Long main answer (40 lines = 800 px) still folds at 720 px independently of TechnicalDetails.
+  const cut = measureResultCut(result(40), 2_000);
+  expect(cut?.bottom).toBe(720);
+  expect(cut?.hidden).toHaveLength(4);
+});

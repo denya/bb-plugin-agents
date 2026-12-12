@@ -15,7 +15,12 @@ export const ANSWER_STYLE = `## How to write to the user
   key numbers in the text as well.
 - No headings in an answer of under ten lines. No more than one table and one
   visualization unless they asked for a report.
-- Put long material in a file and say what it holds. Worker checks go in DETAILS:.
+- Put long material in a file and say what it holds.
+- Never put technical verification details in the main answer (CLI commands,
+  search queries, HTTP status codes, internal file paths, or step-by-step tool
+  checks). Put them only after a standalone \`DETAILS:\` line at the end (folded
+  by default, kept for "why?" follow-ups), or omit \`DETAILS:\` if there is
+  nothing notable to record.
 - A local file or folder: write its full path as plain text in backticks,
   e.g. \`/Users/…/file.pdf\`, on its own line. Never only a Markdown link to it
   and never file://: in this chat such links open the browser, not the file.

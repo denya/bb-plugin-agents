@@ -219,3 +219,56 @@ test("the body is the first paragraph cut at a sentence", () => {
   expect(b.endsWith(".")).toBe(true);
   expect(b).not.toContain("**");
 });
+
+test("AGT-530: DETAILS: never leaks into pushBody or worker/desk pushes while Task.result keeps it", async () => {
+  expect(pushBody("Писем нет.\n\nDETAILS:\n- gws gmail users messages list")).toBe("Писем нет.");
+  expect(pushBody("DETAILS:\n- only technical")).toBe("");
+
+  const a = await setup();
+  const t = a.task({ wake: false });
+  await a.result(
+    t,
+    "STATUS: done\nАбонемент ещё не куплен.\nDETAILS:\n- gws gmail users messages list (HTTP 200 OK)",
+  );
+  expect(a.pushes.map((p) => p.body)).toEqual(["Абонемент ещё не куплен."]);
+  expect(a.pushes[0]?.body).not.toContain("gws");
+  expect(t.result?.text).toContain("DETAILS:");
+  expect(t.result?.text).toContain("gws gmail users messages list");
+});
+
+test("AGT-530: front-desk completion stores AgentEntry.details separately without leaking to push", async () => {
+  const a = await setup();
+  await a.rt.chatSend("s", {
+    clientKey: `ck_${"8".padStart(16, "0")}`,
+    text: "проверь почту",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  const asked = a.rt.store.view("s").find((e) => e.kind === "user");
+  if (!asked) throw new Error("no user entry");
+  await a.rt.store.patch("s", asked.id, { ts: new Date(Date.now() - 300_000).toISOString() });
+  await a.deskTurn(
+    "d_det",
+    "Новых писем нет.\n\nDETAILS:\n- Проверен Gmail через gws gmail users messages list",
+  );
+  const reply = a.rt.store.view("s").find((e) => e.kind === "agent");
+  expect(reply?.kind).toBe("agent");
+  if (reply?.kind === "agent") {
+    expect(reply.text).toBe("Новых писем нет.");
+    expect(reply.details).toBe("- Проверен Gmail через gws gmail users messages list");
+  }
+  expect(a.pushes.map((p) => p.body)).toEqual(["Новых писем нет."]);
+
+  // DETAILS-only reply must not vanish into [[silent]].
+  await a.deskTurn("d_only", "DETAILS:\n- Checked cache.json");
+  const fallback = a.rt.store
+    .view("s")
+    .filter((e) => e.kind === "agent")
+    .at(-1);
+  expect(fallback?.kind).toBe("agent");
+  if (fallback?.kind === "agent") {
+    expect(fallback.text).toBe("- Checked cache.json");
+    expect(fallback.details).toBeUndefined();
+  }
+});
