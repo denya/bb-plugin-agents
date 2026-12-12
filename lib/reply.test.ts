@@ -425,3 +425,84 @@ test("handoffs without a marked reply find only the preceding shown content", ()
     expect(shownBefore([shown, reply], { ...reply, sender }, now)).toBeNull();
   }
 });
+
+test("AGT-530: lastPublic and quoteOf strip DETAILS:, while shownBefore keeps entry.details for follow-ups", async () => {
+  const { lastPublic } = await import("./ops.ts");
+  const agentWithInline: AgentEntry = {
+    ...agentMsg("c_000010"),
+    text: "Абонемент ещё не куплен.\n\nDETAILS:\n- gws gmail users messages list",
+  };
+  const agentWithField: AgentEntry = {
+    ...agentMsg("c_000011"),
+    text: "Скидка действует до 15.12.",
+    details: "- Сверена family-profile.md",
+  };
+  const taskWithDetails: TaskEntry = {
+    ...card("c_000012", "t_det01", "Писем нет.\n\nDETAILS:\n- HTTP 200 OK"),
+    details: "- HTTP 200 OK",
+  };
+  expect(lastPublic([agentWithInline]).line).toBe("Абонемент ещё не куплен.");
+  expect(lastPublic([taskWithDetails]).line).toBe("Писем нет.");
+  expect(quoteOf(agentWithInline)?.text).toBe("Абонемент ещё не куплен.");
+  expect(quoteOf(taskWithDetails)?.text).toBe("Писем нет.");
+
+  const reply = user("c_000013", {
+    replyEntry: taskWithDetails.id,
+    ts: "2026-11-29T10:03:00.000Z",
+  });
+  const shownTask = shownBefore([taskWithDetails, reply], reply, Date.parse(reply.ts));
+  expect(shownTask?.text).toContain("Писем нет.");
+  expect(shownTask?.text).toContain("DETAILS:\n- HTTP 200 OK");
+
+  const replyAgent = user("c_000014", {
+    replyEntry: agentWithField.id,
+    ts: "2026-11-29T10:03:00.000Z",
+  });
+  const shownAgent = shownBefore(
+    [agentWithField, replyAgent],
+    replyAgent,
+    Date.parse(replyAgent.ts),
+  );
+  expect(shownAgent?.text).toBe(
+    "Скидка действует до 15.12.\n\nDETAILS:\n- Сверена family-profile.md",
+  );
+});
+
+test("AGT-530: stateblock marks short results with [+details: agents_task_read <ref>] and strips DETAILS:", () => {
+  const shortCard: TaskEntry = {
+    ...card("c_000020", "t_det02", "Писем нет."),
+    details: "- gws gmail users messages list",
+  };
+  const longCard: TaskEntry = {
+    ...card("c_000021", "t_det03", "Длинный текст. ".repeat(40)),
+    details: "- HTTP 200 OK",
+  };
+  const built = buildFrontDeskInput({
+    agent: {
+      slug: "s",
+      name: "Family Hub",
+      frontDesk: {
+        generation: 1,
+        historySentForGeneration: 0,
+        lastOpenTasksHash: null,
+      },
+      stateCursor: null,
+    } as never,
+    entries: [shortCard, longCard],
+    tasks: [],
+    tailEntries: 10,
+    now: Date.parse("2026-11-29T10:05:00.000Z"),
+    sender: { kind: "user" },
+    replyToRef: null,
+    attachments: [],
+    correlationKey: "k1",
+    wakeRef: null,
+    userText: "а почему так?",
+    agentOnly: false,
+  });
+  const combined = built.items.map((i) => i.text).join("\n");
+  expect(combined).toContain("[+details: agents_task_read t_det02]");
+  expect(combined).not.toContain("gws gmail users messages list");
+  expect(combined).toContain("[cut:");
+  expect(combined).not.toContain("[+details: agents_task_read t_det03]");
+});

@@ -288,12 +288,41 @@ export function questionChoices(text: string): {
   return { text: out, ...(options ? { options } : {}), ...(options && action ? { action } : {}) };
 }
 
-/** Lines of a block after its heading, up to the next block heading. */
-function blockLines(rest: readonly string[], at: number): string[] {
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const STATUS_HEADING = /^\s*\**STATUS:/i;
+const FILES_HEADING = /^\s*\**FILES:\**\s*$/i;
+const SOURCES_HEADING = /^\s*\**SOURCES:\**\s*$/i;
+const DETAILS_HEADING = /^[ \t]*\**DETAILS:\**[ \t]*$/i;
+
+/** Find the first line index outside Markdown code fences (` ``` ` or `~~~`) matching `test`. */
+function findUnfencedLine(
+  lines: readonly string[],
+  test: (line: string) => boolean,
+  from = 0,
+): number {
+  let open = "";
+  for (let i = from; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const marker = FENCE_LINE.exec(line);
+    if (marker?.[1]) {
+      const [run, trailing] = [marker[1], marker[2] ?? ""];
+      if (!open) {
+        if (run[0] === "~" || !trailing.includes("`")) open = run;
+      } else if (run[0] === open[0] && run.length >= open.length && !trailing.trim()) {
+        open = "";
+      }
+      continue;
+    }
+    if (!open && test(line)) return i;
+  }
+  return -1;
+}
+
+/** Lines of a block after its heading, up to the next unfenced block heading. */
+function blockLines(rest: readonly string[], at: number, end?: number): string[] {
   if (at < 0) return [];
   const out: string[] = [];
-  for (const l of rest.slice(at + 1)) {
-    if (/^\s*\**(FILES|SOURCES|DETAILS):\**\s*$/i.test(l)) break;
+  for (const l of rest.slice(at + 1, end)) {
     const t = l
       .trim()
       .replace(/^[-*]\s+/, "")
@@ -303,36 +332,41 @@ function blockLines(rest: readonly string[], at: number): string[] {
   return out;
 }
 
-const DETAILS_HEADING = /^[ \t]*\**DETAILS:\**[ \t]*$/im;
-
 /** Keep the marked technical section available without adding it to the answer. */
 export function splitResultDetails(text: string): { text: string; details?: string } {
-  const match = DETAILS_HEADING.exec(text);
-  if (!match) return { text };
-  const details = text.slice(match.index + match[0].length).trim();
-  return { text: text.slice(0, match.index).trim(), ...(details ? { details } : {}) };
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const at = findUnfencedLine(lines, (l) => DETAILS_HEADING.test(l));
+  if (at < 0) return { text };
+  const head = lines.slice(0, at).join("\n").trim();
+  const details = lines
+    .slice(at + 1)
+    .join("\n")
+    .trim();
+  return { text: head, ...(details ? { details } : {}) };
 }
 
 export function withResultDetails(text: string, details?: string): string {
   return details ? `${text}\n\nDETAILS:\n${details}`.trim() : text;
 }
 
-/** Parses the worker result envelope (STATUS, then FILES and SOURCES in either order). */
+/** Parses the worker result envelope (STATUS, then FILES, SOURCES and DETAILS in any order). */
 export function parseEnvelope(raw: string): WorkerEnvelope {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  const at = lines.findIndex((l) => /^\s*\**STATUS:/i.test(l));
+  const at = findUnfencedLine(lines, (l) => STATUS_HEADING.test(l));
   if (at < 0) return { status: null, text: raw.trim(), files: [] };
   const header = (lines[at] ?? "").replace(/\*/g, "");
   const m = /STATUS:\s*(done|question|failed|nothing|step)\b/i.exec(header);
   const status = m ? ((m[1] ?? "").toLowerCase() as WorkerEnvelope["status"]) : null;
   if (!status) return { status: null, text: raw.trim(), files: [] };
   const rest = lines.slice(at + 1);
-  const filesAt = rest.findIndex((l) => /^\s*\**FILES:\**\s*$/i.test(l));
-  const sourcesAt = rest.findIndex((l) => /^\s*\**SOURCES:\**\s*$/i.test(l));
-  const detailsAt = rest.findIndex((l) => DETAILS_HEADING.test(l));
+  const filesAt = findUnfencedLine(rest, (l) => FILES_HEADING.test(l));
+  const sourcesAt = findUnfencedLine(rest, (l) => SOURCES_HEADING.test(l));
+  const detailsAt = findUnfencedLine(rest, (l) => DETAILS_HEADING.test(l));
   const blocks = [filesAt, sourcesAt, detailsAt].filter((i) => i >= 0).sort((a, b) => a - b);
   const firstBlock = blocks[0];
   const detailsEnd = blocks.find((i) => i > detailsAt);
+  const filesEnd = blocks.find((i) => i > filesAt);
+  const sourcesEnd = blocks.find((i) => i > sourcesAt);
   const details =
     detailsAt < 0
       ? ""
@@ -346,9 +380,13 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   // AGT-208: a worker that wrote its text first and the STATUS line last
   // (Security's review, 02.12) meant that text, not an empty result.
   const body = after || lines.slice(0, at).join("\n").trim();
-  const files = blockLines(rest, filesAt);
+  const files = blockLines(rest, filesAt, filesEnd);
   const sources = [
-    ...new Set(blockLines(rest, sourcesAt).filter((k) => /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(k))),
+    ...new Set(
+      blockLines(rest, sourcesAt, sourcesEnd).filter((k) =>
+        /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(k),
+      ),
+    ),
   ].slice(0, 50);
   // B-152: a step's first line may name its kind («KIND: payment»).
   let text = body;

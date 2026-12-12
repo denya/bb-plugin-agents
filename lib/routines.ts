@@ -1783,6 +1783,7 @@ async function routineBriefParts(
       (l): l is string => !!l,
     ),
     "If there is nothing worth the user's attention, end with exactly `STATUS: nothing` and no text.",
+    "Report only user-facing facts in the main answer; put any check commands, queries, HTTP checks or file paths under DETAILS: (or omit them).",
   ];
   // AGT-468: a run of an agent with a home folder works there (planWorker adds the line).
   const workspace = home

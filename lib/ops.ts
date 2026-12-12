@@ -129,7 +129,7 @@ export function lastPublic(
     const e = entries[i];
     if (!e || !countsForUnread(e) || foldedReplies.has(e.id)) continue;
     if (e.kind !== "agent" && e.kind !== "task") continue;
-    const text = e.kind === "task" ? splitResultDetails(e.text ?? "").text : e.text;
+    const text = splitResultDetails(e.text ?? "").text;
     const line = previewLine(text);
     if (line) return { line, at: e.ts };
   }

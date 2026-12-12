@@ -1,6 +1,6 @@
 // B-034: the turn reducer keeps BB's per-turn token use.
 import { expect, test } from "bun:test";
-import { type EventRowLike, parseEnvelope, reduceTurns } from "./turns.ts";
+import { type EventRowLike, parseEnvelope, reduceTurns, splitResultDetails } from "./turns.ts";
 
 test("B-034: a turn carries BB's token use of that turn", () => {
   const row = (seq: number, type: string, data: unknown = {}) =>
@@ -61,4 +61,48 @@ test("AGT-301: separates the answer, technical details, files and incoming-messa
   expect(oversized.text).toBe("Ready.");
   expect(oversized.details?.length).toBeLessThan(18_200);
   expect(oversized.details).toContain("The rest is in the work");
+});
+
+test("AGT-530: splitResultDetails is fence-aware and ignores empty or mid-line DETAILS:", () => {
+  expect(splitResultDetails("Answer.\n\nDETAILS:\n- Checked Gmail")).toEqual({
+    text: "Answer.",
+    details: "- Checked Gmail",
+  });
+  expect(splitResultDetails("Answer.\n  **details:**  \n- HTTP 200 OK")).toEqual({
+    text: "Answer.",
+    details: "- HTTP 200 OK",
+  });
+  expect(splitResultDetails("Answer.\n\nDETAILS:\n   \n")).toEqual({
+    text: "Answer.",
+  });
+  const fenced = "Answer.\n```sh\nDETAILS:\nnot details\n```\nAfter.";
+  expect(splitResultDetails(fenced)).toEqual({ text: fenced });
+  const tilde = "Answer.\n~~~\nDETAILS:\nnot details\n~~~";
+  expect(splitResultDetails(tilde)).toEqual({ text: tilde });
+  const vis = "Answer.\n```inline-vis\n<div>\nDETAILS:\n</div>\n```";
+  expect(splitResultDetails(vis)).toEqual({ text: vis });
+  const inline = "See DETAILS: below\nDETAILS: inline text";
+  expect(splitResultDetails(inline)).toEqual({ text: inline });
+  const both = "Answer.\n```\nDETAILS:\ninside\n```\n\nDETAILS:\nreal check";
+  expect(splitResultDetails(both)).toEqual({
+    text: "Answer.\n```\nDETAILS:\ninside\n```",
+    details: "real check",
+  });
+});
+
+test("AGT-530: parseEnvelope ignores fenced DETAILS: and handles any block order", () => {
+  const fenced = parseEnvelope(
+    "STATUS: done\nSummary.\n```\nDETAILS:\nexample inside code\n```\nDETAILS:\n- Checked via CLI\nFILES:\n/tmp/a.md",
+  );
+  expect(fenced.text).toBe("Summary.\n```\nDETAILS:\nexample inside code\n```");
+  expect(fenced.details).toBe("- Checked via CLI");
+  expect(fenced.files).toEqual(["/tmp/a.md"]);
+
+  const reordered = parseEnvelope(
+    "STATUS: done\nSummary.\nFILES:\n/tmp/b.md\nSOURCES:\ngmail|1\nDETAILS:\n- Query ran",
+  );
+  expect(reordered.text).toBe("Summary.");
+  expect(reordered.files).toEqual(["/tmp/b.md"]);
+  expect(reordered.sources).toEqual(["gmail|1"]);
+  expect(reordered.details).toBe("- Query ran");
 });

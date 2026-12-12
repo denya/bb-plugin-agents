@@ -108,7 +108,9 @@ import { testPlan } from "./test-area.ts";
 // updated RunningBar/elapsed checks (lib/runningBar.test.ts, ui/format.test.ts).
 // AGT-529 (D-111): +6 for live manifest skill filtering, configure() failure isolation
 // (lib/pluginSkills.test.ts), and doctor missingPluginSkills reporting (lib/doctor.test.ts).
-const TEST_CEILING = 1893;
+// AGT-530 (D-112): +7 for fence-aware DETAILS: parsing (lib/turns.test.ts), push/desk separation
+// (lib/push.test.ts), preview/quote/shownBefore/stateblock (lib/reply.test.ts), and AGT-447 boundary (lib/resultPreview.test.ts).
+const TEST_CEILING = 1900;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
