@@ -787,6 +787,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
+  rt.checkPluginSkills();
   await startProbeRuntime(rt);
   // B-169: empty front-desk and send-check models are BB's pick. AGT-260: not
   // awaited: on a fresh BB the provider list takes longer than BB's 30 s load limit.

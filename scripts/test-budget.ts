@@ -106,7 +106,9 @@ import { testPlan } from "./test-area.ts";
 // and collapsed preview blank-line compaction (lib/taskMention.test.ts).
 // AGT-528 (D-110): +1 for compact sidebar date labels (lib/agentOrder.test.ts) alongside
 // updated RunningBar/elapsed checks (lib/runningBar.test.ts, ui/format.test.ts).
-const TEST_CEILING = 1887;
+// AGT-529 (D-111): +6 for live manifest skill filtering, configure() failure isolation
+// (lib/pluginSkills.test.ts), and doctor missingPluginSkills reporting (lib/doctor.test.ts).
+const TEST_CEILING = 1893;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -112,6 +112,7 @@ import {
   spawnModeFor,
   syncSessionMode,
 } from "./permission.ts";
+import { availablePluginSkills, defaultPluginSkillsDir } from "./pluginSkills.ts";
 import type { Classify } from "./probeClassify.ts";
 import {
   loadProbes,
@@ -299,6 +300,7 @@ export const FRONT_DESK_SKILLS = [
 ];
 export const WORKER_SKILLS = ["agent-worker"];
 export const OTHER_SKILLS = ["agents"];
+export const ALL_PLUGIN_SKILLS = [...FRONT_DESK_SKILLS, ...WORKER_SKILLS, ...OTHER_SKILLS];
 
 /** B-147: the message that continues work on the next model of the chain. */
 const CONTINUE_ON_NEW_MODEL =
@@ -673,6 +675,11 @@ export class Runtime {
   private readonly storageRoots = new Map<string, string | null>();
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
+  /** Resolves the plugin's skills directory; tests override it to avoid touching the repo tree. */
+  resolveSkillsDir: () => string | null = () => defaultPluginSkillsDir();
+  /** Manifest skills missing on disk during the last check or configure() pass. */
+  missingPluginSkills: string[] = [];
+  private lastMissingSkillsKey = "";
   private lastInteractionCheck = new Map<string, number>();
   private lastDenialCheck = new Map<string, number>();
   /** B-165 W7: per worker thread, the last row read and the run so far. */
@@ -1075,16 +1082,42 @@ export class Runtime {
     if (changed || !this.seeds.has(slug)) await this.rebuildSeed(slug);
   }
 
+  private filterPluginSkills(ids: readonly string[]): string[] {
+    const skillsDir = this.resolveSkillsDir();
+    const { skills, missing } = availablePluginSkills(ids, skillsDir);
+    this.missingPluginSkills = missing;
+    const key = missing.join(",");
+    if (key !== this.lastMissingSkillsKey) {
+      this.lastMissingSkillsKey = key;
+      if (missing.length) {
+        this.bb.log.warn(
+          `plugin skills missing on disk (${missing.join(", ")}) in ${skillsDir ?? "(missing plugin skills directory)"}; skipping them to keep agents_* tools active — reload or reinstall the plugin`,
+        );
+      } else {
+        this.bb.log.info("plugin skills restored");
+      }
+    }
+    return skills;
+  }
+
+  /** Startup/reload check across all declared manifest skills. */
+  checkPluginSkills(): string[] {
+    this.filterPluginSkills(ALL_PLUGIN_SKILLS);
+    return this.missingPluginSkills;
+  }
+
   configure(context: Parameters<Parameters<BbPluginApi["agents"]["configure"]>[0]>[0]): {
     tools: string[];
     skills: string[];
     instructions?: string;
   } {
     const threadId = context.thread.id;
+    const originPluginId = context.origin?.pluginId;
+    const meta = context.pluginMetadata ?? {};
     // A model check reads text and answers; it gets no tools or skills.
     if (
-      context.origin.pluginId === this.bb.pluginId &&
-      (verifierThreads.has(threadId) || context.pluginMetadata.role === "verifier")
+      originPluginId === this.bb.pluginId &&
+      (verifierThreads.has(threadId) || meta.role === "verifier")
     ) {
       // Known before the check's first step: its cards are denied from here on.
       verifierThreads.add(threadId);
@@ -1092,15 +1125,10 @@ export class Runtime {
     }
     let info: RoleInfo | undefined = this.roles.get(threadId);
     const known = info !== undefined;
-    if (!info && context.origin.pluginId === this.bb.pluginId) {
-      info = this.roles.bindFromTicket(
-        threadId,
-        context.origin.pluginId,
-        this.bb.pluginId,
-        context.pluginMetadata,
-      );
+    if (!info && originPluginId === this.bb.pluginId) {
+      info = this.roles.bindFromTicket(threadId, originPluginId, this.bb.pluginId, meta);
     }
-    if (typeof context.pluginMetadata.ticket === "string" && !this.loggedOrigins.has(threadId)) {
+    if (typeof meta.ticket === "string" && !this.loggedOrigins.has(threadId)) {
       this.loggedOrigins.add(threadId);
       this.bb.log.info(
         `configure first pass: role=${info?.role ?? "none"} via=${known ? "map" : info ? "ticket" : "unbound"} origin=${JSON.stringify(context.origin)}`,
@@ -1108,21 +1136,34 @@ export class Runtime {
     }
     if (info?.role === "front-desk") {
       const seed = this.seeds.get(info.slug);
+      let memOn = false;
+      try {
+        memOn = this.memoryOn(info.slug);
+      } catch (err) {
+        this.bb.log.warn(`configure memoryOn failed for ${info.slug}: ${errMessage(err)}`);
+      }
+      const tools = [...new Set(FRONT_DESK_TOOLS)].filter((t) => t !== "agents_recall" || memOn);
       return {
-        tools: FRONT_DESK_TOOLS.filter((t) => t !== "agents_recall" || this.memoryOn(info.slug)),
-        skills: FRONT_DESK_SKILLS,
+        tools,
+        skills: this.filterPluginSkills(FRONT_DESK_SKILLS),
         ...(seed ? { instructions: seed } : {}),
       };
     }
     // The agent's own skills, from memory only: this callback is synchronous.
-    const own = info?.role === "worker" ? skillsBlock(this.store.get(info.slug)?.agent.skills) : "";
-    if (info?.role === "worker")
+    if (info?.role === "worker") {
+      let own = "";
+      try {
+        own = skillsBlock(this.store.get(info.slug)?.agent.skills);
+      } catch (err) {
+        this.bb.log.warn(`configure skillsBlock failed for ${info.slug}: ${errMessage(err)}`);
+      }
       return {
         tools: [],
-        skills: WORKER_SKILLS,
+        skills: this.filterPluginSkills(WORKER_SKILLS),
         instructions: own ? `${WORKER_RULES}\n\n${own}` : WORKER_RULES,
       };
-    return { tools: [], skills: OTHER_SKILLS };
+    }
+    return { tools: [], skills: this.filterPluginSkills(OTHER_SKILLS) };
   }
 
   // ----- chat entries ------------------------------------------------------

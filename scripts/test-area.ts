@@ -16,7 +16,7 @@ const areas = {
   memory:
     "notes* memsync recall* store matter* identity seed hindsight migrate dataFence deepArchive threadAgentDeep",
   ui: "composer* chat* panel runningBar menu* sidebar* sectionMove stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine resultPreview peerStack taskMention switcherKey circles threadsByAgent uploadCard digestNudge vis",
-  cli: "cli* readOnlyCommand doctor tasks agentSkills presets",
+  cli: "cli* readOnlyCommand doctor tasks agentSkills pluginSkills presets",
   release:
     "release* cleanTree guard privacy language* plainLine pure branchCheck errorText localLinks maskSecrets metrics approvalExpiry houseStatus",
 };

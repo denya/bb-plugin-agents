@@ -156,3 +156,20 @@ test("doctor log tail: an agent's slug in a warning is replaced by its label", a
   expect(f.logTail.join("\n")).toMatch(/front desk of A\d \(A\d\): session gone/);
   rt.dispose();
 });
+
+test("doctor: missingPluginSkills appears under Problems found only when non-empty", async () => {
+  const { rt } = await fakeRuntime({});
+  try {
+    rt.resolveSkillsDir = () => null;
+    const missingFacts = await doctorFacts(rt, "/nonexistent");
+    expect(missingFacts.missingPluginSkills?.length).toBeGreaterThan(0);
+    const missingText = doctorText(missingFacts);
+    expect(missingText).toContain("Problems found:");
+    expect(missingText).toContain("Plugin skills missing on disk (");
+
+    const okText = doctorText({ ...missingFacts, missingPluginSkills: [] });
+    expect(okText).not.toContain("Plugin skills missing on disk");
+  } finally {
+    rt.dispose();
+  }
+});

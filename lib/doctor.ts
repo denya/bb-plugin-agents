@@ -15,7 +15,8 @@ import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { hookLeftovers, removeCommand, removeHookEntry } from "./hookCleanup.ts";
 import { pushState } from "./notifyLevel.ts";
-import { httpStatus, type Runtime } from "./runtime.ts";
+import { availablePluginSkills } from "./pluginSkills.ts";
+import { ALL_PLUGIN_SKILLS, httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
   id: string;
@@ -57,6 +58,8 @@ export interface DoctorFacts {
   primaryHost: boolean;
   /** AGT-406: BB refused the plugin's push level on its threads (last error). */
   pushLevelError?: string | null;
+  /** AGT-529: declared plugin skills missing on disk (skills/<id>/SKILL.md). */
+  missingPluginSkills?: string[];
   providers: DoctorProvider[] | { error: string };
   desk: {
     provider: string;
@@ -138,6 +141,10 @@ export function doctorText(f: DoctorFacts): string {
   if (f.pushLevelError)
     problems.push(
       `BB refused the push level of an agent thread (${f.pushLevelError}): BB may push every finished turn of it.`,
+    );
+  if (f.missingPluginSkills?.length)
+    problems.push(
+      `Plugin skills missing on disk (${f.missingPluginSkills.join(", ")}): reload or reinstall the plugin.`,
     );
   out.push("");
   out.push("Providers:");
@@ -434,6 +441,7 @@ export async function doctorFacts(
     personalProject: !!rt.personalProjectId,
     primaryHost: !!rt.primaryHostId,
     pushLevelError: pushState(rt).error ? redact(pushState(rt).error as string) : null,
+    missingPluginSkills: availablePluginSkills(ALL_PLUGIN_SKILLS, rt.resolveSkillsDir()).missing,
     providers,
     desk: {
       provider: s.frontDeskProvider,
