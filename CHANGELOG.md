@@ -13,6 +13,11 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.10.4 — 2026-12-12
+
+- **Keep agent tools when a skill is unavailable.** Moving or reloading the plugin folder no longer drops an agent's tools if a built-in skill is temporarily missing on disk; unavailable skills are skipped with a warning and picked back up once restored (AGT-529).
+- **Doctor check for missing skills.** `bb agents doctor` now reports missing plugin skills directly under problems found (AGT-529).
+
 ## 0.10.3 — 2026-12-12
 
 - **Compact mobile agent list.** Removed the empty right column and the `Reply · ` prefix in the sidebar, shortened the communicator tag to `Comm` and scaled down circle avatars, freeing 100–115 px so agent names stay readable on iPhone.
