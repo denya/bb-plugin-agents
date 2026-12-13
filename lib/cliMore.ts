@@ -163,16 +163,15 @@ export function refuseOtherAgentSetup(
   rt: Runtime,
   threadId: string | undefined,
   slug: string,
-  what: string,
+  _what: string,
   words?: string | null,
 ): void {
   if (!threadId || !pluginThread(rt, threadId)) return;
   if (superThread(rt, threadId, slug)) return;
-  const who = threadAgent(rt, threadId);
-  // AGT-479 (D-094): the user's own message in the acting agent's chat, proven
-  // by the plugin (the running turn, the work's latest instruction, or words).
-  if (who.agent && who.agent !== slug && userConsent(rt, threadId, null, words)) return;
-  refuseFromPluginThread(rt, threadId, what);
+  // AGT-531 (D-113) / AGT-479 (D-094): the user's own message in the target's,
+  // super delegate's, or acting agent's chat — including when updating itself.
+  if (userConsent(rt, threadId, slug, words) || userConsent(rt, threadId, null, words)) return;
+  throw new PluginCliError(consentRefused(consentWhere(rt, slug)), { code: "forbidden" });
 }
 
 /** AGT-226: how long the user's message in an agent's chat counts as a command to bind. */
@@ -380,7 +379,8 @@ export async function refuseFromAgentWork(
   // AGT-345 (D-039): `--user-words`, a pointer to the user's own message.
   words?: string | null,
   // AGT-349 (D-040): access needs the plugin's proof; no super-delegate or fallback exit.
-  opts: { proofRequired?: boolean; selfOk?: boolean } = {},
+  // AGT-531 (D-113): globalConsent opens a non-target command (sections) on verified userConsent.
+  opts: { proofRequired?: boolean; selfOk?: boolean; globalConsent?: boolean } = {},
 ): Promise<UserApproval | undefined> {
   if (
     opts.selfOk &&
@@ -396,6 +396,11 @@ export async function refuseFromAgentWork(
     throw new PluginCliError(consentRefused(consentWhere(rt, target ?? null)), {
       code: "forbidden",
     });
+  }
+  if (opts.globalConsent && threadId && pluginThread(rt, threadId)) {
+    const ok = userConsent(rt, threadId, null, words);
+    if (ok) return ok;
+    throw new PluginCliError(consentRefused(consentWhere(rt, null)), { code: "forbidden" });
   }
   if (target && threadId && pluginThread(rt, threadId)) {
     const ok = userConsent(rt, threadId, target, words);
@@ -575,10 +580,20 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "action", description: "add | rename | rm | order", required: false },
         { name: "names", description: "Section names", required: false, variadic: true },
       ],
-      options: { json },
+      options: { json, "user-words": userWords },
       run: async ({ positionals, options }, ctx) => {
-        // B-199 (Security's audit H6): not from the plugin's own threads.
-        if (positionals.action) await refuseFromAgentWork(rt, ctx.threadId, "Sections");
+        // AGT-531 (D-113): sections are user-level organization; plugin threads need verified userConsent.
+        if (positionals.action)
+          await refuseFromAgentWork(
+            rt,
+            ctx.threadId,
+            "Sections",
+            undefined,
+            options["user-words"],
+            {
+              globalConsent: true,
+            },
+          );
         const list = rt.store.sections.sections.map((s) => ({ ...s }));
         const names = positionals.names ?? [];
         const action = positionals.action;
