@@ -110,7 +110,8 @@ import { testPlan } from "./test-area.ts";
 // (lib/pluginSkills.test.ts), and doctor missingPluginSkills reporting (lib/doctor.test.ts).
 // AGT-530 (D-112): +7 for fence-aware DETAILS: parsing (lib/turns.test.ts), push/desk separation
 // (lib/push.test.ts), preview/quote/shownBefore/stateblock (lib/reply.test.ts), and AGT-447 boundary (lib/resultPreview.test.ts).
-const TEST_CEILING = 1900;
+// AGT-532: +6 for strict-JSON UI RPC payload builders (sectionsSaveInput and setBindingWrite in lib/uiRpcInput.test.ts).
+const TEST_CEILING = 1906;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

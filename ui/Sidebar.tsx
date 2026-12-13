@@ -35,6 +35,7 @@ import {
   isPanelOpenState,
   isSectionAutoExpanded,
 } from "../lib/sidebarScroll.ts";
+import { sectionsSaveInput } from "../lib/uiRpcInput.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { LastReplyDate, WorkCompletedDate } from "./AgentActivityDates.tsx";
 import {
@@ -300,9 +301,7 @@ export function AgentList({ subPath }: { subPath: string }) {
     }
   };
   const writeSections = (next: Array<{ id?: string; name: string; collapsed: boolean }>) =>
-    rpc.call("sections.save", {
-      sections: next.map(({ id, name, collapsed }) => ({ id, name, collapsed })),
-    });
+    rpc.call("sections.save", sectionsSaveInput(next));
   const saveSections = (next: SectionView[]) => act(() => writeSections(next));
   const move = (slug: string, sectionId: string | null, before: string | null = null) =>
     act(() => rpc.call("agents.move", { slug, sectionId, before }));

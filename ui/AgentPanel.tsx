@@ -27,6 +27,7 @@ import { firstIdentityLine } from "../lib/identity.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import type { StarImage, StarRow } from "../lib/stars.ts";
 import { WHO_LINE_MAX } from "../lib/types.ts";
+import { setBindingWrite } from "../lib/uiRpcInput.ts";
 import { Avatar } from "./Avatar.tsx";
 import { CircleConfiguration } from "./CirclesSettings.tsx";
 import { DeleteAgent } from "./DeleteAgent.tsx";
@@ -1053,9 +1054,7 @@ function WhereItWorks({ agent }: { agent: AgentSummary }) {
                     checked={!!b.write}
                     onChange={(e) =>
                       void save(
-                        plain.map((x, j) =>
-                          j === i ? { ...x, write: e.target.checked || undefined } : x,
-                        ),
+                        plain.map((x, j) => (j === i ? setBindingWrite(x, e.target.checked) : x)),
                       )
                     }
                   />
