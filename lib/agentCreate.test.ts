@@ -40,19 +40,27 @@ test("an agent's front desk or direct worker may create an agent; a routine run 
   expect(() => refuseCreateFromRoutine(rt, "thr_run")).toThrow(/routine run/);
 });
 
-test("an agent sets up another agent (not itself) on the user's command; a routine run sets up none", async () => {
+test("an agent sets up itself or another agent on the user's command; a routine run sets up none", async () => {
   const { rt, store } = await fakeRuntime({});
   const r = rt.store.require("s");
   const desk = r.agent.frontDesk.threadId as string;
   // Security's review of 0.4.7 (high): no setup without the user's own command.
   startTurn(r.agent.frontDesk, null);
-  expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).toThrow(/plugin's own threads/);
+  expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).toThrow(
+    /No message of the user proves this/,
+  );
+  expect(() => refuseOtherAgentSetup(rt, desk, "s", "Notes")).toThrow(
+    /No message of the user proves this/,
+  );
   startTurn(r.agent.frontDesk, await userTurn(store, "s", "set PR up"));
   expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).not.toThrow();
   markTainted(rt, "s");
-  expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).toThrow(/plugin's own threads/);
+  expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).toThrow(
+    /No message of the user proves this/,
+  );
+  // AGT-531 (D-113): self-setup passes on verified userConsent too.
   startTurn(r.agent.frontDesk, await userTurn(store, "s", "again"));
-  expect(() => refuseOtherAgentSetup(rt, desk, "s", "Notes")).toThrow(/plugin's own threads/);
+  expect(() => refuseOtherAgentSetup(rt, desk, "s", "Notes")).not.toThrow();
   expect(() => refuseOtherAgentSetup(rt, "thr_owner", "s", "Notes")).not.toThrow();
   r.tasks.tasks.push({
     ...(r.tasks.tasks[0] ?? {}),
@@ -61,7 +69,7 @@ test("an agent sets up another agent (not itself) on the user's command; a routi
     routine: { id: "rt_x", run: "rr_x", rev: 1, title: "x", report: "when-something" },
   } as never);
   expect(() => refuseOtherAgentSetup(rt, "thr_run2", "pr", "Notes")).toThrow(
-    /plugin's own threads/,
+    /No message of the user proves this/,
   );
 });
 
@@ -190,11 +198,13 @@ test("AGT-230: another agent is set up from the front desk on the user's own tur
     routine: null,
     turn: "wake:t_www008:1",
   } as never);
-  expect(() => refuseOtherAgentSetup(rt, "thr_w9", "pr", "Notes")).toThrow(/plugin's own threads/);
+  expect(() => refuseOtherAgentSetup(rt, "thr_w9", "pr", "Notes")).toThrow(
+    /No message of the user proves this/,
+  );
   startTurn(r.agent.frontDesk, "wake:t_www009:1");
   expect(() =>
     refuseOtherAgentSetup(rt, r.agent.frontDesk.threadId as string, "pr", "Notes"),
-  ).toThrow(/plugin's own threads/);
+  ).toThrow(/No message of the user proves this/);
   startTurn(r.agent.frontDesk, said);
   expect(() =>
     refuseOtherAgentSetup(rt, r.agent.frontDesk.threadId as string, "pr", "Notes"),
