@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import {
+  answerFiles,
   answerLink,
   answerPage,
+  answerSources,
   assignment,
   deskLink,
   markAnswers,
@@ -131,4 +133,57 @@ test("public window keeps original id, files and read state on late delivery and
   expect(view.entries[0]?.id).toBe(events[0]!.id);
   expect(view.entries[0]?.parts).toHaveLength(2);
   expect(view.unread.count).toBe(0);
+});
+
+test("linked run and audit share only the exact finding, with or without a coverage hint", () => {
+  const finding = "TIE — заменить две ссылки.";
+  const limit = "Одну страницу проверить не удалось.";
+  const audit = "Проверены 28 страниц, 16 адресов. Исправить меню.";
+  for (const covers of [true, false])
+    for (const reverse of [true, false])
+      for (const extra of ["", limit]) {
+        const first = {
+          ...a,
+          text: [finding, extra].join(" ").trim(),
+          answer: { root: "run:one", revision: 1 },
+        };
+        const second = {
+          ...b,
+          text: `${finding} ${audit}`,
+          answer: { ...(covers ? b.answer : {}), root: "run:one" },
+        };
+        const events = reverse ? [second, first] : [first, second];
+        const shown = visibleParts(page(events)[0]!.parts!)
+          .map((p) => p.text)
+          .join(" ");
+        expect(shown.split(finding)).toHaveLength(2);
+        expect(shown).toContain(audit);
+        if (extra) expect(shown).toContain(limit);
+        expect(first.text).toContain(finding);
+      }
+  const before = "**Было** — https://example.com/a\n\n**Станет** — https://example.com/b";
+  const to = "[old](https://example.com/a) → [new](https://example.com/b)";
+  const rendered = visibleParts([
+    { ...a, text: `${before}\n\n${limit}` },
+    { ...b, text: to },
+  ]);
+  expect(rendered.map((p) => p.text)).toEqual([limit, to]);
+});
+test("one task link per worker, all versions, one chip per file target", () => {
+  const revision = {
+    ...b,
+    id: "next",
+    answer: { ...b.answer!, revision: 2 },
+    text: "После уточнения проверены 29 страниц.",
+  };
+  const events = [a, b, revision];
+  expect(answerSources(events)).toEqual([[a], [b, revision]]);
+  expect(answerFiles(events)).toEqual([revision]);
+  expect(visibleParts([revision, b, a]).map((p) => p.text)).toEqual([revision.text, a.text]);
+  expect(
+    answerFiles([
+      b,
+      { ...revision, files: [{ url: "https://example.com/other", label: "Audit" }] },
+    ]),
+  ).toHaveLength(2);
 });

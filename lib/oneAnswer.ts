@@ -104,12 +104,91 @@ export function answerPage(entries: readonly PublicEntry[]) {
     });
 }
 
-export function visibleParts(parts: Part[]) {
-  const covered = new Map<string, number | undefined>();
-  const summaries = new Map<string, Part>();
+// Keep the version list intact, including old file metadata and reply ids.
+// A routine run has its own root, even if a later run reuses the thread.
+export function answerSources(parts: Part[]) {
+  const groups = new Map<string, Part[]>();
   for (const p of parts) {
-    if (p.kind === "task" && p.event === "result" && p.answer?.covers)
-      covered.set(p.answer.covers, p.answer.coversRevision);
+    const key = p.kind === "task" ? p.task : p.id;
+    const versions = groups.get(key) ?? [];
+    versions.push(p);
+    groups.set(key, versions);
+  }
+  return [...groups.values()].map((versions) =>
+    versions.sort((a, b) => (a.answer?.revision ?? 0) - (b.answer?.revision ?? 0)),
+  );
+}
+
+export function answerFiles(parts: Part[]) {
+  const seen = new Set<string>();
+  const out: TaskEntry[] = [];
+  for (const p of [...parts].reverse()) {
+    if (p.kind !== "task") continue;
+    const files = p.files?.filter((f) => {
+      const key =
+        "url" in f
+          ? f.url
+          : JSON.stringify([
+              f.target.kind,
+              f.target.kind === "host"
+                ? f.target.hostId
+                : f.target.kind === "workspace"
+                  ? f.target.environmentId
+                  : f.target.threadId,
+              f.target.path,
+            ]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (files?.length || p.event === "failed") out.push({ ...p, files });
+  }
+  return out.reverse();
+}
+
+// Compare complete prose units only within an explicitly linked answer. Do not
+// split a table, code block, list, link or visualization into partial Markdown.
+function units(text: string) {
+  if (/^```|^~~~/m.test(text)) return [text];
+  return text
+    .split(/(\n\n+)/)
+    .flatMap((block) =>
+      /^(?:\s*[-*+>#|]|\s*\d+[.)] )/m.test(block) || block.includes("](")
+        ? [block]
+        : block.split(/(?<=[.!?])(?=\s+\p{Lu})|(?= · )/u),
+    );
+}
+
+// An explicit scope hint alone cannot certify that a report is complete.
+// A before/after pair may also appear as a single Markdown transition.
+function withoutRepeatedPair(text: string, report: string) {
+  return text.replace(
+    /^\*\*(?:Было|Before)\*\* — (https?:\/\/\S+)\n\n\*\*(?:Станет|After)\*\* — (https?:\/\/\S+)$/gm,
+    (pair, from, to) =>
+      report
+        .split("\n")
+        .some((line) => line.includes(`](${from}) → [`) && line.includes(`](${to})`))
+        ? ""
+        : pair,
+  );
+}
+
+function covers(p: Part, other: Part) {
+  return (
+    other.kind === "task" &&
+    p.answer?.covers === other.task &&
+    p.answer.coversRevision === other.answer?.revision
+  );
+}
+
+export function visibleParts(parts: Part[]) {
+  const summaries = new Map<string, Part>();
+  const newest = new Map<string, TaskEntry>();
+  for (const p of parts) {
+    if (p.kind === "task" && p.event === "result") {
+      const prev = newest.get(p.task);
+      if (!prev || (prev.answer?.revision ?? 0) <= (p.answer?.revision ?? 0)) newest.set(p.task, p);
+    }
     if (
       p.kind === "agent" &&
       p.answer?.source &&
@@ -122,25 +201,46 @@ export function visibleParts(parts: Part[]) {
     )
       summaries.set(p.answer.source, p);
   }
-  const seen = new Set<string>();
-  const newest = new Map<string, Part>();
-  for (const p of parts) if (p.kind === "task" && p.event === "result") newest.set(p.task, p);
-  return parts
-    .filter((p) => {
-      if (p.kind === "agent" && p.answer?.source && summaries.has(p.answer.source)) return false;
-      return (
-        p.kind !== "task" ||
-        p.event !== "result" ||
-        ((!covered.has(p.task) || covered.get(p.task) !== p.answer?.revision) &&
-          newest.get(p.task) === p)
-      );
-    })
-    .map((p) => summaries.get(p.id) ?? p)
-    .filter((p) => {
-      if (!p.text || p.vis?.length || p.details || (p.kind === "task" && p.event === "failed"))
-        return true;
-      if (seen.has(p.text)) return false;
-      seen.add(p.text);
-      return true;
-    });
+  const current = parts
+    .filter((p) =>
+      p.kind === "agent"
+        ? !p.answer?.source || !summaries.has(p.answer.source)
+        : p.event !== "result" || newest.get(p.task) === p,
+    )
+    .map((p) => summaries.get(p.id) ?? p);
+  const owners = new Map<string, Part>();
+  const pieces = new Map<Part, string[]>();
+  for (const p of current) {
+    if (!p.text || p.vis?.length || (p.kind === "task" && p.event === "failed")) continue;
+    const text = p.text.includes("**")
+      ? current.reduce(
+          (text, q) =>
+            q !== p && q.text?.includes(" → ") ? withoutRepeatedPair(text, q.text) : text,
+          p.text,
+        )
+      : p.text;
+    const blocks = units(text);
+    pieces.set(p, blocks);
+    for (const block of blocks) {
+      const key = block.trim();
+      if (!key) continue;
+      const owner = owners.get(key);
+      if (
+        !owner ||
+        covers(p, owner) ||
+        (!covers(owner, p) && (owner.text?.length ?? 0) < p.text.length)
+      )
+        owners.set(key, p);
+    }
+  }
+  return current.flatMap((p) => {
+    const blocks = pieces.get(p);
+    if (!blocks) return [p];
+    const text = blocks
+      .filter((b) => !b.trim() || owners.get(b.trim()) === p)
+      .join("")
+      .trim();
+    if (!text && !p.details) return [];
+    return [text === p.text ? p : { ...p, text }];
+  });
 }

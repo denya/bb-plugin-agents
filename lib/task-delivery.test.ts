@@ -163,6 +163,7 @@ test("a queued follow-up is visible on the work's line and in the bar, and goes 
   expect(task.queuedTells?.count).toBe(1);
   const view = tasksList(rt, "s").find((t) => t.ref === task.ref);
   expect(view?.queued?.count).toBe(1);
+  expect(view).not.toHaveProperty("answerRoot");
   const bar = runningItems(tasksList(rt, "s"));
   expect(bar).toHaveLength(1);
   expect(bar[0]?.modelLabel).toBe("M-Cheap");

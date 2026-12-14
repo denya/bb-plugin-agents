@@ -118,7 +118,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-23 / AGT-523: +5 for independent dwell deadlines, legacy pagination, report
 // ownership, actionable choices and a two-branch summary with a late correction.
 // AGT-543: +6 for both completion orders, wake, actions, routine isolation and replay.
-const TEST_CEILING = 1934;
+// AGT-543: +2 for partial overlap and distinct versions, links and file targets.
+const TEST_CEILING = 1936;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
