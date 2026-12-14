@@ -1336,6 +1336,10 @@ export class Runtime {
       extra.push(
         `Your workers run on ${workers.replace(/[\r\n]/g, " ")} unless a rule or the user names another model; for work on it, leave provider and model out.`,
       );
+    if (!opts.wakeRef && opts.sender.kind === "user")
+      extra.push(
+        "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
+      );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
       const asks = record.tasks.tasks.filter(
