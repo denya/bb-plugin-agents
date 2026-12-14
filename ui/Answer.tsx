@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { type Part, visibleParts } from "../lib/oneAnswer.ts";
+import { answerFiles, answerSources, type Part, visibleParts } from "../lib/oneAnswer.ts";
 import type { TaskEntry } from "../lib/types.ts";
 
 export function Answer({
@@ -19,7 +19,7 @@ export function Answer({
   actions: (part: Part) => ReactNode;
   pending: { ref: string; title: string; state: string }[];
 }) {
-  const sources = parts.filter((p): p is TaskEntry => p.kind === "task");
+  const groups = answerSources(parts);
   return (
     <div className="min-w-0 text-sm leading-6 [overflow-wrap:anywhere]">
       {visibleParts(parts).map((p) => (
@@ -30,7 +30,7 @@ export function Answer({
           {body(p)}
         </div>
       ))}
-      {sources.map((p) => (
+      {answerFiles(parts).map((p) => (
         <div key={p.id}>{files(p)}</div>
       ))}
       {pending.map((t) => (
@@ -40,33 +40,39 @@ export function Answer({
       ))}
       <details className="mt-1 min-w-0">
         <summary className="min-h-11 cursor-pointer py-2 text-muted-foreground">
-          {labels.workers} · {sources.length}
+          {labels.workers} · {groups.filter((g) => g[0]?.kind === "task").length}
         </summary>
-        {parts.map((p) => (
-          <div
-            key={p.id}
-            data-entry={p.id === parts[0]?.id ? undefined : p.id}
-            className="min-w-0 border-l border-border pl-2"
-          >
-            {p.kind === "task" ? (
-              <button
-                type="button"
-                disabled={!p.thread}
-                onClick={() => open(p)}
-                className="min-h-11 max-w-full whitespace-normal text-left text-brand hover:underline"
-              >
-                {p.title} · {p.event} {p.thread ? "↗" : ""}
-              </button>
-            ) : (
-              <span>Front desk</span>
-            )}
-            <details>
-              <summary className="min-h-11 cursor-pointer py-2">{labels.original}</summary>
-              {body(p)}
-              {actions(p)}
-            </details>
-          </div>
-        ))}
+        {groups.map((versions) => {
+          const p = versions.at(-1)!;
+          return (
+            <div key={versions[0]!.id} className="min-w-0 border-l border-border pl-2">
+              {p.kind === "task" ? (
+                <button
+                  type="button"
+                  disabled={!p.thread}
+                  onClick={() => open(p)}
+                  className="min-h-11 max-w-full whitespace-normal text-left text-brand hover:underline"
+                >
+                  {p.title} · {p.event} {p.thread ? "↗" : ""}
+                </button>
+              ) : (
+                <span>Front desk</span>
+              )}
+              {versions.map((v, i) => (
+                <div key={v.id} data-entry={v.id === parts[0]?.id ? undefined : v.id}>
+                  <details>
+                    <summary className="min-h-11 cursor-pointer py-2">
+                      {labels.original}
+                      {versions.length > 1 ? ` · ${i + 1}` : ""}
+                    </summary>
+                    {body(v)}
+                    {actions(v)}
+                  </details>
+                </div>
+              ))}
+            </div>
+          );
+        })}
       </details>
     </div>
   );

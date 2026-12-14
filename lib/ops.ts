@@ -1124,7 +1124,7 @@ export function whereLabel(t: Task, projectName: (id: string) => string | null):
 export function tasksList(rt: Runtime, slug: string): TaskView[] {
   return rt.store.require(slug).tasks.tasks.map((t) => ({
     ref: t.ref,
-    answerRoot: answerLink(t)?.root,
+    ...(answerLink(t) ? { answerRoot: answerLink(t)?.root } : {}),
     title: t.title,
     state: t.state,
     kind: t.kind,
