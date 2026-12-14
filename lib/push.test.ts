@@ -7,7 +7,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
 import { chatList } from "./ops.ts";
 import { notForUser, pushBody, pushTemplate } from "./push.ts";
-import { reportSources } from "./reportSources.ts";
+import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task } from "./types.ts";
 
@@ -335,13 +335,20 @@ test("AGT-523: a local check on a return stays quiet, then one summary with both
   record.tasks.tasks.push(t);
   (a.rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
   await a.result(late, "STATUS: done\nLate check");
-  await a.deskTurn("w2", "Correction from the second branch.");
+  // The same turn opens a follow-up while correcting the published answer.
+  branch.state = "sent";
+  a.rt.noteStep("s");
+  await a.deskTurn("w2", "Both reviewed. The limitation has been resolved.");
   expect(a.rt.store.entry("s", first.id)).toMatchObject({
-    text: "Both reviewed. One limitation remains.\n\nCorrection from the second branch.",
+    text: "Both reviewed. The limitation has been resolved.",
     details: expect.stringContaining("Late supporting evidence"),
   });
   expect(page().unread.count).toBe(0);
   expect(a.pushes).toHaveLength(1);
+  expect(
+    a.rt.store.view("s").filter((e) => e.kind === "agent" && e.audience === "user"),
+  ).toHaveLength(1);
+  expect(record.agent.readCursor).toBe(first.id);
   branch.delivered = [
     "x_build:answer#card:receipt",
     "x_build:result:t_one:1#card:one",
@@ -358,9 +365,25 @@ test("AGT-523: a local check on a return stays quiet, then one summary with both
         authorName: null,
         threadId: null,
         createdAt: "",
-        body: `finding-${id}\nref: internal`,
+        body: `finding-${id} ${"long ".repeat(1600)}end-${id}\nref: internal`,
       })),
   );
+  const legacy = [
+    "desk detail",
+    "~~~\nbuild · ABC-1\n~~~",
+    "~~~\nbuild · ABC-1\nfinding-one [cut]\n~~~",
+    "~~~\ncode\nkeep this\n~~~",
+  ]
+    .join("\n\n")
+    .replaceAll("~~~", "`".repeat(3));
+  const canonical = addSources(legacy, notes);
+  expect(canonical).toContain("desk detail");
+  expect(canonical).toContain("keep this");
+  expect(canonical).toContain("end-one");
+  expect(canonical).not.toContain("[cut]");
+  expect(promptSources(notes).join(" ")).toContain("[cut]");
+  expect(addSources(canonical, notes)).toBe(canonical);
+  expect(canonical.match(/finding-one/g)).toHaveLength(1);
   expect(notes.join(" ")).toContain("finding-one");
   expect(notes.join(" ")).toContain("finding-two");
   expect(notes.join(" ")).not.toMatch(/finding-(receipt|unrelated)|ref: internal/);
