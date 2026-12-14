@@ -88,6 +88,8 @@ const CHAT_LABELS = {
       question: "Есть вопрос",
     },
     from: (name: string) => `от ${name}`,
+    workers: "Исполнители",
+    original: "Оригинал",
     technicalDetails: "Детали проверки",
   },
   Spanish: {
@@ -134,6 +136,8 @@ const CHAT_LABELS = {
       question: "Hay una pregunta",
     },
     from: (name: string) => `de ${name}`,
+    workers: "Ejecutores",
+    original: "Original",
     technicalDetails: "Detalles técnicos",
   },
   English: {
@@ -180,6 +184,8 @@ const CHAT_LABELS = {
       question: "Question received",
     },
     from: (name: string) => `from ${name}`,
+    workers: "Workers",
+    original: "Original",
     technicalDetails: "Technical details",
   },
 };

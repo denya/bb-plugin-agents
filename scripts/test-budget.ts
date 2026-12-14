@@ -117,7 +117,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-534 v2: +8 for bound reserve reuse, probe scope, quota evidence, four ten-event replay scenarios and lease fencing.
 // AGT-23 / AGT-523: +5 for independent dwell deadlines, legacy pagination, report
 // ownership, actionable choices and a two-branch summary with a late correction.
-const TEST_CEILING = 1928;
+// AGT-543: +6 for both completion orders, wake, actions, routine isolation and replay.
+const TEST_CEILING = 1934;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

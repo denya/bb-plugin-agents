@@ -995,6 +995,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "Optional routing note when this turn carries verified user wording. The plugin passes that wording verbatim and adds context. Without it, supply the work instruction.",
         ),
+      answerOf: z
+        .string()
+        .optional()
+        .describe(
+          "Task ref for another part of the SAME user request, including a clarification in a later message. Display only. Never for a new request.",
+        ),
+      coversAnswer: z
+        .boolean()
+        .optional()
+        .describe(
+          "Only with answerOf: this broader audit includes all findings of the earlier narrow check. Include those findings and limitations in the full report.",
+        ),
+      independentAnswer: z
+        .boolean()
+        .optional()
+        .describe("A separate request in the same turn, with its own answer."),
       card: z.string().optional().describe("BB Tasks card key for this work"),
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
@@ -1108,6 +1124,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "Optional routing note when this turn carries verified user wording. Without it, supply the follow-up instruction.",
         ),
       card: z.string().optional().describe("BB Tasks card key for this follow-up"),
+      sameAnswer: z
+        .boolean()
+        .optional()
+        .describe(
+          "true for corrections or additions to the same answer, even after completion. Omit for a new question.",
+        ),
       mode: z.enum(["steer", "queue"]).default("steer"),
       authorised: z
         .array(z.string().max(300))

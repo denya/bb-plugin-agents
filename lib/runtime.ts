@@ -104,6 +104,7 @@ import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
 import { type MetricEvent, metric, WorkerTurnMetrics } from "./metrics.ts";
 import { loadPushState, quietThread, savePushState } from "./notifyLevel.ts";
+import { answerLink, deskLink } from "./oneAnswer.ts";
 import { ownerContinuationText, recordOwnerContinuation } from "./ownerContinuation.ts";
 import {
   modeDrifted,
@@ -1334,6 +1335,10 @@ export class Runtime {
     if (workers)
       extra.push(
         `Your workers run on ${workers.replace(/[\r\n]/g, " ")} unless a rule or the user names another model; for work on it, leave provider and model out.`,
+      );
+    if (!opts.wakeRef && opts.sender.kind === "user")
+      extra.push(
+        "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -3390,7 +3395,13 @@ export class Runtime {
         await this.returnShownOpen(slug, wakeKey ?? null);
       } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
-        const ex = await this.extract(slug, o.text, eventKey, null);
+        const directAnswer = /^\s*\[\[answer\]\]\s*/.exec(o.text);
+        const ex = await this.extract(
+          slug,
+          o.text.slice(directAnswer?.[0].length ?? 0),
+          eventKey,
+          null,
+        );
         const split = splitResultDetails(ex.text);
         const mainText = scrub(split.text, this.titleOf(slug), this.noteIdOf(slug));
         const rawDetails = split.details ? cutResult(maskSecrets(split.details)) : undefined;
@@ -3417,6 +3428,15 @@ export class Runtime {
             !!acts?.stepped && acts.entryId === turnId,
           );
           const root = target.reportRoot;
+          const linkedTask = about && this.store.task(slug, about);
+          const answer =
+            !answers && !root && target.audience === "user"
+              ? wakeRefOf(turnId)
+                ? deskLink(this.store.view(slug), turnId)
+                : directAnswer && turnId && this.store.entry(slug, turnId)?.kind === "user"
+                  ? { root: (linkedTask && answerLink(linkedTask)?.root) || turnId }
+                  : undefined
+              : undefined;
           const previous =
             root && target.audience === "user"
               ? this.store
@@ -3453,6 +3473,7 @@ export class Runtime {
             await this.append(slug, {
               kind: "agent",
               ...target,
+              ...(answer ? { answer } : {}),
               text,
               ...(reportDetails ? { details: reportDetails } : {}),
               ...(ex.ids.length ? { vis: ex.ids } : {}),
@@ -3477,7 +3498,13 @@ export class Runtime {
                 const body = pushBody(scrub(said, this.titleOf(slug)));
                 if (body) await this.sendPush(slug, `${slug}:summary:${root}`, body);
               }
-            } else await this.pushLateReply(slug, turnId, said, eventKey);
+            } else
+              await this.pushLateReply(
+                slug,
+                turnId,
+                said,
+                answer ? `answer:${answer.root}` : eventKey,
+              );
           }
         }
         // Nothing left to show after cleaning: the same as a silent turn.
@@ -3981,6 +4008,7 @@ export class Runtime {
       thread: task.threadId,
       event,
       reportRoot: taskRoot(this.store.require(slug), task),
+      ...(answerLink(task) ? { answer: answerLink(task) } : {}),
       audience:
         event === "needs_you"
           ? extra.askedOf || extra.askedBy
@@ -5913,7 +5941,9 @@ export class Runtime {
     if (!body) return;
     await this.sendPush(
       slug,
-      opts.key ??
+      (kind !== "needs_you" && answerLink(task)
+        ? `${slug}:answer:${answerLink(task)?.root}`
+        : opts.key) ??
         `${slug}:${task.ref}:${task.revision}:${kind}:${task.needsYou?.since ?? task.finishedAt ?? ""}:${textKey(body)}`,
       body,
     );

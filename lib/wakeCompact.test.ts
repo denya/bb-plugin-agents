@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { MetricEvent } from "./metrics.ts";
+import { chatList } from "./ops.ts";
 import { WAKE_CARD_LINE } from "./stateblock.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task, TaskEntry } from "./types.ts";
@@ -207,4 +208,17 @@ test("a failed result never folds; a restart shows a pending card in full", asyn
   await c.result(c.task(), TABLE);
   await c.deskTurn("w1", "", "failed");
   expect(c.card()?.compact).toBeNull();
+});
+
+test("a linked wake is one public answer and both originals remain available", async () => {
+  const a = await setup();
+  const t = a.task({ answer: { root: "c_000001", revision: 1 } });
+  await a.result(t, "First finding.");
+  await a.deskTurn("w1", "The confirmed finding includes the final total.");
+  const view = chatList(a.rt, { slug: "s", limit: 50 });
+  expect(view.entries.filter((e) => e.kind === "agent" || e.kind === "task")).toHaveLength(1);
+  expect(view.entries.find((e) => e.parts)?.parts?.map((p) => p.text)).toEqual([
+    "First finding.",
+    "The confirmed finding includes the final total.",
+  ]);
 });

@@ -1,3 +1,4 @@
+import { answerLink, assignment } from "./oneAnswer.ts";
 import { replyTargetRefusal } from "./reply.ts";
 import { showWorkCard } from "./workTitle.ts";
 // Task operations behind the front-desk tools and the page.
@@ -187,6 +188,9 @@ export function judgeBriefLine(where: Where): string {
 }
 
 export interface StartArgs {
+  answerOf?: string;
+  coversAnswer?: boolean;
+  independentAnswer?: boolean;
   title: string;
   brief: string;
   card?: string | undefined;
@@ -1201,6 +1205,12 @@ export async function startTask(
     ...(boardCard ? { boardCard } : {}),
     ...startMark(rt, slug),
     turn: record.agent.frontDesk.turnEntryId ?? null,
+    ...(!exchange &&
+    !args.chain &&
+    (turnEntry(rt, slug)?.sender.kind === "user" ||
+      record.agent.frontDesk.turnEntryId?.startsWith("wake:"))
+      ? { answer: assignment(record.tasks.tasks, record.agent.frontDesk.turnEntryId, ref, args) }
+      : {}),
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
@@ -1560,7 +1570,17 @@ export async function tellFromDesk(
   // AGT-471 (D-090): the user's quoted words answer work waiting on their own answer.
   const asUser = await tellAsUserAnswer(rt, slug, args);
   if (asUser) return asUser;
-  return tellTask(rt, slug, args);
+  const task = rt.store.task(slug, args.ref);
+  const related =
+    args.sameAnswer && task && turnEntry(rt, slug)?.sender.kind === "user"
+      ? answerLink(task)
+      : undefined;
+  const result = await tellTask(rt, slug, args);
+  if (task && related && task.revision !== related.revision) {
+    task.answer = { ...related, revision: task.revision };
+    await rt.store.saveTasks(slug);
+  }
+  return result;
 }
 
 export async function tellTask(
@@ -1620,6 +1640,7 @@ async function tellTaskInner(
     ref: string;
     message: string;
     mode: "steer" | "queue";
+    sameAnswer?: boolean;
     /** Outside actions the user approved for this follow-up (checked like a start). */
     authorised?: string[] | undefined;
     /** BB sidebar section (id or name) to show the worker thread in. */

@@ -537,6 +537,7 @@ export interface Task {
   turn?: string | null;
   /** User entry behind the latest delivered instruction; null clears the opening quote. */
   tellTurn?: string | null;
+  answer?: import("./oneAnswer.ts").AnswerLink;
   /** A future instruction is bound to the queued input; older records have only the entry id. */
   queuedTellTurns?: Record<
     string,
@@ -689,6 +690,9 @@ export type TaskEvent =
   | "closed";
 
 interface ChatBase {
+  answer?: import("./oneAnswer.ts").AnswerLink;
+  answerAnchor?: string;
+  parts?: import("./oneAnswer.ts").Part[];
   /** Presentation only. Never conveys authority. */
   audience?: "internal" | "user" | "action";
   reportRoot?: string;

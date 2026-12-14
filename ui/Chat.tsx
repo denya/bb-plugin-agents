@@ -1,3 +1,4 @@
+import { Answer } from "./Answer.tsx";
 // The chat: user bubbles, agent replies and results as
 // native messages, one status line per running task, a hover action bar.
 
@@ -2132,6 +2133,8 @@ export function AgentChat({
         }
       }
       if (!el) return false;
+      const container = el.closest("details");
+      if (container) container.open = true;
       takeView();
       // AGT-435: a smooth jump is ours until it settles: its scroll events
       // load no page midway.
@@ -3184,6 +3187,65 @@ export function AgentChat({
       );
     }
     const isUnread = unreadIds.has(e.id);
+    if (e.parts && (e.kind === "task" || e.kind === "agent")) {
+      rows.push(
+        <div
+          key={e.id}
+          data-entry={e.id}
+          data-unread={isUnread ? "1" : undefined}
+          className={`my-1.5 min-w-0 ${tint(isUnread)}`}
+        >
+          <Answer
+            labels={copy}
+            parts={e.parts}
+            pending={(tasks.data?.tasks ?? []).filter(
+              (t) =>
+                t.answerRoot === e.answer?.root &&
+                ["starting", "running", "queued", "needs_you"].includes(t.state),
+            )}
+            body={(p) => (
+              <div className={CONTAIN}>
+                <WorkResultText slug={slug} text={p.text ?? ""} vis={p.vis} />
+                <TechnicalDetails slug={slug} details={p.details} label={copy.technicalDetails} />
+              </div>
+            )}
+            files={(p) => (
+              <>
+                <FilesLine slug={slug} entryId={p.id} files={p.files ?? []} onMore={onOpenFiles} />
+                {p.event === "failed" &&
+                taskByRef.get(p.task)?.state === "failed" &&
+                latestOfTask.get(p.task) === p.id ? (
+                  <button
+                    type="button"
+                    onClick={() => void act(() => rpc.call("tasks.retry", { slug, task: p.task }))}
+                  >
+                    {copy.retry}
+                  </button>
+                ) : null}
+              </>
+            )}
+            open={(p) => open(p.task, p.title, p.thread)}
+            actions={(p) => (
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => void copyToClipboard({ text: plainText(p.text ?? "") })}
+                >
+                  Copy
+                </button>
+                <button type="button" onClick={() => replyTo(p)}>
+                  Reply
+                </button>
+                <button type="button" onClick={() => star(p.id)}>
+                  {starred.has(`e:${p.id}`) ? "Unstar" : "Star"}
+                </button>
+              </div>
+            )}
+          />
+        </div>,
+      );
+      continue;
+    }
     if (isRequestReturn(e)) {
       const subject = "text" in e ? /^Not done: «(.+?)»\. «/.exec(e.text ?? "")?.[1] : undefined;
       // AGT-504 (D-100): a notice about agent traffic joins the run's one line.
