@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { addressedHistory } from "./audience.ts";
 import { chatId, chatNum, sha256 } from "./ids.ts";
+import { markAnswers } from "./oneAnswer.ts";
 import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
 import {
@@ -1028,10 +1029,12 @@ export class Store {
     const chat = this.require(slug).chat;
     const hit = this.viewCache.get(chat);
     if (hit && hit.length === chat.length) return hit.out.slice();
-    const out = addressedHistory(
-      materialize(chat),
-      this.require(slug).tasks.tasks,
-      this.require(slug).exchanges.items,
+    const out = markAnswers(
+      addressedHistory(
+        materialize(chat),
+        this.require(slug).tasks.tasks,
+        this.require(slug).exchanges.items,
+      ),
     );
     this.viewCache.set(chat, { length: chat.length, out });
     return out.slice();

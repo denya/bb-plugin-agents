@@ -38,6 +38,7 @@ export function countsForUnread(e: PublicEntry): boolean {
   if ((e.kind === "agent" || e.kind === "task") && e.choice)
     return e.choice.state === "open" && !e.choice.laterUntil;
   if (e.audience === "internal") return false;
+  if (e.answerAnchor) return e.id === e.answerAnchor;
   switch (e.kind) {
     case "agent":
       // An answer that goes back to the agent that asked is agents' business.

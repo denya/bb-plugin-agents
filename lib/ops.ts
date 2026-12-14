@@ -11,6 +11,7 @@ import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { chatLabels, conversationLanguage } from "./language.ts";
 import { alignSync } from "./notes.ts";
+import { answerLink, answerPage } from "./oneAnswer.ts";
 import { answeredAsks, cardResult } from "./peerLine.ts";
 import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
@@ -1013,10 +1014,12 @@ export function chatList(
   read: ReadState;
   unread: UnreadSummary;
 } {
-  const all = withoutFalseReturns(rt, input.slug, rt.store.view(input.slug));
+  const raw = withoutFalseReturns(rt, input.slug, rt.store.view(input.slug));
+  const all = answerPage(raw);
   let start: number;
   let stop: number;
-  const at = (id: string | undefined) => (id ? all.findIndex((e) => e.id === id) : -1);
+  const at = (id: string | undefined) =>
+    id ? all.findIndex((e) => e.id === id || e.parts?.some((p) => p.id === id)) : -1;
   if (input.around && at(input.around) >= 0) {
     // A window centred on an older entry.
     const i = at(input.around);
@@ -1061,6 +1064,7 @@ export function chatList(
 }
 
 export interface TaskView {
+  answerRoot?: string;
   ref: string;
   title: string;
   state: Task["state"];
@@ -1120,6 +1124,7 @@ export function whereLabel(t: Task, projectName: (id: string) => string | null):
 export function tasksList(rt: Runtime, slug: string): TaskView[] {
   return rt.store.require(slug).tasks.tasks.map((t) => ({
     ref: t.ref,
+    answerRoot: answerLink(t)?.root,
     title: t.title,
     state: t.state,
     kind: t.kind,
