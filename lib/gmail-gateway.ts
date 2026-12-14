@@ -29,6 +29,7 @@ export class GmailProbeError extends Error {
     message: string,
     readonly retryAt?: number,
     readonly httpCode?: number,
+    readonly missingMessage = false,
   ) {
     super(message);
   }
@@ -97,6 +98,9 @@ export function gmailBody(result: GwsResult, args: string[], now = Date.now()): 
       `${label} (gws exit ${result.exit})`,
       undefined,
       code || undefined,
+      method === "messages.get" &&
+        code === 404 &&
+        (candidates.includes("notFound") || error.status === "NOT_FOUND"),
     );
   if (!result.json || typeof result.json !== "object")
     throw new GmailProbeError("transient", `${label} returned invalid JSON`);

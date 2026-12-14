@@ -1613,3 +1613,123 @@ test("Durable probes: skip does not inflate runs/charges, and run does not wait 
   expect(p.charges).toHaveLength(1);
   expect(probeRuns24h(w.rt, "s", saved.id, T0 + 4 * MINUTE)).toBe(1);
 });
+
+test("Gmail isolates one confirmed 404 in a pinned batch, retries across restart and never decides an empty batch", async () => {
+  const w = await setup();
+  const original = probeIO.gws;
+  const missing = new Set(["abc0a1"]);
+  let loseAnswer = false;
+  let throttled = false;
+  const attempts: string[] = [];
+  const decided: string[] = [];
+  w.rt.classify = undefined;
+  w.rt.settings = {
+    ...w.rt.settings,
+    decisionMakerBackend: "openai-decisions",
+    decisionMakerOpenaiKey: "fixture",
+  };
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        attempts.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        if (loseAnswer) {
+          loseAnswer = false;
+          throw new Error("lost acknowledgement");
+        }
+        for (const msg of JSON.parse(body.input[1].content)) decided.push(msg.text);
+        return Response.json({
+          answers: [
+            { name: "wake", type: "predicate", probability: 0.01 },
+            { name: "rule_1", type: "predicate", probability: 0.01 },
+            { name: "evidence", type: "choice", choice: "m1" },
+          ],
+        });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  probeIO.gws = async (args) => {
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { historyId: "100", emailAddress: "queue@example.invalid" } };
+    if (args.includes("history")) return { exit: 0, json: { historyId: "100", history: [] } };
+    const { id } = JSON.parse(args.at(-1) ?? "{}");
+    if (throttled && id === "abc0d9")
+      return { exit: 1, json: { error: { code: 429, retryAfter: "60s" } } };
+    if (missing.has(id)) return { exit: 1, json: { error: { code: 404, reason: "notFound" } } };
+    return { exit: 0, json: { id, snippet: id, internalDate: String(T0) } };
+  };
+  const entry = (index: number) => {
+    const item = { key: "gmail:me", id: `gmail|${(0xabc000 + index).toString(16)}`, v: 0, enq: T0 };
+    return { ...item, k: queueKey(item) };
+  };
+  const tick = async (n: number) => {
+    setSystemTime(new Date(T0 + n * MINUTE));
+    await sweepProbes(w.rt, T0 + n * MINUTE, true);
+  };
+  try {
+    await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "gmail" }]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0, "openai");
+    const p = await w.probe();
+    p.queue = Array.from({ length: 215 }, (_, i) => ({ ...entry(i), b: "old" }));
+    p.queueDueAt = new Date(T0).toISOString();
+    await tick(2);
+    expect(p.queue).toHaveLength(1);
+    expect(p.queue[0]?.deferred?.attempts).toBe(1);
+    expect(p.queue[0]?.b).toBeUndefined();
+    expect(decided).toHaveLength(214);
+    expect(new Set(decided).size).toBe(214);
+    expect(decided).not.toContain("abc0a1");
+    await w.store.loadAll();
+    await startProbeRuntime(w.rt);
+    await tick(3);
+    const restored = await w.probe();
+    expect(restored.queue?.[0]?.deferred?.attempts).toBe(2);
+    expect(decided).toHaveLength(214);
+    restored.queue?.push(entry(215));
+    restored.queueDueAt = new Date(T0).toISOString();
+    await tick(4);
+    expect(decided.at(-1)).toBe("abc0d7");
+    expect(restored.queue?.[0]?.deferred?.attempts).toBe(3);
+    missing.clear();
+    await setProbeApproval(w.rt, "s", "Transfers", false, "all", T0 + 4 * MINUTE, "openai");
+    await tick(5);
+    expect(restored.queue?.[0]?.deferred?.attempts).toBe(3);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0 + 5 * MINUTE, "openai");
+    loseAnswer = true;
+    await tick(6);
+    expect(restored.queue).toHaveLength(1);
+    expect(w.runs()).toEqual([]);
+    await w.store.loadAll();
+    await startProbeRuntime(w.rt);
+    await tick(8);
+    await tick(10);
+    expect(attempts.at(-1)).toHaveLength(64);
+    expect(attempts.at(-1)).toBe(attempts.at(-2));
+    expect(decided.at(-1)).toBe("abc0a1");
+    expect(decided).toHaveLength(216);
+    const final = await w.probe();
+    expect(final.queue).toEqual([]);
+    final.queue?.push(entry(216), entry(217), entry(218));
+    final.queueDueAt = new Date(T0).toISOString();
+    throttled = true;
+    await tick(12);
+    expect(final.queue?.map((row) => row.id)).toEqual(["gmail|abc0d9", "gmail|abc0da"]);
+    expect(final.queue?.some((row) => row.deferred)).toBe(false);
+    throttled = false;
+    await tick(13);
+    expect(final.queue).toEqual([]);
+    expect(new Set(decided).size).toBe(219);
+    expect(decided.length).toBe(219);
+    expect(w.runs()).toEqual([]);
+    expect(
+      w.store
+        .require("s")
+        .chat.filter((e) => e.kind === "notice" && e.text.includes("Held separately")),
+    ).toHaveLength(1);
+  } finally {
+    fetcher.mockRestore();
+    probeIO.gws = original;
+    setSystemTime();
+  }
+});

@@ -59,6 +59,7 @@ import {
   type ProbeSource,
   parseBigMark,
   type ReadState,
+  readGmailTexts,
   readInboxTexts,
   readSource,
   type SourceIO,
@@ -421,7 +422,10 @@ const probeZ = z
         }),
       )
       .optional(),
-    queue: z.array(queuedMessage).max(PROBE_QUEUE_LIMIT).optional(),
+    queue: z
+      .array(queuedMessage)
+      .max(2 * PROBE_QUEUE_LIMIT)
+      .optional(),
     queueDueAt: isoZ.nullable().optional(),
     editMark: z
       .record(
@@ -626,6 +630,16 @@ export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson>
     }
   }
   for (const p of file.probes) {
+    // Give a legacy pin blocked on messages.get one pass under the new
+    // reader. Do not waive a service cooldown, a consent gate or a pause.
+    if (
+      p.classWait?.why.startsWith("could not read the messages: Gmail messages.get HTTP 404 ") &&
+      p.queue?.some((item) => item.key === GMAIL_KEY && item.b && !item.deferred)
+    ) {
+      p.queueDueAt = p.classWait.since;
+      p.retryAt = null;
+      p.classWait = null;
+    }
     p.classCharges ??= [...p.charges];
     if (p.pokedAt) {
       p.pokedAt = null;
@@ -1501,6 +1515,16 @@ function sharedSubscriptions(rt: Runtime) {
     );
 }
 
+// Keep a second window for unavailable Gmail references. At the hard limit
+// enqueueReads holds the cursor, including history marks shared by several IDs.
+function queueFull(queue: QueuedMessage[]) {
+  return (
+    queue.length >= 2 * PROBE_QUEUE_LIMIT ||
+    (queue.length >= PROBE_QUEUE_LIMIT &&
+      queue.filter((item) => !item.deferred).length >= PROBE_QUEUE_LIMIT)
+  );
+}
+
 function enqueueReads(p: Probe, reads: readonly SourceRead[], now: number): boolean {
   p.queue ??= [];
   const queue = p.queue;
@@ -1522,7 +1546,7 @@ function enqueueReads(p: Probe, reads: readonly SourceRead[], now: number): bool
       const sentKey = item.own ? `${item.key}#${item.id}` : item.id;
       const alreadyTold = item.v ? told.has(`${sentKey}@${item.v}`) : told.has(sentKey);
       if (!keys.has(k) && !live.has(k) && !alreadyTold) {
-        if (queue.length >= PROBE_QUEUE_LIMIT || (item.live && live.size >= PROBE_QUEUE_LIMIT)) {
+        if (queueFull(queue) || (item.live && live.size >= PROBE_QUEUE_LIMIT)) {
           waiting.add(item.key);
           if (item.key === GMAIL_KEY && item.mark) rejectedGmailMarks.add(item.mark);
           hasBacklog = true;
@@ -1722,12 +1746,15 @@ async function checkProbeOnce(
     p.coveredUntil = null;
     dirtyFile = true;
   }
-  const queuedDue = durable && Date.parse(p.queueDueAt ?? "") <= now;
+  const queuedDue =
+    durable &&
+    (Date.parse(p.queueDueAt ?? "") <= now ||
+      p.queue?.some((item) => item.deferred && item.deferred.due <= now));
   const retryDue = !!(p.dirty && !p.pending && p.retryAt && Date.parse(p.retryAt) <= now);
   const polls = sources.filter((source) => source.kind === "gmail");
   const streamReads = sources.filter((source) => source.kind !== "gmail");
   const readSources =
-    durable && (p.queue?.length ?? 0) >= PROBE_QUEUE_LIMIT
+    durable && queueFull(p.queue ?? [])
       ? []
       : eventMode && why !== "poke" && !retryDue && !catchUpNow
         ? streamEvent
@@ -2040,15 +2067,77 @@ async function checkProbeOnce(
   if (durable) {
     countProbe(p, now, false, !!(reads.length || failed.length));
     sourceBacklog = enqueueReads(p, reads, now);
+    const mailbox = p.gmailConnection;
+    const gmail = polls[0];
+    const dueMail = (p.queue ?? [])
+      .filter(
+        (item) =>
+          item.deferred &&
+          item.deferred.due <= now &&
+          item.deferred.mailbox === mailbox?.id &&
+          item.key === GMAIL_KEY,
+      )
+      .sort((a, b) => (a.deferred?.due ?? 0) - (b.deferred?.due ?? 0))
+      .slice(0, 10);
+    if (
+      dueMail.length &&
+      gmail &&
+      mailbox?.confirmed &&
+      !p.recheckGmail &&
+      (sourceRetry.get(`${p.id}:${GMAIL_KEY}`) ?? 0) <= now &&
+      !readCap &&
+      !classifying.has(p.id) &&
+      trigger?.rules.length &&
+      classifierModeOf(rt, trigger) === "on" &&
+      approvalMap(rt, trigger)[selectedVendor(rt, slug, trigger)]?.includes("gmail")
+    ) {
+      // Retry independently of the settled batch and its quiet timer. A recovered
+      // row stays in its original slot and goes through normal grants and Decisions.
+      const run = gwsForMailbox(io.gws, mailbox.mailbox);
+      try {
+        if ((await confirmedGmailProfile(gmail, run)).binding.id !== mailbox.id)
+          throw new GmailProbeError("auth", "Gmail account changed");
+        health(gmail, "ok");
+        for (const item of dueMail) {
+          if (!active() || mailbox !== p.gmailConnection) return stoppedCheck;
+          const deferred = item.deferred;
+          if (!deferred) continue;
+          try {
+            const rows = await readGmailTexts([item.id], run);
+            if (!active()) return stoppedCheck;
+            if (rows[0]?.id !== item.id)
+              throw new GmailProbeError("transient", "Incomplete Gmail read");
+            delete item.deferred;
+          } catch (error) {
+            if (!active()) return stoppedCheck;
+            if (!(error instanceof GmailProbeError && error.missingMessage)) throw error;
+            deferred.attempts++;
+            deferred.due = now + MINUTE;
+          }
+        }
+      } catch (error) {
+        if (!active()) return stoppedCheck;
+        const until = Math.max(
+          now + MINUTE,
+          error instanceof GmailProbeError ? (error.retryAt ?? 0) : 0,
+        );
+        for (const item of dueMail) if (item.deferred) item.deferred.due = until;
+        health(gmail, "down", errMessage(error));
+        sourceRetry.set(`${p.id}:${GMAIL_KEY}`, until);
+      }
+      await save(true);
+    }
     const queued = (p.queue ?? []).filter(
       (item) =>
+        !item.deferred &&
         (item.key !== GMAIL_KEY ||
           (p.gmailConnection?.confirmed &&
             !p.recheckGmail &&
+            (sourceRetry.get(`${p.id}:${GMAIL_KEY}`) ?? 0) <= now &&
             p.sourceHealth?.gmail?.state !== "down")) &&
         (!p.pending?.queueBatch || item.b !== p.pending.queueBatch),
     );
-    if (p.queue?.length === PROBE_QUEUE_LIMIT)
+    if (queueFull(p.queue ?? []))
       await postNotice(
         rt,
         slug,
@@ -2238,10 +2327,69 @@ async function checkProbeOnce(
         fresh,
         { ...io, gws: gwsForMailbox(io.gws, p.gmailConnection?.mailbox) },
         now,
-        active,
+        () => {
+          if (!active() || revision !== decisionRevision(rt, slug, p, r.title, tr)) return false;
+          if (!durable) return true;
+          const pinned = new Set(
+            p.queue?.filter((item) => item.b === queueBatch).map((item) => item.k),
+          );
+          return fresh.every((f) => pinned.has(queueKey(f)));
+        },
         eventAt,
         durable
           ? {
+              splitGmail: async (missing, waiting) => {
+                const mailbox = p.gmailConnection;
+                const gmail = polls[0];
+                if (!gmail || !mailbox?.confirmed || !queueBatch || !active()) return false;
+                const run = gwsForMailbox(io.gws, mailbox.mailbox);
+                if (
+                  (missing.size &&
+                    (await confirmedGmailProfile(gmail, run)).binding.id !== mailbox.id) ||
+                  !active() ||
+                  revision !== decisionRevision(rt, slug, p, r.title, tr)
+                )
+                  return false;
+                const batch = p.queue?.filter((item) => item.b === queueBatch) ?? [];
+                if (
+                  !fresh.every((f) => batch.some((item) => item.k === queueKey(f))) ||
+                  latestVersions(batch).some((item) => !fresh.some((f) => queueKey(f) === item.k))
+                )
+                  return false;
+                const due = now + MINUTE;
+                fresh = fresh.filter(
+                  (item) => !missing.has(queueKey(item)) && !waiting.has(queueKey(item)),
+                );
+                queueBatch = batchKey(p.routineId, tr.rev, [revision, ...fresh.map(queueKey)]);
+                for (const item of batch) {
+                  if (waiting.has(item.k)) {
+                    delete item.b;
+                    continue;
+                  }
+                  if (!missing.has(item.k)) {
+                    item.b = queueBatch;
+                    continue;
+                  }
+                  delete item.b;
+                  item.deferred = { mailbox: mailbox.id, reason: "notFound", attempts: 1, due };
+                }
+                p.retryAt = null;
+                p.classWait = null;
+                p.queueDueAt = iso(now);
+                if (p.last?.batch) p.last.batch.n = fresh.length;
+                await save(true);
+                if (missing.size)
+                  await postNotice(
+                    rt,
+                    slug,
+                    p,
+                    "gmail-missing",
+                    `«${r.title}»: Gmail could not find ${missing.size} message(s). Held separately for retry at ${iso(due)}. Other messages continue.`,
+                    now,
+                    0,
+                  );
+                return true;
+              },
               charge: async () => {
                 const at = now;
                 const cap = globalCap(rt, at);
@@ -2282,6 +2430,10 @@ async function checkProbeOnce(
       p.classWait = null;
       if (cur) await save(true);
       return { status: "held", note: "changed while the classifier read" };
+    }
+    if (c.state === "empty") {
+      await retryQueue(p.queue?.some((item) => !item.deferred) ? now : now + MINUTE);
+      return { status: "held", note: "Gmail messages wait for retry" };
     }
     const at = iso(now);
     if ("why" in c && c.why.startsWith("no decision maker"))
@@ -2422,7 +2574,7 @@ async function checkProbeOnce(
         if (durable) {
           recordDecision(p, classRec);
           p.dirty = !!p.queue?.length;
-          p.retryAt = null;
+          p.retryAt = deferredUntil === undefined ? null : iso(deferredUntil);
           p.queueDueAt = null;
           p.updatedAt = at;
           if (p.queue?.length || sourceBacklog) await retryQueue(deferredUntil ?? now);
