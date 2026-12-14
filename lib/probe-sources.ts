@@ -1275,6 +1275,11 @@ export async function readGmailTexts(
       "get",
       ...params({ id, format: "metadata", metadataHeaders: ["From", "Subject"] }),
     ]);
+    if (
+      (body.id !== undefined && body.id !== id) ||
+      (!body.payload && !body.snippet && !body.internalDate)
+    )
+      throw new GmailProbeError("transient", "Incomplete Gmail message metadata");
     const headers = Array.isArray(obj(body.payload).headers)
       ? (obj(body.payload).headers as unknown[]).map(obj)
       : [];

@@ -15,6 +15,15 @@ export const queuedMessage = z.object({
   own: z.literal(true).optional(),
   live: z.literal(true).optional(),
   b: z.string().optional(),
+  // Stored on the subscription's original reference. Never a decision or a receipt.
+  deferred: z
+    .object({
+      mailbox: z.string(),
+      reason: z.literal("notFound"),
+      attempts: z.number().int().positive(),
+      due: z.number(),
+    })
+    .optional(),
 });
 
 export type QueuedMessage = z.infer<typeof queuedMessage>;

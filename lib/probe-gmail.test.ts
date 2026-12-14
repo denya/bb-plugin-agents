@@ -186,6 +186,21 @@ describe("Gmail source", () => {
       (e) => e,
     );
     expect((err as GmailProbeError).kind).toBe("transient");
+    for (const [code, reason] of [
+      [404, "unknown"],
+      [401, "authError"],
+      [403, "quotaExceeded"],
+      [429, "notFound"],
+      [503, "notFound"],
+      [404, "notFound"],
+    ] as const) {
+      const error = await readGmailTexts(["gmail|abcdef"], async () => ({
+        exit: 1,
+        json: { error: { code, reason } },
+      })).catch((e) => e);
+      expect(error).toBeInstanceOf(GmailProbeError);
+      expect(error.missingMessage).toBe(code === 404 && reason === "notFound");
+    }
   });
 });
 

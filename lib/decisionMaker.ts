@@ -278,6 +278,7 @@ export async function decideSystemOne(
   items: readonly BatchItem[],
   request: (url: string, init: RequestInit) => Promise<Response> = fetch,
   cacheKey?: string,
+  requestKey?: string,
 ): Promise<Outcome> {
   const start = Date.now();
   const fail = (failure: string, detail?: string): Outcome => ({
@@ -363,7 +364,15 @@ export async function decideSystemOne(
   try {
     const response = await request(target.endpoint, {
       method: "POST",
-      headers: { Authorization: `Bearer ${target.key}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${target.key}`,
+        "Content-Type": "application/json",
+        ...(requestKey
+          ? {
+              "Idempotency-Key": sha256(JSON.stringify([requestKey, target.backend, target.model])),
+            }
+          : {}),
+      },
       redirect: "error",
       signal: AbortSignal.timeout(5_000),
       body: JSON.stringify(apiBody),

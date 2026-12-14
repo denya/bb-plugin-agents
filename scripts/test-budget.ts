@@ -113,7 +113,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-532: +6 for strict-JSON UI RPC payload builders (sectionsSaveInput and setBindingWrite in lib/uiRpcInput.test.ts).
 // AGT-534: +8 for credit signal normalization, desk and worker chains, strict and empty
 // rows, persisted switches with lost acknowledgements, recovery of a result wake, and replay across providers.
-const TEST_CEILING = 1914;
+// AGT-541: pinned Gmail 404, 214 available messages, new arrival and recovery across restart.
+const TEST_CEILING = 1915;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

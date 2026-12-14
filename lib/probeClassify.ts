@@ -166,6 +166,7 @@ export type ClassOutcome =
       eventToCallMs?: number;
     }
   | { state: "off"; why: string; key: string }
+  | { state: "empty" }
   | { state: "stopped" }
   | { state: "archive"; retryAt: number }
   | { state: "source-wait"; retryAt: number; why: string }
@@ -237,7 +238,11 @@ export async function classifyBatch(
   now: number,
   active: () => boolean,
   eventAt?: number,
-  durable?: { charge: () => Promise<number | null>; save: () => Promise<void> },
+  durable?: {
+    charge: () => Promise<number | null>;
+    save: () => Promise<void>;
+    splitGmail?: (missing: Set<string>, waiting: Set<string>) => Promise<boolean>;
+  },
 ): Promise<ClassOutcome> {
   const revision = decisionRevision(rt, slug, p, title, t);
   let key = batchKey(p.routineId, t.rev, [revision, ...fresh.map(queueKey)]);
@@ -356,6 +361,9 @@ export async function classifyBatch(
     return { state: "off", why: "the classifier's daily cap is reached", key };
   }
   const items: BatchItem[] = [];
+  const missingMail = new Set<string>();
+  const waitingMail = new Set<string>();
+  let mailRetry: number | undefined;
   try {
     for (const [s, list] of bySource) {
       const archived = list.filter(
@@ -369,18 +377,40 @@ export async function classifyBatch(
       const rows: SourceText[] | null = await rt.store.outside(slug, async () => {
         if (!active()) return null;
         const out: SourceText[] = [];
-        const limit = s.kind === "gmail" ? GMAIL_TEXT_MAX : TEXT_MAX_ROWS;
+        const limit =
+          s.kind === "gmail" ? (durable?.splitGmail ? 1 : GMAIL_TEXT_MAX) : TEXT_MAX_ROWS;
         for (let i = 0; i < archived.length; i += limit) {
           if (!active()) return null;
-          out.push(
-            ...(await readDecisionTexts(
-              rt,
-              s,
-              archived.slice(i, i + limit),
-              { ...io, agentDir },
-              p.gmailConnection?.id,
-            )),
-          );
+          try {
+            out.push(
+              ...(await readDecisionTexts(
+                rt,
+                s,
+                archived.slice(i, i + limit),
+                { ...io, agentDir },
+                p.gmailConnection?.id,
+              )),
+            );
+          } catch (error) {
+            const item = archived[i];
+            if (
+              s.kind !== "gmail" ||
+              !durable?.splitGmail ||
+              !item ||
+              !(error instanceof GmailProbeError)
+            )
+              throw error;
+            if (error.missingMessage) {
+              missingMail.add(queueKey(item));
+              continue;
+            }
+            // A cold mailbox can exceed the gateway's minute budget. Keep
+            // unread rows queued, without discarding already verified metadata.
+            if (error.kind !== "rate" || (!out.length && !missingMail.size)) throw error;
+            mailRetry = Math.max(now + 60_000, error.retryAt ?? 0);
+            for (const unread of archived.slice(i)) waitingMail.add(queueKey(unread));
+            break;
+          }
         }
         return out;
       });
@@ -406,6 +436,18 @@ export async function classifyBatch(
         });
       }
     }
+    if ((missingMail.size || waitingMail.size) && durable?.splitGmail) {
+      if (!active() || !(await durable.splitGmail(missingMail, waitingMail)) || !active())
+        return { state: "stopped" };
+      fresh = fresh.filter(
+        (item) => !missingMail.has(queueKey(item)) && !waitingMail.has(queueKey(item)),
+      );
+      if (!fresh.length)
+        return mailRetry
+          ? { state: "source-wait", retryAt: mailRetry, why: "Gmail quota wait" }
+          : { state: "empty" };
+      key = batchKey(p.routineId, t.rev, [revision, ...fresh.map(queueKey)]);
+    }
   } catch (err) {
     if (!active()) return { state: "stopped" };
     if (err instanceof GmailProbeError && err.kind === "rate")
@@ -422,7 +464,7 @@ export async function classifyBatch(
   key = sha256(JSON.stringify([key, items]));
   const runKeys: string[] = [];
   const skipKeys: string[] = [];
-  let retryAt: number | undefined;
+  let retryAt: number | undefined = mailRetry;
   const runs: Decision[] = [];
   const why: string[] = [];
   let probability: number | undefined;
@@ -514,7 +556,14 @@ export async function classifyBatch(
         const result = await rt.store.outside(slug, async () => {
           if (!active()) return null;
           if (eventAt !== undefined) eventToCallMs ??= Math.max(0, Date.now() - eventAt);
-          return decideSystemOne(target, t, part, fetch, `${p.routineId}:${t.rev}`);
+          return decideSystemOne(
+            target,
+            t,
+            part,
+            fetch,
+            `${p.routineId}:${t.rev}`,
+            partKey ?? undefined,
+          );
         });
         if (!result || !active()) return { state: "stopped" };
         p.decisionCalls = [
