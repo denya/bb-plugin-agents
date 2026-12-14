@@ -22,6 +22,30 @@ test("old replies are classified before pagination, including a local check with
   expect(lastPublic(history).line).toBe("summary");
   expect(unreadSummary(history.slice(1, 3), read).count).toBe(0);
   expect(advanceRead(history, read, []).cursor).toBe("c_000003");
+  const legacy = addressedHistory(
+    [
+      { ...entries[2], returnedTo: "Desk" } as PublicEntry,
+      entries[3] as PublicEntry,
+      { kind: "user", sender: { kind: "user" }, id: "c_000005" } as PublicEntry,
+      { ...entries[3], id: "c_000006" } as PublicEntry,
+    ],
+    [],
+  );
+  expect(unreadEntries(legacy, read).map((e) => e.id)).toEqual(["c_000006"]);
+  const dispatch = addressedHistory(
+    [
+      {
+        kind: "user",
+        id: "c_000001",
+        sender: { kind: "agent", slug: "team", exchange: x, returnOf: { kind: "result" } },
+      } as PublicEntry,
+      { kind: "relay", dir: "out", id: "c_000002" } as PublicEntry,
+      { kind: "agent", id: "c_000003", text: "Sent to team" } as PublicEntry,
+      entries[3] as PublicEntry,
+    ],
+    [],
+  );
+  expect(unreadEntries(dispatch, read).map((e) => e.id)).toEqual(["c_000004"]);
   expect(entries[1]?.audience).toBeUndefined();
   expect(peerFold(history[1] as PublicEntry)?.peer).toBe("desk");
 });

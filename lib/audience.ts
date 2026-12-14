@@ -50,11 +50,40 @@ export function reportState(record: AgentRecord, root: string) {
 // Resolve legacy links before pagination. Never infer ownership from message text.
 export function addressedHistory(entries: PublicEntry[], tasks: readonly Task[]): PublicEntry[] {
   const answered = answeredAsks(entries);
-  const internal = new Set(
-    tasks.filter((t) => internalWork(t) && t.revision === 1).map((t) => t.ref),
-  );
-  return entries.map((e) => {
+  const internal = new Map(tasks.filter((t) => internalWork(t)).map((t) => [t.ref, t]));
+  // A desk wake after returning a worker result used to have only "about".
+  // A user turn breaks the link, even when it quotes that same work.
+  const returned = new Set<string>();
+  const linked = new Set<string>();
+  const turns = new Map<string, string[]>();
+  for (const task of internal.values()) {
+    if (task.turn) turns.set(task.turn, [...(turns.get(task.turn) ?? []), task.ref]);
+  }
+  let onReturn = false;
+  return entries.map((e, index) => {
+    if (e.kind === "user") {
+      onReturn = e.sender.kind === "agent" && !!e.sender.returnOf;
+      if (e.sender.kind === "user") {
+        returned.clear();
+        linked.clear();
+      } else if (e.sender.kind === "agent") {
+        for (const ref of turns.get(e.id) ?? []) {
+          if (internal.get(ref)?.exchange?.id === e.sender.exchange.id) linked.add(ref);
+        }
+      }
+    }
+    if (e.kind === "task" && e.returnedTo) returned.add(e.task);
     if (e.kind === "agent" && !e.audience) {
+      const previous = entries[index - 1];
+      const dispatched =
+        onReturn &&
+        ((previous?.kind === "relay" && previous.dir === "out") ||
+          (previous?.kind === "task" &&
+            previous.event === "started" &&
+            previous.task === e.about &&
+            linked.has(e.about)));
+      if (!e.choice && (dispatched || (e.about && returned.has(e.about))))
+        return { ...e, audience: "internal" };
       const peer = answered.get(e.id);
       if (peer) return { ...e, answers: peer, audience: "internal" };
       return { ...e, audience: e.answers ? "internal" : "user" };
@@ -62,7 +91,7 @@ export function addressedHistory(entries: PublicEntry[], tasks: readonly Task[])
     if (
       e.kind === "task" &&
       !e.audience &&
-      internal.has(e.task) &&
+      (internal.get(e.task)?.revision === 1 || linked.has(e.task)) &&
       (e.event === "result" || e.event === "review" || e.event === "failed")
     )
       return { ...e, audience: "internal" };
