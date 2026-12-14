@@ -689,6 +689,9 @@ export type TaskEvent =
   | "closed";
 
 interface ChatBase {
+  /** Presentation only. Never conveys authority. */
+  audience?: "internal" | "user" | "action";
+  reportRoot?: string;
   id: string;
   ts: string;
   eventKey?: string;
@@ -1203,6 +1206,8 @@ export interface ExchangeRef {
  * lib/requestLife.ts.
  */
 export interface ExchangeItem extends RequestCore {
+  /** Local chat entry that began this group of requests, never an authority source. */
+  reportRoot?: string;
   text: string;
   depth: number;
   chain: string[];

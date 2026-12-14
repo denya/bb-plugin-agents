@@ -115,9 +115,6 @@ import {
   LINE_FADE_MS,
   lastMessageCardOfTask,
   nextDivider,
-  placement,
-  READ_DWELL_MS,
-  ReadClock,
   unreadEntries,
 } from "../lib/unread.ts";
 import { needsCardLive, type WaitingItem, waitingKey, withoutHidden } from "../lib/waiting.ts";
@@ -153,6 +150,7 @@ import {
 } from "./shared.ts";
 import { useDocumentVisible, useNow } from "./useNow.ts";
 import { inlineTasks, plainText, RichText } from "./Vis.tsx";
+import { watchRead } from "./watchRead.ts";
 
 /** Opens an entry's star in the Starred part of the Agent panel. */
 const ShowStar = createContext<(entryId: string) => void>(() => undefined);
@@ -2388,7 +2386,7 @@ export function AgentChat({
   // past it after it stayed on screen that long with its end seen
   // (lib/unread.ts ReadClock). The top of a long message alone never reads
   // it. Only that entry is read.
-  const clock = useRef(new ReadClock(READ_DWELL_MS));
+  const measureRead = useRef<() => void>(() => {});
   const commitRead = useCallback(
     (ids: string[]) => {
       setSeen((prev) => new Set([...prev, ...ids]));
@@ -2399,46 +2397,25 @@ export function AgentChat({
     },
     [rpc, slug],
   );
-  // Measured on every tick and every scroll, so a scroll away and back
-  // between two ticks still counts, and continuous scrolling is followed.
-  const measureRead = useCallback(() => {
+  useLayoutEffect(() => {
+    const watcher = watchRead(scrollRef, unreadIdsRef, commitRead);
+    measureRead.current = watcher.measure;
+    return watcher.dispose;
+  }, [commitRead]);
+  useLayoutEffect(() => {
     const root = scrollRef.current;
-    if (!root) return;
-    const now = Date.now();
-    const ids = unreadIdsRef.current;
-    clock.current.retain(ids);
-    if (ids.size === 0) return;
-    const box = root.getBoundingClientRect();
-    const all = Array.from(root.querySelectorAll<HTMLElement>("[data-entry]"));
-    all.forEach((el, i) => {
-      const id = el.dataset.entry;
-      if (!id || el.dataset.unread !== "1") return;
-      // The next entry, not one nested inside this one.
-      const next = all.slice(i + 1).find((n) => !el.contains(n));
-      const nextTop = next ? next.getBoundingClientRect().top : null;
-      clock.current.observe(id, placement(el.getBoundingClientRect(), box, nextTop), now);
+    if (!root || !unreadIds.size) {
+      measureRead.current();
+      return;
+    }
+    const resize = new ResizeObserver(() => measureRead.current());
+    resize.observe(root);
+    root.querySelectorAll("[data-entry]").forEach((el) => {
+      resize.observe(el);
     });
-  }, []);
-  useEffect(() => {
-    const active = () => document.visibilityState === "visible" && document.hasFocus();
-    const timer = setInterval(() => {
-      measureRead();
-      const ids = unreadIdsRef.current;
-      const done = clock.current.tick(Date.now(), active()).filter((id) => ids.has(id));
-      if (done.length) commitRead(done);
-    }, 250);
-    // Leaving or coming back to the window or the tab restarts every clock.
-    const restart = () => clock.current.tick(Date.now(), false);
-    window.addEventListener("blur", restart);
-    window.addEventListener("focus", restart);
-    document.addEventListener("visibilitychange", restart);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("blur", restart);
-      window.removeEventListener("focus", restart);
-      document.removeEventListener("visibilitychange", restart);
-    };
-  }, [commitRead, measureRead]);
+    measureRead.current();
+    return () => resize.disconnect();
+  }, [unreadIds]);
 
   // "Jump to unread": points to the first unread entry, up or
   // down, and hides only while that entry is in view (lib/unread.ts).
@@ -2585,7 +2562,7 @@ export function AgentChat({
   // does not re-render the list.
   const [toEnd, setToEnd] = useState(false);
   const onListScroll = () => {
-    measureRead();
+    measureRead.current();
     cancelAnimationFrame(jumpFrame.current);
     jumpFrame.current = requestAnimationFrame(updateJump);
     const el = scrollRef.current;

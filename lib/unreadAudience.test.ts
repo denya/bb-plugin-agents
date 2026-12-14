@@ -1,0 +1,74 @@
+import { expect, test } from "bun:test";
+import { addressedHistory, deskAudience, exchangeRoot } from "./audience.ts";
+import { fakeRuntime } from "./fakes.ts";
+import { lastPublic } from "./ops.ts";
+import { peerFold } from "./peerLine.ts";
+import type { ExchangeItem, PublicEntry, Task } from "./types.ts";
+import { advanceRead, unreadEntries, unreadSummary } from "./unread.ts";
+
+const read = { cursor: null, ahead: [] };
+const x = { id: "x_one", asker: "desk", depth: 1, chain: ["desk", "team"] };
+test("old replies are classified before pagination, including a local check without returnedTo", () => {
+  const entries = [
+    { id: "c_000001", kind: "user", sender: { kind: "agent", slug: "desk", exchange: x } },
+    { id: "c_000002", kind: "agent", text: "internal" },
+    { id: "c_000003", kind: "task", task: "t_local1", event: "result" },
+    { id: "c_000004", kind: "agent", text: "summary", about: "t_local1" },
+  ] as PublicEntry[];
+  const history = addressedHistory(entries, [
+    { ref: "t_local1", revision: 1, exchange: x } as Task,
+  ]);
+  expect(unreadEntries(history, read).map((e) => e.id)).toEqual(["c_000004"]);
+  expect(lastPublic(history).line).toBe("summary");
+  expect(unreadSummary(history.slice(1, 3), read).count).toBe(0);
+  expect(advanceRead(history, read, []).cursor).toBe("c_000003");
+  expect(entries[1]?.audience).toBeUndefined();
+  expect(peerFold(history[1] as PublicEntry)?.peer).toBe("desk");
+});
+
+test("separate user turns do not merge; only a settled group can publish", async () => {
+  const { rt } = await fakeRuntime({});
+  const r = rt.store.require("s");
+  const exchange = { ...x, asker: "s" };
+  r.chat.push(
+    ...([
+      { kind: "user", id: "c_000001", sender: { kind: "user" } },
+      {
+        kind: "user",
+        id: "c_000002",
+        sender: { kind: "agent", slug: "team", exchange, returnOf: { kind: "result" } },
+      },
+      { kind: "user", id: "c_000003", sender: { kind: "user" } },
+    ] as PublicEntry[]),
+  );
+  r.agent.frontDesk.turnEntryId = "c_000001";
+  const reportRoot = exchangeRoot(r);
+  expect(reportRoot).toBe("c_000001");
+  r.exchanges.items.push(
+    { id: x.id, reportRoot, state: "resolved", wake: true } as ExchangeItem,
+    { id: "x_two", reportRoot, state: "sent", wake: true } as ExchangeItem,
+  );
+  const target = () => deskAudience(r, "s", "c_000002", false);
+  expect(target().audience).toBe("internal");
+  expect(deskAudience(r, "s", "c_000003", false).audience).toBe("user");
+  const branch = r.exchanges.items.at(-1) as ExchangeItem;
+  branch.state = "resolved";
+  expect(target()).toEqual({ audience: "user", reportRoot });
+  expect(deskAudience(r, "s", "c_000002", true).audience).toBe("internal");
+  expect(deskAudience(r, "team", "c_000002", false).audience).toBe("internal");
+  expect(deskAudience(JSON.parse(JSON.stringify(r)), "s", "c_000002", false)).toEqual(target());
+});
+
+test("a real choice remains visible once and disappears when settled", () => {
+  const choice = {
+    id: "c_000001",
+    kind: "agent",
+    audience: "internal",
+    choice: { state: "open" },
+  } as PublicEntry;
+  expect(unreadSummary([choice], read).count).toBe(1);
+  expect(peerFold(choice)).toBeNull();
+  expect(
+    unreadSummary([{ ...choice, choice: { state: "closed" } } as PublicEntry], read).count,
+  ).toBe(0);
+});

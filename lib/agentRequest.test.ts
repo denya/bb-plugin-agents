@@ -197,12 +197,13 @@ test("B-144: Lead's technical request to Forge: result, review and question go t
   expect(unreadSummary(w.rt.store.view(BUILDER), { cursor: null, ahead: [] }).count).toBe(0);
 });
 
-test("B-144: when the asker is archived, the user is told as before", async () => {
+test("AGT-523: archiving the asker does not turn its result into a user notification", async () => {
   const w = await world();
   w.rt.store.require(LEAD).agent.archivedAt = new Date().toISOString();
   const a = await w.work(LEAD);
   await w.ends(a, "STATUS: done\nBuilt.");
-  expect(w.pushes).toHaveLength(1);
+  expect(w.pushes).toHaveLength(0);
+  expect(unreadSummary(w.rt.store.view(BUILDER), { cursor: null, ahead: [] }).count).toBe(0);
 });
 
 test("B-144: Forge's own work still pushes its result to the user", async () => {

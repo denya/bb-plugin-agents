@@ -35,7 +35,7 @@ export function answeredAsks(entries: readonly PublicEntry[]): Map<string, strin
     if (e.kind === "user")
       asker = e.sender.kind === "agent" && !e.sender.returnOf ? e.sender.slug : null;
     else if (e.kind === "agent") {
-      if (asker && !e.choice) out.set(e.id, asker);
+      if (asker && !e.choice && !e.audience) out.set(e.id, asker);
     } else if (e.kind !== "task" || (e.event !== "queued" && e.event !== "started")) asker = null;
   }
   return out;
@@ -130,6 +130,7 @@ export function peerFold(
 ): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
   if (e.kind === "agent") {
     if (e.choice) return null;
+    if (e.audience === "internal" && !e.answers) return { from: "self", tag: null, title: null };
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
