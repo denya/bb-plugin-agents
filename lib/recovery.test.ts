@@ -4,15 +4,17 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import type { Runtime } from "./runtime.ts";
-import { startTask } from "./tasks.ts";
+import { Roles } from "./roles.ts";
+import { Runtime } from "./runtime.ts";
+import { Store } from "./store.ts";
+import { retryTask, startTask } from "./tasks.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { ChatEntry, Task } from "./types.ts";
 import { STALL_MS } from "./watchdog.ts";
 
 const CATALOG: Record<string, string[]> = {
   "claude-code": ["claude-opus-5-5", "claude-fable-5-2"],
-  codex: ["gpt-6.2-sol"],
+  codex: ["gpt-6.2-sol", "gpt-6.3-astra"],
   "acp-antigravity": ["gemini-4-neon"],
 };
 const providers = {
@@ -44,7 +46,15 @@ interface Calls {
 
 async function setup(
   thread: Record<string, unknown> | ((id: string) => unknown),
-  opts: { queued?: Array<{ id: string }>; newest?: number; getFails?: number } = {},
+  opts: {
+    queued?: Array<{
+      id: string;
+      originPluginId?: string;
+      payload?: { kind: string; retryOfTurnRequestId?: string };
+    }>;
+    newest?: number;
+    getFails?: number;
+  } = {},
 ) {
   const calls: Calls = { send: [], stop: [], spawn: [], retry: [], deleted: [] };
   const { rt, store } = await fakeRuntime(
@@ -97,7 +107,7 @@ async function setup(
       },
     },
     {
-      providers,
+      providers: { ...providers },
       environments: {
         get: async () => ({
           id: "env_1",
@@ -204,7 +214,18 @@ test("W1 live: the archive event ends running work stopped; a finished one is cl
 });
 
 test("Fable limit: the same thread goes on on Opus; no failed card", async () => {
-  const { rt, task, calls } = await setup({ status: "idle" }, { queued: [{ id: "q_retry" }] });
+  const { rt, task, calls } = await setup(
+    { status: "idle" },
+    {
+      queued: [
+        {
+          id: "q_retry",
+          originPluginId: "provider-retry",
+          payload: { kind: "retry", retryOfTurnRequestId: "origin" },
+        },
+      ],
+    },
+  );
   // The owner's rows (set in their settings since B-169).
   rt.settings = {
     ...rt.settings,
@@ -214,6 +235,7 @@ test("Fable limit: the same thread goes on on Opus; no failed card", async () =>
   task.model = "claude-fable-5-2";
   task.modelLabel = "Fable 5.2";
   await outcome(rt, task, {
+    retrySource: "origin",
     error: "You've hit your Fable limit · resets Dec 2 at 3am (Europe/Madrid).",
     errorCategory: "rate-limit",
   });
@@ -314,9 +336,24 @@ test("B-165: a known reset within 24 h parks until reset + 2 min; one beyond 24 
 });
 
 test("no chain left but provider-retry queued its retry: the work waits for the reset", async () => {
-  const { rt, task } = await setup({ status: "idle" }, { queued: [{ id: "q1" }] });
+  const { rt, task } = await setup(
+    { status: "idle" },
+    {
+      queued: [
+        {
+          id: "q1",
+          originPluginId: "provider-retry",
+          payload: { kind: "retry", retryOfTurnRequestId: "origin" },
+        },
+      ],
+    },
+  );
   rt.settings = { ...rt.settings, fallbackChain: "" };
-  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  await outcome(rt, task, {
+    retrySource: "origin",
+    error: "You've hit your weekly limit",
+    errorCategory: "rate-limit",
+  });
   expect(task.state).toBe("running");
   expect(task.recoveryNote).toContain("waits for the limit reset");
 });
@@ -374,7 +411,11 @@ test("caps: after 3 recoveries in a revision a limit ends the work", async () =>
     revision: 1,
     at: new Date().toISOString(),
   }));
-  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  await outcome(rt, task, {
+    retrySource: "origin",
+    error: "You've hit your weekly limit",
+    errorCategory: "rate-limit",
+  });
   expect(task.state).toBe("failed");
 });
 
@@ -382,7 +423,11 @@ test("a limit waits for provider-retry first; a retry that already runs keeps th
   let status = "idle";
   const { rt, task, calls } = await setup(() => ({ id: "thr_w", status, environmentId: "env_1" }));
   rt.limitDecideMs = 60_000;
-  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  await outcome(rt, task, {
+    retrySource: "origin",
+    error: "You've hit your weekly limit",
+    errorCategory: "rate-limit",
+  });
   expect(task.recovery?.phase).toBe("deciding");
   expect(calls.spawn.length + calls.send.length).toBe(0);
   // The reconcile does not nudge it meanwhile.
@@ -563,7 +608,11 @@ test("B-165: with no chain set, a limit still ends with today's limit wake (no p
   rt.sendWake = async () => {
     wakes++;
   };
-  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  await outcome(rt, task, {
+    retrySource: "origin",
+    error: "You've hit your weekly limit",
+    errorCategory: "rate-limit",
+  });
   expect(task.state).toBe("failed");
   expect(wakes).toBe(1);
 });
@@ -665,4 +714,200 @@ test("B-192: the reducer marks an interrupted turn followed by «host daemon dis
   expect(o).toMatchObject({ status: "interrupted", hostRestart: true });
   const [plain] = turnOutcomes(rows.slice(0, 2) as never);
   expect(plain?.hostRestart).toBe(false);
+});
+
+const noCredits = { error: "⚠ Your AI credits balance is too low to continue.", seq: 709 };
+test("credit fallback carries the same work across two providers and never parks or wakes on exhaustion", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  rt.settings.fallbackChain =
+    "claude-code/claude-opus-5-5,acp-antigravity/gemini-4-neon,claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
+  task.attachments = ["file1"];
+  rt.attachmentRecords = () =>
+    new Map([
+      [
+        "file1",
+        {
+          type: "localFile",
+          handle: "file1",
+          path: "/tmp/columns.csv",
+          name: "columns.csv",
+          sourceProjectId: "proj_personal",
+          mimeType: null,
+        },
+      ],
+    ]);
+  task.instructions = ["Keep column A."];
+  task.lastInstruction = "Update column B.";
+  task.wake = true;
+  let wakes = 0;
+  rt.sendWake = async () => {
+    wakes++;
+  };
+  const events = rt.sdk.threads.events;
+  Object.assign(events, {
+    list: async ({ threadId }: { threadId: string }) =>
+      threadId === "thr_w"
+        ? [
+            {
+              seq: 1,
+              type: "item/started",
+              data: { item: { id: "write", type: "toolCall", tool: "saveRow" } },
+            },
+            {
+              seq: 2,
+              type: "item/completed",
+              data: { item: { type: "agentMessage", text: "Read the table." } },
+            },
+          ]
+        : [
+            {
+              seq: 1,
+              type: "item/completed",
+              data: { item: { type: "agentMessage", text: noCredits.error } },
+            },
+          ],
+  });
+  await outcome(rt, task, { error: "Weekly usage limit", seq: 999 });
+  expect(task.threadId).toBe("thr_new1");
+  expect(task.eventCursor).toBe(0);
+  task.state = "running";
+  await outcome(rt, task, noCredits, false);
+  await Promise.all([
+    rt.store.run("s", () => rt.decideLimits("s")),
+    rt.store.run("s", () => rt.decideLimits("s")),
+  ]);
+  expect(calls.spawn).toHaveLength(2);
+  expect(calls.spawn[1]).toMatchObject({
+    model: "gpt-6.3-astra",
+    reasoningLevel: "medium",
+    environment: { type: "reuse", environmentId: "env_1" },
+  });
+  const input = JSON.stringify(calls.spawn[1]?.input);
+  for (const line of [
+    "Fill the table.",
+    "Keep column A.",
+    "Update column B.",
+    "saveRow",
+    "Read the table.",
+    "receipt",
+    "authorization",
+  ])
+    expect(input).toContain(line);
+  expect(input).not.toContain(noCredits.error);
+  for (const spawn of calls.spawn) expect(JSON.stringify(spawn.input)).toContain("columns.csv");
+  expect(task.eventCursor).toBe(0);
+  expect(rt.roles.get("thr_new1")).toBeUndefined();
+  task.state = "running";
+  await outcome(rt, task, noCredits);
+  await rt.decideLimits("s", Date.now() + 86400000);
+  expect(task.state as string).toBe("failed");
+  expect(task.recovery).toBeNull();
+  expect(wakes).toBe(0);
+  expect(cards(rt).map((c) => c.event)).toEqual(["failed"]);
+  expect(calls.spawn).toHaveLength(2);
+});
+for (const strict of [true, false])
+  test(`credits: one stop for ${strict ? "strict model" : "empty chain"}`, async () => {
+    const { rt, task, calls } = await setup({ status: "idle" });
+    task.strictModel = strict;
+    if (!strict) rt.settings.fallbackChain = "";
+    await outcome(rt, task, noCredits);
+    expect(task.state).toBe("failed");
+    expect(calls.spawn).toHaveLength(0);
+    expect(calls.send).toHaveLength(0);
+    expect(task.recovery).toBeNull();
+  });
+
+test("restart on either side of a switch send, lost acknowledgement and manual retry share one attempt", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  const restart = async () => {
+    const store = new Store(rt.store.root);
+    await store.loadAll();
+    const next = new Runtime(rt.bb, store, new Roles(), rt.settings);
+    next.roles.set("thr_w", { role: "worker", slug: "s", ref: task.ref });
+    return next;
+  };
+  task.recovery = {
+    cause: "limit",
+    step: "prepared",
+    phase: "continuing",
+    sendKey: "switch_test",
+    since: new Date().toISOString(),
+  };
+  await rt.store.saveTasks("s");
+  Object.assign(rt.sdk.threads, {
+    send: async (a: Record<string, unknown>) => {
+      calls.send.push(a);
+      throw new Error("lost acknowledgement");
+    },
+  });
+  const first = await restart();
+  await Promise.all([
+    first.store.run("s", () => first.decideLimits("s")),
+    first.store.run("s", () => retryTask(first, "s", task.ref)),
+  ]);
+  expect(calls.send).toHaveLength(1);
+  const second = await restart();
+  Object.assign(second.sdk.threads.events, {
+    list: async () => [
+      {
+        seq: 1,
+        type: "client/turn/requested",
+        data: { originPluginId: "agents", input: calls.send[0]?.input },
+      },
+    ],
+  });
+  await second.decideLimits("s");
+  expect(second.store.task("s", task.ref)?.recovery?.step).toBe("switch");
+  expect(calls.send).toHaveLength(1);
+  first.dispose();
+  second.dispose();
+});
+
+test("replayed completed credit warning skips unavailable and incompatible models and accepts only the new thread's first result", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  task.provider = "acp-antigravity";
+  task.model = "gemini-4-neon";
+  task.modelLabel = "Neon";
+  rt.settings.fallbackChain =
+    "acp-antigravity/gemini-4-neon,claude-code/claude-opus-5-5,codex/gpt-6.2-sol:high,codex/gpt-6.3-astra";
+  Object.assign(rt.sdk.providers, {
+    list: async () => (await providers.list()).filter((p) => p.id !== "claude-code"),
+    models: async (a: { providerId: string }) => ({
+      models: (await providers.models(a)).models.map((m) => ({
+        ...m,
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
+      })),
+    }),
+  });
+  const replay = (seq: number, text: string) => {
+    const scope = { kind: "turn", turnId: "answer" };
+    return [
+      { seq: seq - 2, scope, type: "turn/started", data: {} },
+      {
+        seq: seq - 1,
+        scope,
+        type: "item/completed",
+        data: { item: { type: "agentMessage", text } },
+      },
+      { seq, scope, type: "turn/completed", data: { status: "completed" } },
+    ];
+  };
+  Object.assign(rt.sdk.threads.events, {
+    list: async ({ threadId }: { threadId: string }) =>
+      threadId === "thr_w"
+        ? replay(900, noCredits.error)
+        : replay(3, "STATUS: done\nOne row saved."),
+  });
+  await rt.processThread("s", "thr_w");
+  await rt.processThread("s", "thr_w");
+  await rt.decideLimits("s");
+  expect(calls.spawn.map((a) => a.model)).toEqual(["gpt-6.3-astra"]);
+  await rt.processThread("s", "thr_w");
+  await rt.processThread("s", "thr_new1");
+  await rt.processThread("s", "thr_new1");
+  expect(task.eventCursor).toBe(3);
+  expect(task.result?.text).toBe("One row saved.");
+  expect(cards(rt).map((c) => c.event)).toEqual(["result"]);
+  expect(calls.send).toHaveLength(0);
 });

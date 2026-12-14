@@ -106,3 +106,44 @@ test("AGT-530: parseEnvelope ignores fenced DETAILS: and handles any block order
   expect(reordered.sources).toEqual(["gmail|1"]);
   expect(reordered.details).toBe("- Query ran");
 });
+
+test("credit failures are normalized before either role sees a successful turn", () => {
+  const warning = "Your AI credits balance is too low to continue.";
+  const row = (seq: number, type: string, data: unknown = {}) => ({
+    seq,
+    type,
+    data,
+    scope: { kind: "turn", turnId: "root" },
+  });
+  const result = (text: string, completion: object, provider: object = {}, extra: object = {}) =>
+    reduceTurns([
+      row(1, "turn/started"),
+      row(2, "provider/error", provider),
+      row(3, "item/completed", { item: { type: "agentMessage", text, ...extra } }),
+      row(4, "turn/completed", completion),
+    ])[0];
+  for (const completion of [{ status: "failed" }, { status: "completed" }, {}]) {
+    for (const prefix of ["", "⚠ ", "⚠️ "])
+      expect(result(`  ${prefix}${warning}\n`, completion)).toMatchObject({
+        status: "failed",
+        errorCategory: "insufficient-credits",
+        text: "",
+      });
+    expect(
+      result("partial", completion, { errorInfo: { code: "insufficient_credits" } })?.status,
+    ).toBe("failed");
+    expect(result("", { ...completion, error: { message: warning } })?.errorCategory).toBe(
+      "insufficient-credits",
+    );
+  }
+  for (const text of [
+    `"${warning}"`,
+    `Example: ${warning}`,
+    `${warning} See settings.`,
+    "Credits are low.",
+  ])
+    expect(result(text, {})?.status).toBe("completed");
+  expect(result(warning, {}, {}, { parentToolCallId: "nested" })?.status).toBe("empty");
+  expect(result(warning, {}, {}, { type: "toolCall" })?.status).toBe("empty");
+  expect(result("done", {}, { willRetry: true, message: warning })?.status).toBe("completed");
+});

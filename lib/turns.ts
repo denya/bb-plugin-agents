@@ -1,6 +1,8 @@
 // Turn tracker: reduces threads.events.list rows to finished
 // root-turn outcomes. Pure; the SDK paging lives in the runtime.
 
+import { creditLimit } from "./credits.ts";
+
 export interface EventRowLike {
   seq: number;
   type: string;
@@ -30,6 +32,7 @@ export interface TurnOutcome {
   lastText?: string | null;
   /** B-192: an interrupted turn the host daemon's restart cut (BB: "retry to continue"). */
   hostRestart?: boolean;
+  retrySource?: string;
 }
 
 const msOf = (v: unknown): number | null => {
@@ -115,7 +118,9 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       if (typeof info.category === "string") turn.category = info.category;
       const detail = typeof data.detail === "string" ? data.detail : null;
       const message = typeof data.message === "string" ? data.message : null;
-      turn.error = detail ?? message ?? turn.error;
+      turn.error = detail ?? message ?? errorText(data) ?? turn.error;
+      if (creditLimit(info.code, detail, message, errorText(data)) || creditLimit(data.code))
+        turn.category = "insufficient-credits";
       continue;
     }
     if (row.type === "thread/tokenUsage/updated") {
@@ -144,7 +149,31 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       const ran =
         turn.start !== null && end !== null && end >= turn.start ? { ranMs: end - turn.start } : {};
       const status = typeof data.status === "string" ? data.status : "completed";
-      if (status === "completed") {
+      const info = rec(data.errorInfo ?? rec(data.error).errorInfo ?? data.error);
+      const category = typeof info.category === "string" ? info.category : turn.category;
+      const credits =
+        creditLimit(category, errorText(data), turn.error, turn.text) ||
+        creditLimit(info.code) ||
+        creditLimit(data.code);
+      if (
+        (status === "completed" || status === "failed") &&
+        (credits || category === "rate-limit")
+      ) {
+        const request = rec(turnRequests(rows, turnId)[0]?.data);
+        const source = request.turnRequestId ?? request.requestId;
+        outcomes.push({
+          turnId,
+          status: "failed",
+          text: "",
+          error: credits ? "AI credit balance exhausted." : (errorText(data) ?? turn.error),
+          errorCategory: credits ? "insufficient-credits" : category,
+          lastText: turn.text,
+          seq: row.seq,
+          ...ran,
+          ...usage,
+          ...(typeof source === "string" ? { retrySource: source } : {}),
+        });
+      } else if (status === "completed") {
         const text = (turn.text ?? "").trim();
         outcomes.push({
           turnId,
