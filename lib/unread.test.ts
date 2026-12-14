@@ -340,7 +340,10 @@ describe("continuous scrolling counts as reading", () => {
     const read: number[] = [];
     for (let t = 0, y = 650; y + h > -400; t += 250, y -= speed) {
       c.observe("m", placement({ top: y, bottom: y + h }, list), t);
-      if (c.tick(t, true).length) read.push(t);
+      if (c.tick(t, true).length) {
+        read.push(t);
+        break;
+      } // A committed id leaves the unread set.
     }
     return read;
   };
@@ -366,7 +369,7 @@ describe("continuous scrolling counts as reading", () => {
   test("scrolled back up so the end leaves through the bottom, then away: not read", () => {
     const c = new ReadClock(READ_DWELL_MS);
     c.observe("m", placement({ top: -1500, bottom: 500 }, list), 0);
-    expect(c.tick(1000, true)).toEqual([]);
+    expect(c.tick(832, true)).toEqual([]);
     c.observe("m", placement({ top: -200, bottom: 1800 }, list), 1500);
     c.observe("m", placement({ top: 700, bottom: 2700 }, list), 2000);
     expect(c.tick(5000, true)).toEqual([]);
@@ -653,4 +656,23 @@ describe("unread count summary", () => {
       setSystemTime();
     }
   });
+});
+
+test("visible ends have independent deadlines without polling", () => {
+  const clock = new ReadClock();
+  const end = { onScreen: true, endIn: true, passed: false };
+  clock.observe("a", end, 0);
+  clock.observe("b", end, 100);
+  clock.observe("a", end, 832);
+  expect(clock.nextDeadline()).toBe(833);
+  expect(clock.tick(832, true)).toEqual([]);
+  expect(clock.tick(833, true)).toEqual(["a"]);
+  expect(clock.nextDeadline()).toBe(933);
+  expect(clock.tick(933, true)).toEqual(["b"]);
+  expect(clock.nextDeadline()).toBeNull();
+  for (const t of [832, 833]) {
+    clock.observe("m", end, 0);
+    clock.observe("m", { onScreen: false, endIn: false, passed: true }, t);
+    expect(clock.tick(t, true)).toEqual(t === 833 ? ["m"] : []);
+  }
 });

@@ -24,7 +24,7 @@ export interface UnreadSummary {
 export const AHEAD_LIMIT = 500;
 
 /** How long an entry must be viewed, page visible and focused, to count as read (ReadClock). */
-export const READ_DWELL_MS = 2500;
+export const READ_DWELL_MS = 833;
 
 /**
  * B-208 (the owner's rule: only live messages to the user count): only
@@ -35,6 +35,9 @@ export const READ_DWELL_MS = 2500;
  * (returnedTo), relays, wakes, notices and status lines.
  */
 export function countsForUnread(e: PublicEntry): boolean {
+  if ((e.kind === "agent" || e.kind === "task") && e.choice)
+    return e.choice.state === "open" && !e.choice.laterUntil;
+  if (e.audience === "internal") return false;
   switch (e.kind) {
     case "agent":
       // An answer that goes back to the agent that asked is agents' business.
@@ -43,7 +46,7 @@ export function countsForUnread(e: PublicEntry): boolean {
       // AGT-326: results, reviews, failures, questions and steps of work the
       // user asked for count; a result that went back to an asking agent
       // (returnedTo) or a work another agent asked for (askedBy) does not.
-      return !e.cardId && !e.returnedTo && isMessageTask(e);
+      return !e.compact && !e.cardId && !e.returnedTo && isMessageTask(e);
     default:
       return false;
   }
@@ -123,6 +126,8 @@ export function advanceRead(
   const from = chatNum(cursor);
   for (const e of entries) {
     if (chatNum(e.id) <= from) continue;
+    // A silent or lost wake can still release a direct result in full.
+    if (e.kind === "task" && e.compact === "pending" && e.audience !== "internal") break;
     if (countsForUnread(e) && !ahead.has(e.id)) break;
     ahead.delete(e.id);
     cursor = e.id;
@@ -300,6 +305,12 @@ export class ReadClock {
       if (p.passed && s?.endSeen && now - s.on >= this.ms) this.passedRead.add(id);
       this.state.delete(id);
     }
+  }
+
+  nextDeadline(): number | null {
+    let next = Infinity;
+    for (const s of this.state.values()) if (s.end !== null) next = Math.min(next, s.end + this.ms);
+    return Number.isFinite(next) ? next : null;
   }
 
   /** Ids read by now; they stop being tracked. */

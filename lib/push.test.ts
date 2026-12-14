@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
+import { chatList } from "./ops.ts";
 import { notForUser, pushBody, pushTemplate } from "./push.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task } from "./types.ts";
@@ -271,4 +272,62 @@ test("AGT-530: front-desk completion stores AgentEntry.details separately withou
     expect(fallback.text).toBe("- Checked cache.json");
     expect(fallback.details).toBeUndefined();
   }
+});
+
+test("AGT-523: a local check on a return stays quiet, then one summary with both sources", async () => {
+  const a = await setup();
+  const record = a.rt.store.require("s");
+  const exchange = { id: "x_build", asker: "s", depth: 1, chain: ["s", "build"] };
+  for (const to of ["design", "build"])
+    record.exchanges.items.push({
+      id: `x_${to}`,
+      to,
+      depth: 1,
+      chain: ["s", to],
+      reportRoot: "c_000005",
+      state: "resolved",
+      resolution: "done",
+      askedAt: new Date().toISOString(),
+      text: "check",
+      due: 0,
+      results: 1,
+      wake: true,
+      root: `x_${to}`,
+      visited: [],
+      ...(to === "build" ? { boardCard: "ABC-1" } : {}),
+      replies: [
+        {
+          key: to,
+          from: to,
+          text: `${to} finding`,
+          kind: "result",
+          title: null,
+          at: new Date().toISOString(),
+        },
+      ],
+    });
+  const page = () => chatList(a.rt, { slug: "s", limit: 1 });
+  const t = a.task({ exchange });
+  await a.result(t, "STATUS: done\nLocal check");
+  expect(page().unread.count).toBe(0);
+  expect(a.pushes).toEqual([]);
+  await a.deskTurn("w1", "Both reviewed. One limitation remains.");
+  expect(page().unread.count).toBe(1);
+  const first = page().entries[0];
+  expect(first).toMatchObject({ kind: "agent", audience: "user" });
+  if (first?.kind !== "agent") throw Error("missing summary");
+  expect(first.details).toContain("design finding");
+  expect(first.details).toContain("build finding");
+  expect(a.pushes.map((p) => p.body)).toEqual(["Both reviewed. One limitation remains."]);
+  record.agent.readCursor = first.id;
+  const late = a.task({ ref: "t_test02", threadId: "thr_second", exchange });
+  record.tasks.tasks.push(t);
+  (a.rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
+  await a.result(late, "STATUS: done\nLate check");
+  await a.deskTurn("w2", "Correction from the second branch.");
+  expect(a.rt.store.entry("s", first.id)).toMatchObject({
+    text: "Both reviewed. One limitation remains.\n\nCorrection from the second branch.",
+  });
+  expect(page().unread.count).toBe(0);
+  expect(a.pushes).toHaveLength(1);
 });

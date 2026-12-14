@@ -272,8 +272,8 @@ stays fast and cheap however long the topic lives.
 
 ## Reading state
 
-A message counts as read once its end has been in view for 2.5 seconds with
-the page visible. Each message is read on its own: reading one does not read
+A message counts as read once its end has been in view for 833 milliseconds with
+the page visible and focused. Each message is read on its own: reading one does not read
 the unread messages above it. The chat
 only grows at the bottom, in arrival order, and does not jump while the user
 reads. Loading earlier history or a new result keeps the visible reading

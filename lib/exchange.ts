@@ -8,6 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
+import { exchangeRoot, reportId } from "./audience.ts";
 import {
   type CardCommentView,
   cardIo,
@@ -54,7 +55,7 @@ import {
 } from "./requestLife.ts";
 import { delegatedSave, routineSayOfWake } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
-import { scrub } from "./scrub.ts";
+import { maskSecrets, scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
 import { runText } from "./turnRun.ts";
 import type {
@@ -1681,7 +1682,9 @@ async function askOnce(
         (pointedTainted ? `\n\n(${TAINTED_WORDS_HEAD})` : "") +
         (args.about ? `\n\nSource, word for word — ${src.label}:\n${fence(src.quote, true)}` : "");
       const posted = card ? await postRequest(card, body, me.name, requestContext) : null;
+      const reportRoot = exchangeRoot(rt.store.require(from), w ?? opts.handoff);
       const item: ExchangeItem = {
+        ...(reportRoot ? { reportRoot } : {}),
         id,
         to,
         text: args.request.trim(),
@@ -2162,6 +2165,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     return;
   }
   // Work that ended with no result posts nothing to the card; its line goes as before.
+  const original = r.text;
   if (r.card && !r.failed && !r.silent) {
     const posted = await postResultComment(rt, r, r.card);
     r = { ...r, text: posted.text, verdict: posted.verdict };
@@ -2204,13 +2208,13 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
       const how = !d ? "#none" : !d.wake ? "#line" : d.late ? "#late" : "";
       item.delivered = [...(item.delivered ?? []), `${r.key}${how}`];
       // AGT-209: kept whole for `bb agents asks` (a silent reply has no words).
-      if (item.forTask && !(r.kind === "answer" && r.silent))
+      if (!(r.kind === "answer" && r.silent) && (item.forTask || !r.receipt))
         keepReply(item, {
           key: r.key,
           kind: r.kind === "answer" ? "answer" : "result",
           from: r.from,
           title: r.title,
-          text: r.text,
+          text: item.forTask ? r.text : original,
           at: new Date().toISOString(),
           ...(d?.late ? { late: true as const } : {}),
           ...(r.failed ? { failed: true as const } : {}),
@@ -2234,6 +2238,24 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     const deskText = await rt.store.handoffText(r.asker, text);
     // No wake was asked for, or a receipt, or a late answer: a line, no turn.
     if (!d.wake) {
+      // A late answer has no turn. Attach its source to the existing report
+      // without changing its id, cursor, or notification state.
+      if (d.late && !r.receipt) {
+        const summary = rt.store
+          .view(r.asker)
+          .find(
+            (e) => e.kind === "agent" && e.audience === "user" && e.reportRoot === reportId(item),
+          );
+        if (summary?.kind === "agent") {
+          const note = fence(maskSecrets(scrub(deskText)).replaceAll("<", "&lt;"));
+          await rt.append(r.asker, {
+            kind: "patch",
+            target: summary.id,
+            set: { details: [summary.details, note].filter(Boolean).join("\n\n") },
+            eventKey: `${r.key}:source`,
+          });
+        }
+      }
       await rt.append(r.asker, {
         kind: "relay",
         dir: "in",

@@ -240,6 +240,7 @@ export async function postChoice(
   } else {
     const added = await rt.store.append(slug, {
       kind: "agent",
+      audience: "action",
       text: c.question,
       choice: choiceView(c),
       ...(input.eventKey ? { eventKey: input.eventKey } : {}),
@@ -320,6 +321,7 @@ export async function askChoiceAnywhere(
   const entryId = await rt.store.run(at, async () => {
     const added = await rt.store.append(at, {
       kind: "agent",
+      audience: "action",
       text: draft.question,
       choice: { ...choiceView(draft), owner: slug },
       eventKey: `choice:${slug}:${id}`,

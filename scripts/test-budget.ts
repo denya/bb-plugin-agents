@@ -115,7 +115,9 @@ import { testPlan } from "./test-area.ts";
 // rows, persisted switches with lost acknowledgements, recovery of a result wake, and replay across providers.
 // AGT-541: pinned Gmail 404, 214 available messages, new arrival and recovery across restart.
 // AGT-534 v2: +8 for bound reserve reuse, probe scope, quota evidence, four ten-event replay scenarios and lease fencing.
-const TEST_CEILING = 1923;
+// AGT-23 / AGT-523: +5 for independent dwell deadlines, legacy pagination, report
+// ownership, actionable choices and a two-branch summary with a late correction.
+const TEST_CEILING = 1928;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

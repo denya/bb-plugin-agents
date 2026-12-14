@@ -1141,6 +1141,13 @@ test("B-220: no answer: one nudge at 15 min, the request comes back at 30 with o
   const lines = rt.store.view("sandbox-a").filter((e) => e.kind === "notice");
   expect(lines).toHaveLength(0);
   expect(returnedWakes(rt, "sandbox-a")).toHaveLength(1);
+  const summary = await rt.store.append("sandbox-a", {
+    kind: "agent",
+    text: "The reply has not arrived.",
+    audience: "user",
+    reportRoot: item?.reportRoot,
+  });
+  expect(item?.reportRoot).toBeTruthy();
   // B answers after all: a line in A's chat, no second wake.
   runTurn(rt, "sandbox-b", (inB[0] as UserEntry).id);
   await rt.store.run("sandbox-b", () =>
@@ -1152,6 +1159,9 @@ test("B-220: no answer: one nudge at 15 min, the request comes back at 30 with o
   expect(relay.map((e) => (e.kind === "relay" ? e.text : ""))).toEqual([
     "Late, the request was already closed: Готово: 42.",
   ]);
+  expect(rt.store.entry("sandbox-a", summary?.id ?? "")).toMatchObject({
+    details: expect.stringContaining("Готово: 42."),
+  });
   const req = metrics.filter((m) => m.kind === "request");
   expect(req.map((m) => (m.kind === "request" ? m.ev : ""))).toEqual(["open", "nudge", "resolve"]);
   // Codes and counts only.
