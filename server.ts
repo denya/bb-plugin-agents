@@ -26,6 +26,7 @@ import {
   whyNotBindable,
 } from "./lib/bindings.ts";
 import { readCardPreview } from "./lib/cardComment.ts";
+import { caseDispatch, caseSender, sweepCases } from "./lib/caseDelivery.ts";
 import {
   choiceCloseParams,
   closeChoiceByAgent,
@@ -2937,6 +2938,20 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // Red alerts: another thread's message waits while a front desk answers the user.
   // Fail-open: any error lets the message through (a throw would fail the send).
   bb.experimental_hooks.on("message.dispatch", async (ctx) => {
+    // A routine's old direct tell must not bypass preflight or the durable
+    // case journal. Includes a queued dispatch with mixed senders.
+    if (
+      [ctx.senderThreadId, ...ctx.queuedMessages.map((q) => q.senderThreadId)].some(
+        (id) => id && caseSender(rt, id),
+      )
+    )
+      return {
+        action: "reject",
+        message:
+          "Use the case delivery operation in the routine guide. Direct delivery is disabled.",
+      };
+    const caseDecision = await caseDispatch(rt, ctx);
+    if (caseDecision) return caseDecision;
     const ownerRefusal = await ownerContinuationDispatchRefusal(rt, ctx);
     if (ownerRefusal) return { action: "reject", message: ownerRefusal };
     try {
@@ -2983,6 +2998,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   // Routines' own clock: a 20 s loop, not BB's minute schedule,
   // which runs every plugin's schedules one after another and can be paused.
+  bb.background.service("case-delivery", {
+    start: async (signal) =>
+      runClock(signal, 20_000, [["cases", () => sweepCases(rt)]], () =>
+        bb.log.warn("Case journal unavailable; delivery deferred."),
+      ),
+  });
   bb.background.service("routines", {
     // AGT-264: returns at once when BB stops the service (reload, disable), even mid-sweep,
     // so the 5 s teardown never leaves the plugin degraded.
@@ -2994,6 +3015,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         20_000,
         [
           ["routines", () => sweepRoutines(rt)],
+
           ["probes", () => sweepProbes(rt, Date.now(), true)],
         ],
         (name, err) => bb.log.warn(`${name} sweep: ${errMessage(err)}`),

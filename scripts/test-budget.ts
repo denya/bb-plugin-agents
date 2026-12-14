@@ -114,7 +114,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-534: +8 for credit signal normalization, desk and worker chains, strict and empty
 // rows, persisted switches with lost acknowledgements, recovery of a result wake, and replay across providers.
 // AGT-541: pinned Gmail 404, 214 available messages, new arrival and recovery across restart.
-const TEST_CEILING = 1915;
+// AGT-534 v2: +8 for bound reserve reuse, probe scope, quota evidence, four ten-event replay scenarios and lease fencing.
+const TEST_CEILING = 1923;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
