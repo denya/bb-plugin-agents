@@ -48,7 +48,11 @@ export function reportState(record: AgentRecord, root: string) {
 }
 
 // Resolve legacy links before pagination. Never infer ownership from message text.
-export function addressedHistory(entries: PublicEntry[], tasks: readonly Task[]): PublicEntry[] {
+export function addressedHistory(
+  entries: PublicEntry[],
+  tasks: readonly Task[],
+  exchanges: readonly ExchangeItem[] = [],
+): PublicEntry[] {
   const answered = answeredAsks(entries);
   const internal = new Map(tasks.filter((t) => internalWork(t)).map((t) => [t.ref, t]));
   // A desk wake after returning a worker result used to have only "about".
@@ -59,6 +63,7 @@ export function addressedHistory(entries: PublicEntry[], tasks: readonly Task[])
   for (const task of internal.values()) {
     if (task.turn) turns.set(task.turn, [...(turns.get(task.turn) ?? []), task.ref]);
   }
+  const byId = new Map(exchanges.map((x) => [x.id, x]));
   let onReturn = false;
   return entries.map((e, index) => {
     if (e.kind === "user") {
@@ -74,6 +79,22 @@ export function addressedHistory(entries: PublicEntry[], tasks: readonly Task[])
     }
     if (e.kind === "task" && e.returnedTo) returned.add(e.task);
     if (e.kind === "agent" && !e.audience) {
+      // A linked local check was still an interim update when a sibling
+      // request was open at publication. Later arrivals do not change this.
+      const x = e.about ? internal.get(e.about)?.exchange : undefined;
+      const item = x && byId.get(x.id);
+      if (!e.choice && item && e.about && linked.has(e.about)) {
+        const at = Date.parse(e.ts);
+        if (
+          exchanges.some(
+            (b) =>
+              reportId(b) === reportId(item) &&
+              Date.parse(b.askedAt) <= at &&
+              (b.resolvedAt ? b.resolvedAt > at : isLive(b)),
+          )
+        )
+          return { ...e, audience: "internal" };
+      }
       const previous = entries[index - 1];
       const dispatched =
         onReturn &&

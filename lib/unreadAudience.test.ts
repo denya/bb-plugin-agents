@@ -46,6 +46,32 @@ test("old replies are classified before pagination, including a local check with
     [],
   );
   expect(unreadEntries(dispatch, read).map((e) => e.id)).toEqual(["c_000004"]);
+  const at = "2026-01-01T10:00:00Z";
+  const progress = addressedHistory(
+    [
+      dispatch[0] as PublicEntry,
+      { ...entries[3], ts: at } as PublicEntry,
+      { ...entries[3], id: "c_000005", ts: "2026-01-01T10:00:02Z" } as PublicEntry,
+    ],
+    [{ ref: "t_local1", turn: "c_000001", exchange: x } as Task],
+    [
+      {
+        id: x.id,
+        reportRoot: "c_root",
+        state: "resolved",
+        askedAt: at,
+        resolvedAt: Date.parse(at),
+      } as ExchangeItem,
+      {
+        id: "x_more",
+        reportRoot: "c_root",
+        state: "resolved",
+        askedAt: at,
+        resolvedAt: Date.parse(at) + 1000,
+      } as ExchangeItem,
+    ],
+  );
+  expect(unreadEntries(progress, read).map((e) => e.id)).toEqual(["c_000005"]);
   expect(entries[1]?.audience).toBeUndefined();
   expect(peerFold(history[1] as PublicEntry)?.peer).toBe("desk");
 });

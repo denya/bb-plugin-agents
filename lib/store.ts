@@ -1028,7 +1028,11 @@ export class Store {
     const chat = this.require(slug).chat;
     const hit = this.viewCache.get(chat);
     if (hit && hit.length === chat.length) return hit.out.slice();
-    const out = addressedHistory(materialize(chat), this.require(slug).tasks.tasks);
+    const out = addressedHistory(
+      materialize(chat),
+      this.require(slug).tasks.tasks,
+      this.require(slug).exchanges.items,
+    );
     this.viewCache.set(chat, { length: chat.length, out });
     return out.slice();
   }

@@ -8,7 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
-import { exchangeRoot, reportId } from "./audience.ts";
+import { exchangeRoot, reportId, reportState } from "./audience.ts";
 import {
   type CardCommentView,
   cardIo,
@@ -40,6 +40,7 @@ import { sha256, wakeRefOf } from "./ids.ts";
 import { type MetricOrigin, pairCode } from "./metrics.ts";
 import { ownerContinuationScope, ownerContinuationTarget } from "./ownerContinuation.ts";
 import { shownBefore, USER_WORDS_WINDOW } from "./reply.ts";
+import { addSources, reportSources } from "./reportSources.ts";
 import {
   countsForPair,
   dueEvents,
@@ -55,7 +56,7 @@ import {
 } from "./requestLife.ts";
 import { delegatedSave, routineSayOfWake } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
-import { maskSecrets, scrub } from "./scrub.ts";
+import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
 import { runText } from "./turnRun.ts";
 import type {
@@ -2236,26 +2237,32 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     // AGT-215: a front desk gets the answer or result whole, as a worker does (AGT-208).
     const text = d.late ? `Late, the request was already closed: ${r.text}` : r.text;
     const deskText = await rt.store.handoffText(r.asker, text);
-    // No wake was asked for, or a receipt, or a late answer: a line, no turn.
-    if (!d.wake) {
-      // A late answer has no turn. Attach its source to the existing report
-      // without changing its id, cursor, or notification state.
-      if (d.late && !r.receipt) {
-        const summary = rt.store
-          .view(r.asker)
-          .find(
-            (e) => e.kind === "agent" && e.audience === "user" && e.reportRoot === reportId(item),
-          );
-        if (summary?.kind === "agent") {
-          const note = fence(maskSecrets(scrub(deskText)).replaceAll("<", "&lt;"));
+    // Keep an existing report complete even if the late turn stays silent,
+    // a worker is closed, or the ping gets coalesced with another return.
+    if (d.late && !r.receipt) {
+      const summary = rt.store
+        .view(r.asker)
+        .find(
+          (e) => e.kind === "agent" && e.audience === "user" && e.reportRoot === reportId(item),
+        );
+      if (summary?.kind === "agent") {
+        const notes = await reportSources(
+          reportState(rt.store.require(r.asker), reportId(item)).branches,
+          (to) => nameOfSlug(rt, to),
+          (reply) => rt.store.readReplyText(r.asker, reply),
+        );
+        const details = addSources(summary.details, notes);
+        if (details !== summary.details)
           await rt.append(r.asker, {
             kind: "patch",
             target: summary.id,
-            set: { details: [summary.details, note].filter(Boolean).join("\n\n") },
+            set: { details },
             eventKey: `${r.key}:source`,
           });
-        }
       }
+    }
+    // No wake was asked for, or a receipt, or a late answer: a line, no turn.
+    if (!d.wake) {
       await rt.append(r.asker, {
         kind: "relay",
         dir: "in",

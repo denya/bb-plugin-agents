@@ -140,6 +140,7 @@ import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts"
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnlyCommand.ts";
 import { quoteCut, quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
+import { addSources, reportSources } from "./reportSources.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision } from "./reset.ts";
 import { type ResultChecker, resultCheckLine, threadResultChecker } from "./resultCheck.ts";
@@ -156,7 +157,7 @@ import {
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
 import { hasNewerRun, probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
-import { buildSeed, fence, WORKER_RULES } from "./seed.ts";
+import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { placementOf } from "./sidebarSection.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import { isHandoffPointer, type Store } from "./store.ts";
@@ -1297,21 +1298,11 @@ export class Runtime {
     const item = record.exchanges.items.find((i) => i.id === exchangeId);
     if (!item) return [];
     const { branches } = reportState(record, reportId(item));
-    const notes: string[] = [];
-    const limit = Math.max(300, Math.floor(24000 / branches.length));
-    for (const b of branches) {
-      const replies = b.replies ?? [];
-      const texts = await Promise.all(replies.map((r) => this.store.readReplyText(slug, r)));
-      const source = texts.join("\n\n");
-      const label = [this.store.get(b.to)?.agent.name ?? b.to, b.boardCard, b.reason]
-        .filter(Boolean)
-        .join(" · ");
-      const body = source.length > limit ? `${source.slice(0, limit)} [cut]` : source;
-      notes.push(
-        fence(maskSecrets(scrub(withoutVis(`${label}\n${body}`))).replaceAll("<", "&lt;")),
-      );
-    }
-    return notes;
+    return reportSources(
+      branches,
+      (to) => this.store.get(to)?.agent.name ?? to,
+      (reply) => this.store.readReplyText(slug, reply),
+    );
   }
 
   private buildInput(
@@ -3432,16 +3423,24 @@ export class Runtime {
                   record.exchanges.items.find((i) => reportId(i) === root)?.id,
                 )
               : [];
-          const reportDetails = [keptDetails, ...sources].filter(Boolean).join("\n\n");
+          const reportDetails = addSources(keptDetails, sources);
           if (previous?.kind === "agent") {
             // Keep the original id, read state and delivery key on late updates.
-            if (previous.eventKey !== eventKey && previous.text !== text)
+            const updatedDetails = addSources(previous.details, [
+              ...(keptDetails ? [keptDetails] : []),
+              ...sources,
+            ]);
+            const changed = !previous.text.endsWith(`\n\n${text}`) && previous.text !== text;
+            if (
+              previous.eventKey !== eventKey &&
+              (changed || updatedDetails !== (previous.details ?? ""))
+            )
               await this.append(slug, {
                 kind: "patch",
                 target: previous.id,
                 set: {
-                  text: `${previous.text}\n\n${text}`,
-                  details: [previous.details, keptDetails].filter(Boolean).join("\n\n"),
+                  text: changed ? `${previous.text}\n\n${text}` : previous.text,
+                  details: updatedDetails,
                   vis: [...(previous.vis ?? []), ...ex.ids],
                 },
                 eventKey,

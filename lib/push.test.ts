@@ -7,6 +7,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
 import { chatList } from "./ops.ts";
 import { notForUser, pushBody, pushTemplate } from "./push.ts";
+import { reportSources } from "./reportSources.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task } from "./types.ts";
 
@@ -320,6 +321,16 @@ test("AGT-523: a local check on a return stays quiet, then one summary with both
   expect(first.details).toContain("build finding");
   expect(a.pushes.map((p) => p.body)).toEqual(["Both reviewed. One limitation remains."]);
   record.agent.readCursor = first.id;
+  const branch = record.exchanges.items.find((i) => i.id === exchange.id);
+  if (!branch) throw Error("missing branch");
+  branch.replies?.push({
+    key: "late",
+    kind: "result",
+    from: "build",
+    title: null,
+    at: new Date().toISOString(),
+    text: "Late supporting evidence",
+  });
   const late = a.task({ ref: "t_test02", threadId: "thr_second", exchange });
   record.tasks.tasks.push(t);
   (a.rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
@@ -327,7 +338,38 @@ test("AGT-523: a local check on a return stays quiet, then one summary with both
   await a.deskTurn("w2", "Correction from the second branch.");
   expect(a.rt.store.entry("s", first.id)).toMatchObject({
     text: "Both reviewed. One limitation remains.\n\nCorrection from the second branch.",
+    details: expect.stringContaining("Late supporting evidence"),
   });
   expect(page().unread.count).toBe(0);
   expect(a.pushes).toHaveLength(1);
+  branch.delivered = [
+    "x_build:answer#card:receipt",
+    "x_build:result:t_one:1#card:one",
+    "x_build:result:t_one:2#card:two",
+  ];
+  const notes = await reportSources(
+    [branch],
+    (x) => x,
+    async (r) => r.text,
+    async () =>
+      ["one", "two", "receipt", "unrelated"].map((id) => ({
+        id,
+        kind: "user",
+        authorName: null,
+        threadId: null,
+        createdAt: "",
+        body: `finding-${id}\nref: internal`,
+      })),
+  );
+  expect(notes.join(" ")).toContain("finding-one");
+  expect(notes.join(" ")).toContain("finding-two");
+  expect(notes.join(" ")).not.toMatch(/finding-(receipt|unrelated)|ref: internal/);
+  const missing = await reportSources(
+    [branch],
+    (x) => x,
+    async (r) => r.text,
+    async () => null,
+  );
+  expect(missing.join(" ")).toContain("Card comment unavailable");
+  expect(missing.join(" ")).toContain("Late supporting evidence");
 });
