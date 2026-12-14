@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { defineCli } from "@get-bb/plugin-sdk";
+import { caseSender, saveCaseFact } from "./caseDelivery.ts";
 import { batchKey, classifierPrompt, parseDecision, splitBatch } from "./classifier.ts";
 import { moreCommands, userConsent } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings, userTurn } from "./fakes.ts";
@@ -54,7 +55,7 @@ afterEach(() => {
 
 const RULES = ["someone asks to record a money transfer between two accounts"];
 
-async function setup(caseThreads = false) {
+async function setup(caseThreads = false, brief = "Record the transfers asked in the chat.") {
   const briefs: string[] = [];
   let caseSpawns = 0;
   const f = await fakeRuntime(
@@ -155,7 +156,7 @@ async function setup(caseThreads = false) {
         title: "Transfers",
         label: "record transfers from the family chat",
         when: { type: "hook" },
-        brief: "Record the transfers asked in the chat.",
+        brief,
         ...(caseThreads ? { caseThreads: true } : {}),
         probe: {
           sources: sources ?? [
@@ -1732,4 +1733,45 @@ test("Gmail isolates one confirmed 404 in a pinned batch, retries across restart
     probeIO.gws = original;
     setSystemTime();
   }
+});
+
+test("only an approved source event from the current case worker enters the journal", async () => {
+  const w = await setup(false, "Route [Case update] facts to «Cases»");
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await w.say(2, T0 + MINUTE, "A fictional case update.");
+  const t = w.runs()[0]!;
+  Object.assign(w.rt.sdk, {
+    threadSections: { list: async () => [{ id: "sec", name: "Cases" }] },
+    environments: { get: async () => ({ hostId: "host" }) },
+  });
+  Object.assign(w.rt.sdk.threads, {
+    get: async () => ({
+      id: "thr_case",
+      projectId: "project",
+      sectionId: "sec",
+      visibility: "visible",
+      environmentId: "env",
+    }),
+    defaultExecutionOptions: async () => ({ permissionMode: "auto" }),
+  });
+  const data = {
+    thread: "thr_case",
+    project: "project",
+    section: "sec",
+    caseKey: "case-001",
+    source: w.tg.path,
+    event: "100|2",
+    version: "0",
+    text: "[Case update] facts",
+  };
+  expect(caseSender(w.rt, t.threadId)).toBe(true);
+  await expect(saveCaseFact(w.rt, "s", t, { ...data, source: "another" })).rejects.toThrow(
+    "not approved",
+  );
+  await expect(saveCaseFact(w.rt, "s", t, { ...data, version: "2" })).rejects.toThrow(
+    "not approved",
+  );
+  expect(await saveCaseFact(w.rt, "s", t, data)).toEqual({ state: "saved" });
+  expect(w.caseSpawns()).toBe(0);
 });

@@ -1776,6 +1776,11 @@ async function routineBriefParts(
     // Owner 02.12 10:22: a run has the agent's full rights on a direct request; only
     // messages to people and deletes of the user's data still wait for the user's yes.
     "Authorised outside actions: none. You have the rights this agent has on the user's direct request: open sites, log in through the browser and 1Password, click, fill and submit forms, run scripts, use the agent's tools. Still never, without the user's yes: send a message to another person (chat, email, post, comment, invite, share), publish or make the user's data public, or delete the user's data: draft it in the result.",
+    ...(r.action.brief.includes("[Case update")
+      ? [
+          "For case updates, the case delivery operation in the local guide supersedes any direct thread tell instruction. Use its deliver command for every fact. Never send directly or create another thread on failure. Saved or queued does not mean processed.",
+        ]
+      : []),
     r.action.caseThreads
       ? "Do not create BB automations or routines. For an event that identifies a verified case, use `bb agents routine case-thread <case-key> --source <number> --event <source-id>` to open or reuse its BB case thread. Use the same canonical case key across events and an exact event id listed for this run. No other threads may be created."
       : "Do not create BB automations, routines or other threads.",

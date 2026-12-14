@@ -16,6 +16,7 @@ import { askText, isTainted, readOthersInTurn } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { BRIEF_FILE_MAX_BYTES, readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { commentOnCard } from "./cardComment.ts";
+import { saveCaseFact } from "./caseDelivery.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
@@ -1874,6 +1875,29 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    "routine case-deliver": cliCommand({
+      summary: "Save a case fact for quota-checked delivery from an approved routine",
+      options: {
+        file: {
+          type: "string",
+          required: true,
+          description: "JSON case fact in this worker's storage",
+        },
+        json,
+      },
+      run: async ({ options }, ctx) => {
+        const w = workerTaskOf(rt, ctx.threadId);
+        if (!w || w.task.threadId !== ctx.threadId || !w.task.routine)
+          throw new PluginCliError("Only a running case routine may submit facts.", {
+            code: "forbidden",
+          });
+        const data = JSON.parse(
+          await readCliFile(rt, ctx.threadId, options.file, SPEC_FILE_MAX_BYTES),
+        );
+        const result = await rt.store.run(w.slug, () => saveCaseFact(rt, w.slug, w.task, data));
+        return out(options.json, result, result.state);
       },
     }),
     "routine case-thread": cliCommand({
