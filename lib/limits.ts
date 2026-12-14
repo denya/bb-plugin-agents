@@ -4,6 +4,7 @@
 
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { creditLimit } from "./credits.ts";
 
 const LIMIT =
   /\b(usage|rate)[ -]?limits?\b|\bhit your [^.\n]{0,40}\blimit\b|\bquota\b|\bresource[_ ]exhausted\b/i;
@@ -29,7 +30,7 @@ const ACCOUNT_WINDOWS =
 
 /** True when a failed turn's error text says the model ran into a limit. */
 export function isLimitError(text: string | null | undefined): boolean {
-  return typeof text === "string" && LIMIT.test(text);
+  return typeof text === "string" && (creditLimit(null, text) || LIMIT.test(text));
 }
 
 export interface FailureFacts {
@@ -73,6 +74,7 @@ export function classifyFailure(f: FailureFacts): FailureClass {
       : "";
   const text = f.error ?? fromText;
   const resetsAtMs = f.blocked?.resetsAtMs ?? null;
+  if (creditLimit(cat, f.error, f.lastText)) return { kind: "limit", scope: "account", resetsAtMs };
   const scope = limitModelName(text) ? "model" : "account";
   if (cat === "rate-limit" && !/\boverloaded\b/i.test(text))
     return { kind: "limit", scope, resetsAtMs };

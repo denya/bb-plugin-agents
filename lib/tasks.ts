@@ -322,6 +322,7 @@ export async function resolveModel(
     reasoning?: string | undefined;
   },
   opts: {
+    requireCatalog?: boolean;
     skipRouting?: boolean;
     /** Resolve this default instead of rt.settings' (settings page preview). */
     setting?: { provider: string; model: string };
@@ -451,6 +452,7 @@ export async function resolveModel(
     }
     const models = catalog.models;
     if (catalog.modelLoadError || models.length === 0) {
+      if (opts.requireCatalog) return { error: "Model catalog unavailable." };
       if (model && source === "explicit" && preferredNamedModels.has(model.toLowerCase()))
         return {
           error: `Cannot resolve model "${model}": ${providerId} has no model catalog right now.`,
@@ -1878,7 +1880,12 @@ async function tellTaskInner(
     receipt: { task, hash: tellHash },
   });
   if (card && card !== cardOfTask(rt, slug, task)) args = { ...args, card };
-  const followup = { hash: tellHash, instruction, earlier: pendingHashes };
+  const followup = {
+    hash: tellHash,
+    instruction,
+    earlier: pendingHashes,
+    attachments: args.attachments ?? [],
+  };
   let text = workText;
   if (review) {
     const { entry, x, item } = review;
@@ -2229,8 +2236,15 @@ function keepWorkerOrigin(task: Task, instruction: NonNullable<PendingTell["inst
   if (instruction.tainted) task.startTainted = true;
 }
 
+function rememberInstruction(task: Task, text: string) {
+  if (task.lastInstruction && task.lastInstruction !== text)
+    task.instructions = [...(task.instructions ?? []), task.lastInstruction];
+  task.lastInstruction = text;
+}
 function rememberFollowup(task: Task, followup: NonNullable<PendingTell["followup"]>) {
-  task.lastInstruction = followup.instruction;
+  if (followup.attachments?.length)
+    task.attachments = [...new Set([...task.attachments, ...followup.attachments])];
+  rememberInstruction(task, followup.instruction);
   task.lastTellHash = followup.hash;
   task.lastTellEarlierHashes = followup.earlier;
   task.lastInstructionAt = new Date().toISOString();
@@ -2646,7 +2660,7 @@ export async function answerWorkQuestion(
   // AGT-376 (3): the user's own answer goes at once, like their own message.
   if (!opts.fromUser && revivable(task) && atLimit(rt, slug)) {
     holdTell(rt, slug, task, full, []);
-    task.lastInstruction = text;
+    rememberInstruction(task, text);
     delete task.lastTellHash;
     delete task.lastTellEarlierHashes;
     await rt.store.saveTasks(slug);
@@ -2713,7 +2727,7 @@ export async function answerWorkQuestion(
     delete task.lastTellHash;
     delete task.lastTellEarlierHashes;
   }
-  task.lastInstruction = text;
+  rememberInstruction(task, text);
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
 }
@@ -3168,6 +3182,13 @@ export async function retryTask(
   ref: string,
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
+  if (
+    (task.recovery?.cause === "limit" && task.state === "running") ||
+    (task.state === "queued" && task.handover) ||
+    (task.state === "running" &&
+      task.attempts?.some((a) => a.revision === task.revision && a.cause === "limit"))
+  )
+    return { state: task.state };
   if (task.route)
     throw new Error("A routed message is not retried; send it again if the user wants.");
   if (task.state === "closed" || task.matter?.closedAt) throw new Error("That work is closed.");
@@ -3637,6 +3658,9 @@ async function startSuccessor(
   task.environmentId = null;
   task.hostId = null;
   delete task.handover;
+  delete task.instructions;
+  delete task.priorWork;
+  delete task.creditRevision;
   task.lastInstruction = null;
   delete task.lastTellHash;
   delete task.lastTellEarlierHashes;

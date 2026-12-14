@@ -47,8 +47,16 @@ export interface FrontDesk {
   turnPick: ModelPick | null;
   /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
-  /** B-165: the turn (entry id or wake key) already sent again on a fallback model after a limit. */
-  failoverKey?: string | null;
+  /** Actual model and durable dispatch intent for this entry or wake. */
+  route?: {
+    key: string;
+    current: { provider: string; model: string; reasoning: string };
+    tried: string[];
+    pending?: boolean;
+    source?: string;
+    context?: string;
+    settled?: boolean;
+  };
   /** AGT-260: the turn whose lost session was replaced once by a fresh one (no loop). */
   freshKey?: string | null;
   /** AGT-295 §3.11: the turn that already got its digest nudge (one per turn). */
@@ -579,6 +587,9 @@ export interface Task {
   attempts?: Attempt[];
   /** B-146: a recovery in progress; its late events are expected, not an end. */
   recovery?: Recovery | null;
+  creditRevision?: number;
+  priorWork?: string;
+  instructions?: string[];
   /** B-146/B-147: the one line the owner sees («runs on Codex: Opus at its limit»). */
   recoveryNote?: string | null;
   /** B-165 W7: the turn whose denial loop was already stopped (once per turn). */
@@ -633,6 +644,8 @@ export interface Recovery {
   step: string;
   since: string;
   /** A limit's facts, kept for the decision after the wait. */
+  sendKey?: string;
+  retrySource?: string;
   scope?: "model" | "account";
   resetsAtMs?: number | null;
   /** B-165: a parked limit goes on by itself at this time (step "park"). */
@@ -1654,7 +1667,7 @@ export interface PendingTell {
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;
   modelOverride?: { provider?: string; model?: string; reasoning?: string };
-  followup?: { hash: string; instruction: string; earlier?: string[] };
+  followup?: { hash: string; instruction: string; earlier?: string[]; attachments?: string[] };
   /** Authority captured from the originating turn while the old one still runs. */
   instruction?: {
     turn: string | null;

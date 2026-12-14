@@ -19,17 +19,28 @@ type DeskOutcome = (
 
 async function desk() {
   const sends: Array<Record<string, unknown>> = [];
-  const made = await fakeRuntime({
-    get: async ({ threadId }: { threadId: string }) => ({
-      id: threadId,
-      status: "idle",
-      queuedMessageCount: 0,
-    }),
-    send: async (a: Record<string, unknown>) => {
-      sends.push(a);
-      return { ok: true, delivery: "sent", messageSequence: sends.length };
+  const made = await fakeRuntime(
+    {
+      queuedMessages: { list: async () => [] },
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        queuedMessageCount: 0,
+      }),
+      send: async (a: Record<string, unknown>) => {
+        sends.push(a);
+        return { ok: true, delivery: "sent", messageSequence: sends.length };
+      },
     },
-  });
+    {
+      providers: {
+        list: async () => [{ id: "claude-code", available: true }],
+        models: async () => ({
+          models: ["model-a", "model-b"].map((model) => ({ model, id: model, displayName: model })),
+        }),
+      },
+    },
+  );
   const { rt } = made;
   // The desk runs on claude-code/model-a; its row falls to model-b on the same provider.
   rt.settings.frontDeskModel = "model-a";
@@ -233,3 +244,143 @@ for (const command of [
     expect(w.pushes).toHaveLength(1);
   });
 }
+
+test("desk credit chain survives pending dispatch, fences stale turns and keeps its worker", async () => {
+  const { rt, entry, busy, notices } = await desk();
+  const spawned: Record<string, unknown>[] = [];
+  const fd = rt.store.require("s").agent.frontDesk;
+  rt.settings.fallbackChain =
+    "claude-code/model-a, other/gemini-4-neon, claude-code/model-a, codex/gpt-6.3-astra";
+  rt.settings.frontDeskReasoning = "low";
+  Object.assign(rt.sdk.providers, {
+    list: async () =>
+      ["claude-code", "other", "codex"].map((id) => ({
+        id,
+        available: true,
+        capabilities: { permissionModes: ["auto", "full", "accept-edits"] },
+      })),
+    models: async () => ({
+      models: ["model-a", "gemini-4-neon", "gpt-6.3-astra"].map((model) => ({
+        model,
+        id: model,
+        displayName: model,
+        sessionOptions: [],
+      })),
+    }),
+  });
+  Object.assign(rt.sdk.threads, {
+    list: async () => [],
+    get: async ({ threadId }: { threadId: string }) => ({
+      id: threadId,
+      status: "idle",
+      providerId: threadId === "thr_fd" ? "claude-code" : threadId === "next1" ? "other" : "codex",
+      queuedMessageCount: 0,
+    }),
+    spawn: async (a: Record<string, unknown>) => {
+      spawned.push(a);
+      return { id: `next${spawned.length}`, providerId: a.providerId };
+    },
+  });
+  rt.store.require("s").tasks.tasks.push({
+    turn: entry.id,
+    ref: "t_abc123",
+    state: "running",
+    title: "Existing",
+    brief: "Check",
+    kind: "text",
+    revision: 1,
+    attachments: [],
+    sources: [],
+    where: { mode: "scratch" },
+  } as unknown as Task);
+  const onDesk = (rt as unknown as { onFrontDeskOutcome: DeskOutcome }).onFrontDeskOutcome.bind(rt);
+  const fail = (id: string, seq: number) =>
+    rt.store.run("s", () =>
+      onDesk(
+        "s",
+        id,
+        {
+          turnId: `t${seq}`,
+          status: "failed",
+          text: "",
+          error: "Your AI credits balance is too low to continue.",
+          seq,
+        },
+        { solicited: true, mixed: false, turnEntryId: entry.id },
+      ),
+    );
+  busy.awaiting.clear();
+  await fail("thr_fd", 900);
+  await rt.store.run("s", () => rt.drainOutbox("s", false));
+  await waitFor(() => fd.threadId === "next1");
+  expect(fd.eventCursor).toBe(0);
+  await fail("thr_fd", 901);
+  expect(fd.eventCursor).toBe(0);
+  await fail("next1", 4);
+  await waitFor(() => fd.threadId === "next2");
+  await fail("next1", 4);
+  expect(spawned.map((a) => a.model)).toEqual(["gemini-4-neon", "gpt-6.3-astra"]);
+  expect(spawned[1]?.reasoningLevel).toBe("low");
+  expect(JSON.stringify(spawned[1]?.input)).toContain(entry.clientKey);
+  expect(JSON.stringify(spawned[1]?.input)).toContain("t_abc123");
+  await fail("next2", 2);
+  await fail("next2", 2);
+  expect(notices().filter((n) => n.action === "retry-front-desk")).toHaveLength(1);
+  expect(notices().filter((n) => n.text.includes("answers on"))).toHaveLength(2);
+});
+
+test("a credit failure on a result wake moves that same wake once to a new provider", async () => {
+  const { rt, busy } = await desk();
+  busy.awaiting.clear();
+  const task = {
+    ref: "t_abc123",
+    revision: 2,
+    state: "done",
+    title: "Result",
+    brief: "Check",
+    result: { status: "done", text: "Ready", turnId: "done" },
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks = [task];
+  const spawns: Record<string, unknown>[] = [];
+  Object.assign(rt.sdk.threads, {
+    list: async () => [],
+    spawn: async (a: Record<string, unknown>) => {
+      spawns.push(a);
+      return { id: "replacement", providerId: "codex" };
+    },
+  });
+  Object.assign(rt.sdk.providers, {
+    list: async () => [
+      { id: "codex", available: true, capabilities: { permissionModes: ["accept-edits"] } },
+    ],
+    models: async () => ({
+      models: [{ model: "model-c", id: "model-c", displayName: "model-c", sessionOptions: [] }],
+    }),
+  });
+  rt.settings.fallbackChain = "claude-code/model-a,codex/model-c";
+  await rt.sendWake("s", task, "card");
+  const key = "wake:t_abc123:2:card";
+  expect(task.wakeDelivery?.key).toBe(key);
+  busy.awaiting.clear();
+  const onDesk = (rt as unknown as { onFrontDeskOutcome: DeskOutcome }).onFrontDeskOutcome.bind(rt);
+  await rt.store.run("s", () =>
+    onDesk(
+      "s",
+      "thr_fd",
+      {
+        turnId: "failed",
+        status: "failed",
+        errorCategory: "insufficient-credits",
+        error: null,
+        text: "",
+        seq: 44,
+      },
+      { solicited: true, mixed: false, turnEntryId: key },
+    ),
+  );
+  await rt.store.run("s", () => rt.drainOutbox("s", false));
+  expect(spawns).toHaveLength(1);
+  expect(JSON.stringify(spawns[0]?.input)).toContain(key);
+  expect(task.wakeDelivery?.key).toBe(key);
+  expect(rt.store.require("s").agent.frontDesk.threadId).toBe("replacement");
+});
