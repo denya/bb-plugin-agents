@@ -1,7 +1,6 @@
 // Display data only. Only a pointer saved by delivery can select a card comment.
 // In particular, never follow links or instructions inside a comment.
 import { type CardCommentView, cardIo, realCardsUnderTest } from "./cardComment.ts";
-import { isResolved } from "./requestLife.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
 import type { ExchangeItem, ExchangeReply } from "./types.ts";
@@ -19,7 +18,7 @@ export async function reportSources(
 ) {
   const cards = new Map<string, Promise<CardCommentView[] | null>>();
   const notes: string[] = [];
-  const budget = Math.max(300, Math.floor(24000 / branches.length));
+
   for (const b of branches) {
     const label = [name(b.to), b.boardCard, b.reason].filter(Boolean).join(" · ");
     const results = new Map<string, string>();
@@ -52,21 +51,48 @@ export async function reportSources(
         }
       }
     }
-    const bodies = [...new Set(results.values())].reverse();
-    if (!bodies.length)
-      bodies.push(b.reason ?? (isResolved(b) ? "[No recorded result]" : "[Waiting for result]"));
-    const perResult = Math.max(100, Math.floor(budget / bodies.length));
-    for (const text of bodies) {
+    if (!results.size && b.reason) results.set(b.id, b.reason);
+    // One entry per delivery key. Render the complete snapshot, never append
+    // a differently truncated copy of an earlier result.
+    for (const text of new Set([...results.values()].reverse())) {
       const clean = maskSecrets(scrub(withoutVis(text)));
-      const body = clean.length > perResult ? `${clean.slice(0, perResult)} [cut]` : clean;
-      notes.push(fence(`${maskSecrets(scrub(label))}\n${body}`.replaceAll("<", "&lt;")));
+      if (clean)
+        notes.push(fence(`${maskSecrets(scrub(label))}\n${clean}`.replaceAll("<", "&lt;")));
     }
   }
   return notes;
 }
 
+// The context budget applies to model input only. Readers always get full notes.
+export function promptSources(notes: readonly string[]) {
+  const limit = Math.max(300, Math.floor(24000 / Math.max(1, notes.length)));
+  return notes.map((n) =>
+    n.length <= limit ? n : fence(`${n.slice(n.indexOf("\n") + 1, limit)} [cut]`),
+  );
+}
+
 export function addSources(details: string | undefined, notes: readonly string[]) {
-  return [details, ...new Set(notes.filter((n) => !details?.includes(n)))]
-    .filter(Boolean)
-    .join("\n\n");
+  if (!notes.length) return details ?? "";
+  // Earlier versions stored generated fences alongside the desk's own
+  // details. Replace only blocks with a matching source label, including
+  // empty legacy headings. Retain the desk's text and unrelated code.
+  const labels = new Set(notes.map((note) => note.split("\n", 2)[1]));
+  const lines = (details ?? "").split("\n");
+  const keep: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (!/^\x60{3,}$/.test(line)) {
+      keep.push(line);
+      continue;
+    }
+    const end = lines.indexOf(line, i + 1);
+    if (end < 0) {
+      keep.push(...lines.slice(i));
+      break;
+    }
+    if (!labels.has(lines[i + 1])) keep.push(lines.slice(i, end + 1).join("\n"));
+    i = end;
+  }
+  const kept = keep.join("\n").trim();
+  return [kept, ...new Set(notes)].filter(Boolean).join("\n\n");
 }

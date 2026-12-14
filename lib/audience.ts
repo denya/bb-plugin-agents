@@ -151,8 +151,13 @@ export function deskAudience(
   if (!root) return { audience: "user" as const };
   const { branches, pending } = reportState(record, root);
   if (!x && !branches.some((b) => !b.forTask && b.wake)) return { audience: "user" as const };
+  // Once a report exists, an update of that same report is allowed even
+  // when this turn also started a follow-up. Foreign turns exited above.
+  const revising =
+    !!x &&
+    record.chat.some((e) => e.kind === "agent" && e.reportRoot === root && e.audience === "user");
   return {
-    audience: pending || stepped ? ("internal" as const) : ("user" as const),
+    audience: !revising && (pending || stepped) ? ("internal" as const) : ("user" as const),
     reportRoot: root,
   };
 }
