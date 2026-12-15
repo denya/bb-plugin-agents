@@ -227,7 +227,11 @@ export function wrongScript(text: string, language: string | null): boolean {
 
 /** The desk can locate the correspondence but cannot choose its language. */
 export function replyRoutingNote(source: string, note: string) {
-  if (!/(?:черновик|драфт|письм|ответ\p{L}* на|reply|draft|respuest|borrador)/iu.test(source))
+  if (
+    !/(?:черновик|драфт|письм|ответь|ответ\p{L}* на|reply|draft|e-?mail|respuest|responde|borrador|correo)/iu.test(
+      source,
+    )
+  )
     return note;
   return note
     .replace(

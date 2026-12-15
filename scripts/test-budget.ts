@@ -122,7 +122,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-534 v2.1: +8 for routing, strict model, local steps, read-back, owner races, isolated checks, limits and false success.
 // AGT-534 review: +4 for lost writes, reuse, rejected launches and validation dependencies.
 // AGT-545: +5 for language provenance, writer admission, auth and durable continuation.
-const TEST_CEILING = 1953;
+// AGT-545: manual retry across three providers and confirmed sign-in after restart.
+const TEST_CEILING = 1955;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

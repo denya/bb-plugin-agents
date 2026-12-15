@@ -137,6 +137,7 @@ import {
   recentWorkerDialogue,
   verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
+  withoutBackground,
   workerBackground,
   workerPlanHost,
 } from "./workBrief.ts";
@@ -608,7 +609,7 @@ ${fence(note, true)}`
           ?.exchanges.items.find((item) => item.id === sender.exchange.id && item.to === slug)?.text
       : undefined;
   const agentRequest = incoming
-    ? `Incoming agent request (context):\n${fence(incoming, true)}`
+    ? `Incoming agent request (context):\n${fence(source ? replyRoutingNote(source.text, incoming) : incoming, true)}`
     : "";
   const context = joinWorkBlocks(
     card ? "" : routing,
@@ -1345,6 +1346,7 @@ type WorkerChoice = {
   label: string;
   reasoning: string | null;
   source: TaskModelSource | undefined;
+  note?: string;
 };
 
 /** Exported for tests. */
@@ -1365,11 +1367,12 @@ export async function workerChoice(
   const agentPin =
     (task.modelSource === "agent" || task.modelSource === "default") && task.model ? current : null;
   const pin =
-    switched && !task.strictModel
+    task.workingModel ??
+    (switched && !task.strictModel
       ? current
       : (task.pick ??
         task.workerModelPin ??
-        (task.modelSource === "explicit" ? current : agentPin));
+        (task.modelSource === "explicit" ? current : agentPin)));
   const selected =
     override && (override.provider || override.model)
       ? override
@@ -1385,7 +1388,7 @@ export async function workerChoice(
       model: selected?.model,
       reasoning: selected?.reasoning || undefined,
     },
-    { slug },
+    { slug, requireCatalog: true },
   );
   if ("error" in choice) throw new Error(choice.error);
   const resolved: WorkerChoice = {
@@ -1415,6 +1418,9 @@ export async function workerChoice(
     model: candidate.model,
     label: candidate.modelLabel,
     reasoning: candidate.reasoning,
+    ...(candidate.recoveryNote && candidate.recoveryNote !== task.recoveryNote
+      ? { note: candidate.recoveryNote }
+      : {}),
   };
 }
 
@@ -1484,7 +1490,9 @@ function applyWorkerChoice(
   task.model = choice.model;
   task.reasoning = choice.reasoning;
   if (choice.source) task.modelSource = choice.source;
+  if (choice.note) task.recoveryNote = choice.note;
   if (override?.provider || override?.model) {
+    delete task.workingModel;
     delete task.pick;
     task.workerModelPin = {
       provider: choice.provider,
@@ -1508,6 +1516,8 @@ async function stageWorkerContinuation(
 ): Promise<void> {
   const earlier = [
     `Earlier work ran in thread ${old}: read it for context if needed. Leave that thread intact.`,
+    withoutBackground(task.brief),
+    ...(task.instructions ?? []),
     ...(task.lastInstruction ? [`Last instruction:\n${task.lastInstruction}`] : []),
     ...(task.result ? [`Last result:\n${task.result.fullText ?? task.result.text}`] : []),
   ].join("\n");
@@ -1549,7 +1559,7 @@ async function stageWorkerContinuation(
     task.recovery = null;
     delete task.queuedTells;
     delete task.queuedTellTurns;
-    revive(task, { newThread: true, note: successorNote("provider") });
+    revive(task, { newThread: true, note: choice.note ?? successorNote("provider") });
     await rt.store.saveTasks(slug);
   } catch (err) {
     for (const key of Object.keys(task)) Reflect.deleteProperty(task, key);
@@ -3233,6 +3243,39 @@ export async function retryTask(
   }
   refuseIfBrowserBusy(rt, slug, task);
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
+  if (
+    (thread.status === "error" || thread.status === "idle") &&
+    !task.routine &&
+    !task.fromRoutine
+  ) {
+    if (task.pendingTell || thread.queuedMessageCount > 0) return { state: task.state };
+    const current = task.workingModel ?? task;
+    const selected = await resolveModel(
+      rt,
+      {
+        kind: task.kind,
+        where: task.where,
+        provider: current.provider,
+        model: current.model,
+        reasoning: current.reasoning || undefined,
+      },
+      { requireCatalog: true },
+    );
+    if ("error" in selected) throw new Error(selected.error);
+    const candidate = {
+      ...task,
+      provider: selected.provider,
+      model: selected.model,
+      modelLabel: selected.label,
+      reasoning: current.reasoning || null,
+      attempts: [],
+    };
+    const wait = await rt.avoidBookedModel(candidate);
+    if (wait || candidate.provider !== task.provider || candidate.model !== task.model) {
+      await rt.retryOnReserve(slug, task, candidate, wait);
+      return { state: task.state };
+    }
+  }
   if (thread.status === "error") {
     await syncSessionMode(
       rt,

@@ -194,28 +194,26 @@ export async function timed<T>(call: Promise<T>) {
     clearTimeout(timer);
   }
 }
-export async function observe(rt: Runtime, res: Resource, model: string) {
+export async function observe(rt: Runtime, res: Resource, model: string, recheck = false) {
   const root = rt.store.root;
   const k = keyFor(res.account, model);
   const now = Date.now();
   const found = transaction(root, (j) => {
     const q = j.cache[k];
-    const after = Math.max(
-      j.auth?.[res.account] ?? 0,
-      j.book[res.account]?.until ?? 0,
-      j.book[k]?.until ?? 0,
-    );
+    const after = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
     if (after > now) return { reset: after };
-    if (q && q.until > now && q.observed >= after && q.observed <= now) return { q };
+    const freshAfter = Math.max(after, (j.auth?.[res.account] ?? -1) + 1);
+    if (!recheck && q && q.until > now && q.observed >= freshAfter && q.observed <= now)
+      return { q };
     if ((j.refresh[res.account] ?? 0) > now) return null;
     j.refresh[res.account] = now + 5000;
-    return { expected: q?.windows ?? [], after };
+    return { expected: q?.windows ?? [], after: freshAfter };
   });
   if (!found?.expected) return found;
   const q = await timed(readQuota(rt, res, model, found.expected, found.after)).catch(() => null);
   return transaction(root, (j) => {
     if (j.refresh[res.account] !== now + 5000) return null;
-    if (!q) return null;
+    if (!q || q.observed <= (j.auth?.[res.account] ?? -1)) return null;
     delete j.refresh[res.account];
     j.cache[k] = q;
     if (q.blocked) {

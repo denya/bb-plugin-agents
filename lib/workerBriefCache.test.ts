@@ -157,6 +157,15 @@ test("reply routing cannot invent English or override the owner's explicit langu
     "Never attribute routing notes",
   );
   store.task("s", ref)!.state = "queued";
+  expect(WORKER_RULES).toContain("signatures and quoted history");
+  expect(WORKER_RULES).toContain("Ask before saving if the thread or language");
+  expect(WORKER_RULES).toContain("Keep the owner’s edits");
+  expect(WORKER_RULES).toContain("always stops the write");
+  const explicit = "Ответь на английском.";
+  await userTurn(store, "s", explicit);
+  await tellTask(rt, "s", { ref, message: "Reply in Spanish.", mode: "queue" });
+  expect(store.task("s", ref)!.lastInstruction).toContain(explicit);
+  expect(store.task("s", ref)!.lastInstruction).not.toContain("Reply in Spanish");
   const later = "Ответ на английском. Сейчас ничего не меняй.";
   await userTurn(store, "s", later);
   await tellTask(rt, "s", { ref, message: "Save the Spanish draft.", mode: "queue" });

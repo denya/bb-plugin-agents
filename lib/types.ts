@@ -428,6 +428,8 @@ export interface Task {
   modelSource?: TaskModelSource;
   /** Explicit choice for this work, separate from the model of its last attempt. */
   workerModelPin?: Omit<ModelPick, "label">;
+  /** Last completed worker turn, independent of the requested model. */
+  workingModel?: Omit<ModelPick, "label">;
   reasoning: string | null;
   where: Where;
   /**
