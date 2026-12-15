@@ -128,7 +128,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-534: +1 for revoked independence before and after draft preparation, including restart.
 // AGT-545: one cross-agent correspondence test with two card hops and a follow-up.
 // AGT-546: +1 for unmarked facts and technical details after a failed dispatch.
-const TEST_CEILING = 1968;
+// AGT-545: +1 for owner-selected greetings and closings with preserved quoted text.
+const TEST_CEILING = 1969;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

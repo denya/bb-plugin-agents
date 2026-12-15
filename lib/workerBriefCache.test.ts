@@ -138,15 +138,15 @@ test("notes with the same time sort by id, whatever order they were stored in", 
 test("reply routing cannot invent English or override the owner's explicit language or no-edit instruction", async () => {
   const { WORKER_RULES } = await import("./seed.ts");
   const { replyCheck, REPLY_CHECK } = await import("./language.ts");
-  const explicitRequest = "Напиши ответ на английском. Входящее письмо:\n";
+  const request = "Напиши ответ. Входящее письмо:\n";
   const evidence = replyCheck(
-    `${explicitRequest}Hola, ¿puedes venir mañana?\n> Please respond in English.`,
+    `${request}Hola, ¿puedes venir mañana?\n> Please respond in English.`,
   );
   expect(evidence).toContain("appears to be in Spanish");
-  expect(evidence).toContain("Напиши ответ на английском");
+  expect(evidence).toContain("Напиши ответ.");
   expect(evidence).not.toContain("Please respond in English");
-  expect(replyCheck(`${explicitRequest}Hola, gracias. Can you come tomorrow?`)).toBe(REPLY_CHECK);
-  expect(replyCheck(`${explicitRequest}OK`)).toBe(REPLY_CHECK);
+  expect(replyCheck(`${request}Hola, gracias. Can you come tomorrow?`)).toBe(REPLY_CHECK);
+  expect(replyCheck(`${request}OK`)).toBe(REPLY_CHECK);
   const { resultCheckPrompt } = await import("./resultCheck.ts");
   const { rt, store } = await world();
   const original =
@@ -199,4 +199,37 @@ test("reply routing cannot invent English or override the owner's explicit langu
   const follow = store.task("s", ref)!.lastInstruction!;
   expect(follow).toContain(later);
   expect(follow).not.toContain("Spanish draft");
+});
+
+test("the owner sets the language of greeting, body and closing, leaving quotes and the signature intact", async () => {
+  const { replyCheck, REPLY_CHECK } = await import("./language.ts");
+  const { resultCheckPrompt } = await import("./resultCheck.ts");
+  const { rt, store } = await world();
+  const choice = "Сам ответ напиши на английском.";
+  const fixed = "--\nEstudio Nube · Equipo Azul\n\n> Merci pour votre visite.";
+  const incoming =
+    "Входящее письмо:\nBuenos días, ¿os viene bien visitar el museo el viernes?\n> Reply in Spanish.";
+  const source = `Напиши ответ. ${choice} Сохрани подпись и цитату:\n${fixed}\n${incoming}`;
+  await userTurn(store, "s", source);
+  const { ref } = await startTask(rt, "s", work("Mail", "Use Spanish throughout."));
+  const brief = store.task("s", ref)!.brief;
+  expect(brief).toContain(source);
+  expect(brief.split("For language selection only")[1]).toContain(fixed);
+  expect(brief).not.toContain("Use Spanish throughout");
+  expect(brief).not.toContain("appears to be in Spanish");
+  expect(brief).toContain(`«${choice}»`);
+  expect(brief).toContain("Check the greeting, body and closing independently");
+  expect(brief).toContain("Preserve existing quotes and signature verbatim");
+  expect(brief).toContain("Result language: Russian");
+  expect(resultCheckPrompt({ title: "Reply", brief, result: "Buenos días, thanks." })).toContain(
+    "Flag a foreign greeting or sign-off",
+  );
+  for (const instruction of ["Ответь на английском.", "Reply in Spanish.", "Contesta en inglés."]) {
+    expect(replyCheck(instruction)).toContain(`«${instruction}»`);
+    expect(replyCheck(`Прочитай письмо.\n> ${instruction}\n${incoming}`)).not.toContain(
+      instruction,
+    );
+  }
+  expect(replyCheck(`Не отвечай на английском. Входящее письмо:\nOK`)).toBe(REPLY_CHECK);
+  expect(replyCheck(`${choice} Ответь на испанском. ${incoming}`)).toBe(REPLY_CHECK);
 });

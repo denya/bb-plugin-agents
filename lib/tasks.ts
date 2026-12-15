@@ -64,7 +64,7 @@ import {
   correspondence,
   detectLanguage,
   languageOf,
-  REPLY_CHECK,
+  REPLY_CHECK_HEADER,
   replyCheck,
 } from "./language.ts";
 import {
@@ -583,7 +583,7 @@ function requireWorkInstruction(text: string, ctx: HandoffContext) {
 function replyWork(ctx: HandoffContext, note: string, title: string, prior?: Task) {
   return (
     !!ctx.userSource &&
-    (prior?.brief?.includes(REPLY_CHECK) ||
+    (prior?.brief?.includes(REPLY_CHECK_HEADER) ||
       correspondence(
         ctx.userSource.text,
         ctx.shown?.text,
