@@ -428,7 +428,9 @@ test("reused work stops before or after a desk promise, with one failure per rev
     await a.result(a.t, "STATUS: failed\nMissing ledger.");
     if (before) await say();
     const entries = a.rt.store.view("s");
-    expect(entries.filter((e) => e.kind === "agent")).toHaveLength(before ? 0 : 1);
+    expect(entries.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
+      before ? [] : ["Ledger totals · in progress"],
+    );
     expect(entries.at(-1)).toMatchObject({ kind: "task", event: "failed" });
     expect(entries.at(-1)?.text).toContain("Missing ledger.");
     expect(entries.at(-1)?.text).toContain("Retry");
@@ -458,9 +460,55 @@ test("append rechecks a replaced attempt and retains useful facts and independen
     "desk",
     "[[answer]]Total: 42.\n[[progress:t_test01]]Working on ledger.\n[[progress:t_second]]Counting inventory.",
   );
-  expect(store.view("s").at(-1)?.text).toBe("Total: 42.\n\nCounting inventory.");
+  expect(store.view("s").at(-1)?.text).toBe("Total: 42.\n\nInventory · in progress");
   expect(a.pushes).toHaveLength(0);
   a.rt.dispose();
+});
+
+test("a restored stopped attempt keeps facts verbatim and cannot announce progress", async () => {
+  for (const withDetails of [false, true])
+    for (const [fact, body] of [
+      ["", "Сейчас соберу корзину."],
+      ["", "Сейчас всё сделаем."],
+      ["", "Я займусь этим."],
+      ["Заказ передан курьеру.", "Заказ передан курьеру. Сейчас соберу корзину."],
+      ["Оплата прошла по счёту за июль.", "Оплата прошла по счёту за июль."],
+      ["Заказ доставлен к полудню.", "Заказ доставлен к полудню."],
+      ["Оплата по ноябрю прошла.", "Оплата по ноябрю прошла."],
+      ["Заказ передан врачу.", "Заказ передан врачу."],
+      ["Заказ отправлен Игорю.", "Заказ отправлен Игорю."],
+      ["Заявка принята в работу.", "Заявка принята в работу."],
+    ] as const) {
+      const a = await dispatch();
+      let sends = 0;
+      Object.assign(a.rt.sdk.threads, {
+        send: async () => {
+          sends++;
+        },
+        spawn: async () => {
+          sends++;
+        },
+      });
+      await a.result(a.t, "STATUS: failed\nMissing ledger.");
+      await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
+      a.rt.dispose();
+      const fresh = new Store(a.rt.store.root);
+      await fresh.loadAll();
+      const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+      await next.reconcile("s", false);
+      const last = chatList(next, { slug: "s", limit: 10 }).entries.at(-1)!;
+      const visible = last.parts ? visibleParts(last.parts) : [last];
+      expect(visible.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
+        fact ? [fact] : [],
+      );
+      expect(visible.at(-1)).toMatchObject({ kind: "task", event: "failed" });
+      expect(visible.some((e) => "details" in e && e.details?.includes("Reference 37"))).toBe(
+        withDetails,
+      );
+      expect(sends).toBe(0);
+      expect(a.pushes).toHaveLength(1);
+      next.dispose();
+    }
 });
 
 test("a late partial answer and the stop survive reload in visible order", async () => {

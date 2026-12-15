@@ -137,7 +137,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-548: recover after a transient capability failure without restarting.
 // AGT-545: rejected draft replay before publication.
 // AGT-546: checker outage with and without a previously published fact.
-const TEST_CEILING = 1980;
+// AGT-546: 20 restored utterances, with and without details, independent of the model.
+const TEST_CEILING = 1981;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -126,7 +126,14 @@ A demo with made-up agents: [demo/README.md](demo/README.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+The plugin code is MIT. See [LICENSE](LICENSE).
+
+The separate Russian verb data in `lib/ruFirstPerson.json` is adapted from
+[OpenCorpora](https://opencorpora.org/) contributors, dictionary revision 394551
+via [Az.js 0.2.3](https://www.npmjs.com/package/az/v/0.2.3), under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+`scripts/ru-first-person.mjs` selects first-person forms, removes noun
+homographs, folds ё into е and compresses the list. No dictionary service is required.
 
 
 ## Tests

@@ -3553,12 +3553,17 @@ export class Runtime {
                   turnId,
                   record.tasks.tasks,
                   !!prefix,
+                  checked,
+                  (title) => {
+                    const language = this.chatLanguage(slug);
+                    return `${title} · ${language === "Russian" ? "в работе" : language === "Spanish" ? "en curso" : "in progress"}`;
+                  },
                 );
-                if (filtered === null && checked === undefined) {
+                if (filtered === null) {
                   needsCheck = true;
                   return null;
                 }
-                text = scrub(filtered ?? checked ?? "", this.titleOf(slug), this.noteIdOf(slug));
+                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug));
                 const stop =
                   !prefix && dispatch?.turn === turnId
                     ? this.dispatchStop(slug, dispatch.attempts)

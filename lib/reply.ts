@@ -11,26 +11,29 @@ export function attemptId(task: Task) {
   return JSON.stringify([task.revision, task.threadId, task.attempts?.length ?? 0, task.model]);
 }
 
-// null means the old desk supplied no source for a stale dispatch reply.
+// Progress is a projection of the recorded attempt. Never publish the desk's
+// wording as status. null asks the caller to extract legacy facts first.
 export function currentProgress(
   raw: string,
   dispatch: FrontDesk["dispatch"],
   turn: string | null | undefined,
   tasks: Task[],
   substantive: boolean,
+  facts: string | null | undefined,
+  running: (title: string) => string,
 ) {
   const attempts = dispatch && dispatch.turn === turn ? dispatch.attempts : {};
-  const active = (ref: string) => {
+  const status = (ref: string) => {
     const task = tasks.find((t) => t.ref === ref);
-    return (
-      task &&
+    return task &&
       task.state === "running" &&
       task.threadId &&
       !task.pendingTell &&
       !task.stoppedByPlugin &&
       (!task.recovery || task.recovery.step === "switch") &&
       attempts[ref] === attemptId(task)
-    );
+      ? running(task.title)
+      : "";
   };
   const lines = raw.split("\n");
   const marker = /^\s*\[\[progress:(t_[a-z0-9]+)\]\]\s*/;
@@ -38,12 +41,14 @@ export function currentProgress(
     return lines
       .map((line) => {
         const match = marker.exec(line);
-        return !match ? line : active(match[1]!) ? line.slice(match[0].length) : "";
+        return match ? status(match[1]!) : line;
       })
       .join("\n")
       .trim();
   const refs = Object.keys(attempts);
-  return substantive || !refs.length || refs.every(active) ? raw : null;
+  if (substantive || !refs.length) return raw;
+  if (facts === undefined) return null;
+  return facts || refs.map(status).filter(Boolean).join("\n");
 }
 
 /** Longest quote kept on a reply and given to the front desk. */
