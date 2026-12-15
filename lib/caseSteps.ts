@@ -113,6 +113,8 @@ export function register(
     const prior = j.steps![id];
     if (prior && prior.route !== route)
       throw new Error("This step already belongs to a different delivery path.");
+    // A replay may tighten the requirement without replacing the write intent or receipt.
+    if (prior?.step === "draft" && !need.independent) delete prior.independent;
     j.steps![id] ??= {
       ...need,
       path,

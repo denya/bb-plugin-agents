@@ -125,7 +125,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-545: manual retry across three providers and confirmed sign-in after restart.
 // AGT-534: +4 for stale plans, sibling validation, independent replies and routed queue order.
 // AGT-546: +6 for publication order, mixed replies, delivery restart and fallback confirmation.
-const TEST_CEILING = 1965;
+// AGT-534: +1 for revoked independence before and after draft preparation, including restart.
+const TEST_CEILING = 1966;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

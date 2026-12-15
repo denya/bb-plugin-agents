@@ -523,3 +523,49 @@ test("a later document invalidates an unwritten plan without losing reconciliati
     "prepare-here",
   );
 });
+
+test("revoking independence before or after preparation binds the same draft to sibling checks across restart", async () => {
+  const { Store } = await import("./store.ts");
+  const { Roles } = await import("./roles.ts");
+  for (const prepared of [false, true]) {
+    const w = await setup();
+    const validator = await w.register("validate", "attachment", "10|1");
+    const declared = await saveCaseFact(w.rt, "s", w.t, {
+      ...approved,
+      event: "10|3",
+      steps: [{ step: "draft", input: sha256(evidence), independent: true }],
+    });
+    const id = declared.steps![0]!;
+    if (prepared)
+      expect((await w.act({ id, phase: "prepare", live: live(1), evidence })).state).toBe(
+        "prepare-here",
+      );
+    expect(await w.register("draft", evidence, "10|3")).toBe(id);
+    expect((await w.act({ id, phase: "write", live: live(2), plan })).state).toBe("pending");
+    await w.rt.store.saveTasks("s");
+    const store = new Store(w.rt.store.root);
+    await store.loadAll();
+    store.require("s").routines = structuredClone(w.rt.store.require("s").routines);
+    const rt = new Runtime(w.rt.bb, store, new Roles(), w.rt.settings);
+    const task = store.task("s", w.t.ref)!;
+    const act = (data: unknown) => caseStep(rt, "worker", task, data, w.runner);
+    expect((await act({ id, phase: "prepare", live: live(3), evidence })).state).toBe("pending");
+    expect((await act({ id, phase: "write", live: live(4), plan })).state).toBe("pending");
+    expect(w.calls).toEqual([]);
+    expect((await act({ id: validator, phase: "run", evidence: "attachment" })).state).toBe(
+      "confirmed",
+    );
+    expect((await act({ id, phase: "write", live: live(5), plan })).state).toBe("reconcile");
+    expect((await act({ id, phase: "prepare", live: live(6), evidence })).state).toBe(
+      "prepare-here",
+    );
+    expect((await act({ id, phase: "write", live: live(7), plan })).state).toBe("write");
+    expect((await act({ id, phase: "readback", live: live(8, plan.expected) })).state).toBe(
+      "confirmed",
+    );
+    expect((await act({ id, phase: "write", live: live(9), plan })).state).toBe("confirmed");
+    expect(w.calls).toHaveLength(1);
+    rt.dispose();
+    w.rt.dispose();
+  }
+});

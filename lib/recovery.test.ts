@@ -902,13 +902,15 @@ test("replayed completed credit warning skips unavailable and incompatible model
         ? replay(900, noCredits.error)
         : replay(3, "STATUS: done\nOne row saved."),
   });
-  await rt.processThread("s", "thr_w");
-  await rt.processThread("s", "thr_w");
-  await rt.decideLimits("s");
+  // Use the live per-agent queue so the scheduled decision cannot race the replay.
+  const process = (id: string) => rt.store.run("s", () => rt.processThread("s", id));
+  await process("thr_w");
+  await process("thr_w");
+  await rt.store.run("s", () => rt.decideLimits("s"));
   expect(calls.spawn.map((a) => a.model)).toEqual(["gpt-6.3-astra"]);
-  await rt.processThread("s", "thr_w");
-  await rt.processThread("s", "thr_new1");
-  await rt.processThread("s", "thr_new1");
+  await process("thr_w");
+  await process("thr_new1");
+  await process("thr_new1");
   expect(task.eventCursor).toBe(3);
   expect(task.result?.text).toBe("One row saved.");
   expect(cards(rt).map((c) => c.event)).toEqual(["result"]);
