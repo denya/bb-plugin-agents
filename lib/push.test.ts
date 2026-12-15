@@ -41,6 +41,8 @@ async function setup() {
   });
   (rt.sdk as unknown as { plugins: unknown }).plugins = {
     callRpc: async (a: { method: string; input: Record<string, unknown> }) => {
+      if (a.method === "notifications.capabilities")
+        throw Object.assign(new Error("unsupported method"), { code: "unknown_method" });
       if (a.method === "notifications.send") {
         pushes.push(a.input as Push);
         return { ok: true, channels: ["mobile"] };
@@ -879,8 +881,14 @@ test("legacy stops never replay on upgrade, the next stop uses a distinct key", 
     const call = a.rt.sdk.plugins.callRpc.bind(a.rt.sdk.plugins);
     Object.assign(a.rt.sdk.plugins, {
       callRpc: async (args: Parameters<typeof call>[0]) => {
-        if (upgraded && args.method === "notifications.capabilities")
-          return { idempotencyKey: true };
+        if (args.method === "notifications.capabilities") {
+          if (upgraded) return { idempotencyKey: true };
+          if (outcome === "received") return { idempotencyKey: false };
+          if (outcome === "lost")
+            throw new Error(
+              'HTTP 404: plugin "push-notifications" has no rpc method "notifications.capabilities"',
+            );
+        }
         const response = await call(args);
         if (args.method === "notifications.send") {
           if (upgraded)
@@ -973,4 +981,68 @@ test("concurrent recovery never downgrades a keyed stop or drops it on the next 
   }
   expect(keys).toEqual([first, second, first, first]);
   expect(receipts.size).toBe(2);
+});
+
+test("uncertain capability probes keep stops pending and recover without a restart", async () => {
+  for (const restarts of [0, 2]) {
+    const a = await dispatch();
+    let rt = a.rt;
+    let available = false;
+    let probes = 0;
+    let actions = 0;
+    const sends: string[] = [];
+    const call = rt.sdk.plugins.callRpc.bind(rt.sdk.plugins);
+    Object.assign(rt.sdk.threads, {
+      send: async () => {
+        actions++;
+      },
+      spawn: async () => {
+        actions++;
+      },
+    });
+    Object.assign(rt.sdk.plugins, {
+      callRpc: async (args: Parameters<typeof call>[0]) => {
+        if (args.method === "notifications.capabilities") {
+          probes++;
+          if (available) return { idempotencyKey: true };
+          if (probes === 2) return { ok: true };
+          if (probes === 3)
+            throw Object.assign(new Error("offline"), { code: "plugin_not_running" });
+          throw new DOMException("timeout", "TimeoutError");
+        }
+        if (args.method !== "notifications.send") return call(args);
+        const { idempotencyKey } = args.input as { idempotencyKey: string };
+        sends.push(idempotencyKey);
+        return { ok: true, idempotencyKey, receiptId: "one" };
+      },
+    });
+    if (!restarts) rt.stopRetryMs = 20;
+    await a.result(a.t, "STATUS: failed\nMissing ledger.");
+    const key = a.t.failureDelivery!.key;
+    for (let i = 0; i < restarts; i++) {
+      rt.dispose();
+      const fresh = new Store(rt.store.root);
+      await fresh.loadAll();
+      rt = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
+      if (i === restarts - 1) rt.stopRetryMs = 20;
+      await rt.reconcile("s", false);
+    }
+    expect(rt.store.task("s", a.t.ref)?.failureDelivery).toEqual(
+      expect.objectContaining({ phase: "pending", key }),
+    );
+    expect(sends).toEqual([]);
+    expect(rt.timers.count("stopRetry")).toBe(1);
+    available = true;
+    for (let i = 0; i < 100 && !sends.length; i++) await Bun.sleep(5);
+    await rt.store.run("s", async () => {});
+    expect(sends).toEqual([key]);
+    expect(rt.store.task("s", a.t.ref)?.failureDelivery).toMatchObject({
+      phase: "sent",
+      receiptId: "one",
+    });
+    expect(rt.store.view("s").filter((e) => e.eventKey === key)).toHaveLength(1);
+    expect(rt.timers.count("stopRetry")).toBe(0);
+    expect(actions).toBe(0);
+    rt.dispose();
+  }
 });

@@ -733,6 +733,7 @@ export class Runtime {
    * without this the message would say "checking delivery…" until a reload.
    */
   spawnCheckMs = 20_000;
+  stopRetryMs = 15_000;
   /** B-147: how long a limit waits for provider-retry's decision (tests set 0). */
   limitDecideMs = LIMIT_DECIDE_MS;
   /**
@@ -6479,6 +6480,54 @@ export class Runtime {
     if (body) await this.sendPush(slug, key, body);
   }
 
+  private async recoverStops(slug: string): Promise<void> {
+    const record = this.store.get(slug);
+    if (!record || this.disposed) return;
+    const prior = record.tasks.priorStops;
+    if (prior?.length) {
+      for (const stop of prior)
+        if (
+          stop.phase === "pending" &&
+          stop.payload &&
+          this.settings.notifyResults &&
+          !isSandbox(slug, record)
+        )
+          await this.sendPush(slug, stop, stop.payload.body);
+      if (prior.some((stop) => stop.phase !== "pending")) {
+        record.tasks.priorStops = prior.filter((stop) => stop.phase === "pending");
+        await this.store.saveTasks(slug);
+      }
+    }
+    for (const task of record.tasks.tasks) {
+      const delivery = task.failureDelivery;
+      if (delivery?.phase !== "pending") continue;
+      if (task.state === "failed" && delivery.revision === task.revision) {
+        if (this.store.hasKey(slug, delivery.key)) await this.notify(slug, task, "", "failed");
+        else await this.taskEntry(slug, task, "failed", delivery.key, { text: task.result?.text });
+      } else if (
+        delivery.mode !== "legacy" &&
+        delivery.payload &&
+        this.settings.notifyResults &&
+        !isSandbox(slug, record)
+      ) {
+        await this.sendPush(slug, delivery, delivery.payload.body);
+      }
+    }
+  }
+
+  private retryStops(slug: string): void {
+    if (this.disposed || this.timers.has("stopRetry", slug)) return;
+    this.timers.set("stopRetry", slug, this.stopRetryMs, () => {
+      if (this.disposed) return;
+      void this.store
+        .run(slug, () => this.recoverStops(slug))
+        .catch((err) => {
+          this.bb.log.warn(`stop retry failed for ${slug}: ${errMessage(err)}`);
+          this.retryStops(slug);
+        });
+    });
+  }
+
   private readonly sendingStops = new WeakSet<NonNullable<Task["failureDelivery"]>>();
 
   /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
@@ -6514,9 +6563,22 @@ export class Runtime {
             signal: AbortSignal.timeout(5000),
             outputSchema: z.object({ idempotencyKey: z.boolean() }),
           })
-          .catch(() => null);
+          .catch((error: unknown) =>
+            (typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              error.code === "unknown_method") ||
+            errMessage(error) ===
+              'HTTP 404: plugin "push-notifications" has no rpc method "notifications.capabilities"'
+              ? { idempotencyKey: false }
+              : null,
+          );
         if (this.disposed) return false;
-        if (capabilities?.idempotencyKey === true) {
+        if (typeof capabilities?.idempotencyKey !== "boolean") {
+          this.retryStops(slug);
+          return false;
+        }
+        if (capabilities.idempotencyKey) {
           // An unkeyed attempt may already have reached the old BB.
           if (key.mode === "legacy" || !key.payload) {
             key.phase = "skipped";
@@ -6541,11 +6603,17 @@ export class Runtime {
             })
             .catch(() => null);
           const receipt = schema.safeParse(reply);
-          if (!receipt.success) return false;
+          if (!receipt.success) {
+            this.retryStops(slug);
+            return false;
+          }
           key.receiptId = receipt.data.receiptId;
         } else {
           // Never downgrade an uncertain keyed request to a second, unkeyed send.
-          if (key.mode === "keyed") return false;
+          if (key.mode === "keyed") {
+            this.retryStops(slug);
+            return false;
+          }
           key.mode = "legacy";
           await this.store.saveTasks(slug);
           if (this.disposed) return false;
@@ -8372,36 +8440,7 @@ export class Runtime {
       (i) => requestLive(i) && Date.now() > i.due + 10 * 60_000,
     ).length;
     if (overdue) notes.push(`${overdue} request(s) to other agents are past their deadline`);
-    const prior = record.tasks.priorStops;
-    if (prior?.length) {
-      for (const stop of prior)
-        if (
-          stop.phase === "pending" &&
-          stop.payload &&
-          this.settings.notifyResults &&
-          !isSandbox(slug, record)
-        )
-          await this.sendPush(slug, stop, stop.payload.body);
-      if (prior.some((stop) => stop.phase !== "pending")) {
-        record.tasks.priorStops = prior.filter((stop) => stop.phase === "pending");
-        await this.store.saveTasks(slug);
-      }
-    }
-    for (const task of record.tasks.tasks) {
-      const delivery = task.failureDelivery;
-      if (delivery?.phase !== "pending") continue;
-      if (task.state === "failed" && delivery.revision === task.revision) {
-        if (this.store.hasKey(slug, delivery.key)) await this.notify(slug, task, "", "failed");
-        else await this.taskEntry(slug, task, "failed", delivery.key, { text: task.result?.text });
-      } else if (
-        delivery.mode !== "legacy" &&
-        delivery.payload &&
-        this.settings.notifyResults &&
-        !isSandbox(slug, record)
-      ) {
-        await this.sendPush(slug, delivery, delivery.payload.body);
-      }
-    }
+    await this.recoverStops(slug);
     // 4. Tasks starting without a thread.
     for (const task of record.tasks.tasks) {
       if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;

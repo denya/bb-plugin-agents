@@ -134,7 +134,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-546: +1 for confirmed facts delivered independently of the worker.
 // AGT-548: +3 for keyed recovery, legacy upgrade and overlapping revisions.
 // AGT-545: inline and ambiguous correspondence through START and TELL.
-const TEST_CEILING = 1977;
+// AGT-548: recover after a transient capability failure without restarting.
+const TEST_CEILING = 1978;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
