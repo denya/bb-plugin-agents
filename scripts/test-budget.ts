@@ -133,7 +133,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-545: nested correspondence and short owner requests through START and TELL.
 // AGT-546: +1 for confirmed facts delivered independently of the worker.
 // AGT-548: +3 for keyed recovery, legacy upgrade and overlapping revisions.
-const TEST_CEILING = 1976;
+// AGT-545: inline and ambiguous correspondence through START and TELL.
+const TEST_CEILING = 1977;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -700,6 +700,12 @@ function turnCard(rt: Runtime, slug: string): string | undefined {
   return task ? cardOfTask(rt, slug, task) : undefined;
 }
 
+function resultLanguage(language: string, correspondenceText?: string) {
+  const result = `Result language: ${language}`;
+  if (!correspondenceText) return result;
+  return `${replyCheck(correspondenceText)}\nWrite the report and any report field entirely in ${language}. The email draft has its own language.\n${result}`;
+}
+
 async function briefFooter(
   rt: Runtime,
   slug: string,
@@ -789,8 +795,7 @@ async function briefFooter(
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
   // The language the user mostly writes in to this agent, not their latest message.
-  if (reply) lines.push(replyCheck(sourceText));
-  lines.push(`Result language: ${agentLanguage(rt, slug, sourceText)}`);
+  lines.push(resultLanguage(agentLanguage(rt, slug, sourceText), reply ? sourceText : undefined));
   return lines.join("\n");
 }
 
@@ -1915,8 +1920,7 @@ async function tellTaskInner(
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
     ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
-    ...(reply && ctx.userSource ? [replyCheck(ctx.userSource.text)] : []),
-    `Result language: ${language}`,
+    resultLanguage(language, reply ? ctx.userSource?.text : undefined),
   ];
   if (gained)
     tail.unshift(
