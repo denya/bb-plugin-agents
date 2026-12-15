@@ -155,7 +155,10 @@ export function replyCheck(text: string) {
 
 // Framing must match, but it cannot count as evidence for the body.
 const GREETING =
-  /^(?:([¡¿]?(?:hola|buenos días|buenas tardes|buenas noches))|hello|hi|good morning|good afternoon|good evening)(?:[,:.!]+\s*|\s*$)/iu;
+  /^(?:([¡¿]?(?:hola|buenos días|buenas tardes|buenas noches|estimad[oa]s?))|hello|hi|dear|good morning|good afternoon|good evening)(?=$|[\s,:.!])/iu;
+// A second delimiter distinguishes “Hello, María,” from “Hello, Yes!” or “Hola, Sí!”.
+const ADDRESSEE =
+  /^(?:[ \t]+\p{L}|,(?=[^,:.!\r\n]*[,:])[ \t]+\p{Lu})[\p{L}\p{M}’'-]*(?:[ \t]+(?:\p{Lu}[\p{L}\p{M}’'-]*|de|la|del)){0,3}(?=[,:.!]|\r?\n|$)/u;
 const CLOSING =
   /(?:^|[\s.!])(((?:un )?saludos?(?: cordiales)?|atentamente|cordialmente|(?:muchas )?gracias)|thank you|thanks|(?:best |kind )?regards|sincerely|best wishes)[,.!]*$/iu;
 
@@ -192,7 +195,12 @@ export function draftProblem(draft: string, expected: DraftLanguage): string | n
   const greeting = GREETING.exec(body);
   if (greeting) {
     if ((greeting[1] ? "Spanish" : "English") !== expected) return problem;
-    body = body.slice(greeting[0].length).trim();
+    const rest = body.slice(greeting[0].length);
+    const name = ADDRESSEE.exec(rest);
+    body = rest
+      .slice(name?.[0].length ?? 0)
+      .replace(/^[,:.!]+/, "")
+      .trim();
   }
   const closing = CLOSING.exec(body);
   if (closing) {

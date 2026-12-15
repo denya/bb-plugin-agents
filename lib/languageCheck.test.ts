@@ -281,6 +281,60 @@ test("the rejected Spanish draft is checked against the owner choice, never the 
   const accepted = sink.length;
   await save("Hello,\nMe viene fenomenal.\nBest regards");
   expect(sink).toHaveLength(accepted);
+  expect(draftProblem("Hello, Yes!", "English")).toBeNull();
+  expect(draftProblem("Hola, Sí!", "Spanish")).toBeNull();
+  // Neither the greeting nor the recipient's name may vote for the body.
+  const mixedGreetings = [
+    "Hello Maria, me viene bien.",
+    "Hi John, sin prisa.",
+    "Good morning Peter, ya voy.",
+    "Hello Anna, me apunto.",
+    "Hello David, lo miro.",
+    "Good afternoon James, te llamo.",
+    "Hola María, all set.",
+    "Buenos días Pedro, no rush.",
+    "Buenas tardes Carmen, I agree.",
+    "Hola Juan, call me.",
+    "Buenos días Luis, done.",
+    "Buenas tardes Ana, please do.",
+  ];
+  for (const language of ["English", "Spanish"] as const) {
+    task.draftLanguage = language;
+    const before = sink.length;
+    for (const draft of mixedGreetings) await save(draft);
+    expect(sink).toHaveLength(before);
+    const english = language === "English";
+    const good = english ? "Friday sounds perfect." : "Nos parece perfecto el viernes.";
+    const wrong = english ? "Nos parece perfecto el viernes." : "Friday sounds perfect.";
+    const greetings = english
+      ? [
+          "Hello María,",
+          "Hi Anne-Marie:",
+          "Good morning, José Luis,",
+          "Good evening O’Neil!",
+          "Dear sam,",
+          "Hello María del Mar,",
+        ]
+      : [
+          "Hola Peter,",
+          "Buenos días Anne-Marie:",
+          "Buenas tardes, José Luis,",
+          "Buenas noches O’Neil!",
+          "Estimado sam,",
+          "Hola María del Mar,",
+        ];
+    for (const greeting of greetings) {
+      await save(`${greeting} ${wrong}`);
+      await save(`${greeting}\n${wrong}`);
+      task.draftLanguage = english ? "Spanish" : "English";
+      await save(`${greeting} ${wrong}`);
+      task.draftLanguage = language;
+    }
+    expect(sink).toHaveLength(before);
+    for (const greeting of greetings) await save(`${greeting} ${good}`);
+    expect(sink.slice(before)).toEqual(greetings.map((greeting) => `${greeting} ${good}`));
+  }
+  task.draftLanguage = "English";
   await deliver(rejected.draft, 1);
   expect(task.result).toBeNull();
   expect(sends).toHaveLength(1);
