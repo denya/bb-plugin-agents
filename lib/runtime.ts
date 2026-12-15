@@ -3555,16 +3555,8 @@ export class Runtime {
                   !prefix && dispatch?.turn === turnId
                     ? this.dispatchStop(slug, dispatch.attempts)
                     : undefined;
-                if (checked === null && !text && mainText) {
-                  const lang = this.chatLanguage(slug);
-                  const label =
-                    lang === "Russian"
-                      ? "Предыдущая реплика до проверки статуса"
-                      : lang === "Spanish"
-                        ? "Mensaje anterior a la comprobación del estado"
-                        : "Earlier message before the status check";
-                  text = `${label}\n\n> ${maskSecrets(mainText).replaceAll("\n", "\n> ")}`;
-                }
+                // A failed check cannot turn an old promise into a quote. Confirmed
+                // findings were published separately at dispatch.
                 if (stop && !text && details)
                   return {
                     kind: "patch",

@@ -599,7 +599,24 @@ test("fallback before, during and after desk publication ends with one result or
 
 test("an unmarked stale acknowledgement never inherits authority from DETAILS or hides facts", async () => {
   for (const withDetails of [true, false]) {
-    for (const [body, fact, omit] of [
+    for (const [body, fact, omit, confirmed] of [
+      ["По принятой заявке сейчас проверю статус.", "Заявка принята", [0], true],
+      ["Проверю статус уже оплаченного заказа.", "Заказ оплачен", [0], true],
+      ["Заявка принята,сейчас проверю её статус.", "Заявка принята", [1]],
+      ["Оплата получена • сейчас проверю доставку.", "Оплата получена", [1]],
+      ["Заявка принята | проверю статус.", "Заявка принята", [1]],
+      ["Заявка принята|проверю статус.", "Заявка принята", [1]],
+      ["Заявка принята-проверю статус.", "Заявка принята", [1]],
+      ["Проверю статус ещё не оплаченного заказа.", "", [0], true],
+      ["Проверю статус•заявка принята.", "заявка принята.", [0]],
+      ["Оплата получена→сейчас проверю доставку.", "Оплата получена", [1]],
+      ["Проверю статус;заявка принята.", "заявка принята.", [0]],
+      ["«Заявка принята|проверю статус.»", "Заявка принята", [1]],
+      ["> Оплата получена • сейчас проверю доставку.", "Оплата получена", [1]],
+      ["Оплата получена.Уточню доставку.", "Оплата получена.", [1]],
+      ["Документы получены\u00a0⋅\u00a0отправлю ответ.", "Документы получены", [1]],
+      ["Статус проверю/заявка принята.", "заявка принята.", [0]],
+      ["Проверю статус оплаченного заказа.", "Заказ оплачен", [0], true],
       ["Заказ уже собираю", "", [0]],
       ["Вижу два оплаченных заказа", "Вижу два оплаченных заказа", []],
       ["Заказ уже собираю. Вижу два оплаченных заказа.", "Вижу два оплаченных заказа.", [0]],
@@ -642,7 +659,7 @@ test("an unmarked stale acknowledgement never inherits authority from DETAILS or
       a.rt.dispatchChecker = (rt, text) =>
         dispatchContent(rt, text, async (_, prompt) => {
           prompts.push(prompt);
-          return { text: JSON.stringify({ omit }), model: "fixture", ms: 0 };
+          return { text: JSON.stringify({ omit, confirmed }), model: "fixture", ms: 0 };
         });
       await a.result(a.t, "STATUS: failed\nMissing ledger.");
       await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
@@ -669,16 +686,18 @@ test("an unmarked stale acknowledgement never inherits authority from DETAILS or
   }
 });
 
-test("an unreadable source decision preserves the earlier message visibly before the stop", async () => {
+test("malformed checks never republish a stale promise as a quote or hide an independent confirmed result", async () => {
   for (const response of ["not JSON", '{"omit":[-1]}', '{"omit":["invented"]}', '{"omit":[2]}']) {
     const a = await dispatch();
     a.rt.dispatchChecker = (rt, text) =>
       dispatchContent(rt, text, async () => ({ text: response, model: "fixture", ms: 0 }));
+    await a.rt.dispatched("s", a.t.ref, "Paid order confirmed.");
     await a.result(a.t, "STATUS: failed\nMissing ledger.");
-    await a.deskTurn("desk", "Paid order confirmed.");
+    await a.deskTurn("desk", "> Paid order confirmed. | I will check delivery.");
     const last = chatList(a.rt, { slug: "s", limit: 10 }).entries.at(-1)!;
     const visible = visibleParts(last.parts!);
-    expect(visible[0]?.text).toContain("> Paid order confirmed.");
+    expect(visible.map((e) => e.kind)).toEqual(["agent", "task"]);
+    expect(visible[0]?.text).toBe("Paid order confirmed.");
     expect(visible[0]?.details).toBeUndefined();
     expect(visible.at(-1)).toMatchObject({ kind: "task", event: "failed" });
     expect(a.pushes).toHaveLength(1);
