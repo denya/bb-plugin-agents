@@ -178,15 +178,58 @@ test("the rejected Spanish draft is checked against the owner choice, never the 
       threadId: "thr_d",
     });
   };
-  expect((await check(rejected.draft)).exitCode).not.toBe(0);
-  expect((await check(fixed)).exitCode).toBe(0);
+  const sink: string[] = [];
+  const save = async (text: string) => {
+    if ((await check(text)).exitCode === 0) sink.push(await Bun.file(file).text());
+  };
+  const mixed = "Hello,\n\nNos parece perfecto el viernes.\n\nBest regards";
+  for (const [language, greeting, closing, good, wrong] of [
+    [
+      "English",
+      "Hello,",
+      "Best regards",
+      "Friday sounds perfect.",
+      "Nos parece perfecto el viernes.",
+    ],
+    ["Spanish", "Hola,", "Un saludo", "Nos parece perfecto el viernes.", "Friday sounds perfect."],
+  ] as const) {
+    task.draftLanguage = language;
+    const tail = `\n-- \r\nEstudio Nube\r\n> ${wrong}`;
+    const before = sink.length;
+    for (const body of [wrong, "Qzx qzx qzx.", `${good} ${wrong}`]) {
+      await save(`${greeting}\n\n${body}\n\n${closing}${tail}`);
+      await save(`${greeting} ${body} ${closing}`);
+    }
+    await save(`${greeting}\n> ${good}\n${closing}`);
+    expect(sink).toHaveLength(before);
+    for (const body of language === "English"
+      ? [good, "Yes.", "Perfect!", "Agreed."]
+      : [good, "Sí.", "Perfecto.", "De acuerdo."]) {
+      const draft = `${greeting}\n\n${body}\n> ${wrong}\n\n${closing}${tail}`;
+      await save(draft);
+      expect(sink.at(-1)).toBe(draft);
+      await save(body);
+      expect(sink.at(-1)).toBe(body);
+    }
+    expect(sink).toHaveLength(before + 8);
+  }
+  task.draftLanguage = "English";
+  expect(draftProblem("Thanks!", "English")).toBeNull();
+  expect(draftProblem("Gracias.", "Spanish")).toBeNull();
+  await save(mixed);
+  await save(mixed.replace("viernes.", "viernes"));
+  await save(rejected.draft);
+  expect(sink).toHaveLength(16);
+  await save(fixed);
+  expect(sink.at(-1)).toBe(fixed);
+  expect(sink).not.toContain(mixed);
   await deliver(rejected.draft, 1);
   expect(task.result).toBeNull();
   expect(sends).toHaveLength(1);
   expect(JSON.stringify(sends)).toContain("English");
-  await deliver(rejected.draft, 2);
+  await deliver(mixed, 2);
   expect(task.state as string).toBe("failed");
-  expect(JSON.stringify(task.result)).not.toContain("Buenos días");
+  expect(JSON.stringify(task.result)).not.toContain("Nos parece perfecto");
   expect(sends).toHaveLength(1);
   task.state = "running";
   task.revision++;
