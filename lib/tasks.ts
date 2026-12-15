@@ -1,4 +1,3 @@
-import { replyRoutingNote } from "./language.ts";
 import { answerLink, assignment } from "./oneAnswer.ts";
 import { replyTargetRefusal } from "./reply.ts";
 import { showWorkCard } from "./workTitle.ts";
@@ -60,7 +59,14 @@ import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import type { Grant } from "./grants.ts";
 import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
-import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
+import {
+  conversationLanguage,
+  correspondence,
+  detectLanguage,
+  languageOf,
+  REPLY_CHECK,
+  replyCheck,
+} from "./language.ts";
 import {
   findMatter,
   hideMatterThread,
@@ -574,12 +580,27 @@ function requireWorkInstruction(text: string, ctx: HandoffContext) {
     throw new Error("Supply a work instruction when this turn has no verified user message.");
 }
 
+function replyWork(ctx: HandoffContext, note: string, title: string, prior?: Task) {
+  return (
+    !!ctx.userSource &&
+    (prior?.brief?.includes(REPLY_CHECK) ||
+      correspondence(
+        ctx.userSource.text,
+        ctx.shown?.text,
+        note,
+        title,
+        prior?.lastInstruction ?? undefined,
+      ))
+  );
+}
+
 async function workHandoff(
   rt: Runtime,
   slug: string,
   work: {
     ref: string;
     note: string;
+    reply: boolean;
     ctx: HandoffContext;
     card?: string | undefined;
     technical: string;
@@ -592,7 +613,8 @@ async function workHandoff(
 ) {
   const { ref, ctx, card, technical, staticBackground, background, hostId } = work;
   const source = ctx.userSource;
-  const note = source ? replyRoutingNote(source.text, work.note) : work.note;
+  // For correspondence, no desk prose crosses into the worker or the card.
+  const note = work.reply ? "" : work.note;
   const origin = behalfLine(rt, slug);
   const heading = source ? USER_INSTRUCTION_HEADING : origin;
   const primary = source ? wordsBlock(ctx) : joinWorkBlocks(note, origin);
@@ -608,9 +630,8 @@ ${fence(note, true)}`
           .get(sender.slug)
           ?.exchanges.items.find((item) => item.id === sender.exchange.id && item.to === slug)?.text
       : undefined;
-  const agentRequest = incoming
-    ? `Incoming agent request (context):\n${fence(source ? replyRoutingNote(source.text, incoming) : incoming, true)}`
-    : "";
+  const agentRequest =
+    incoming && !work.reply ? `Incoming agent request (context):\n${fence(incoming, true)}` : "";
   const context = joinWorkBlocks(
     card ? "" : routing,
     card ? "" : shownBlock(ctx),
@@ -685,7 +706,8 @@ async function briefFooter(
   args: StartArgs,
   place: PlaceForTask | null = null,
   matterTitle: string | null = null,
-  sourceText = args.brief,
+  sourceText: string,
+  reply: boolean,
 ): Promise<string> {
   const name = rt.store.require(slug).agent.name;
   const owner = rt.settings.ownerName.replace(/[\r\n]/g, " ").trim();
@@ -757,7 +779,7 @@ async function briefFooter(
     lines.push(
       `Part of: ${Array.from(scrub(matterTitle).replace(/\s+/g, " ").trim()).slice(0, 300).join("")}`,
     );
-  lines.push(behalfLine(rt, slug, args.why ? replyRoutingNote(sourceText, args.why) : args.why));
+  lines.push(behalfLine(rt, slug, reply ? undefined : args.why));
   lines.push(authorisedLine(args.authorised, "", args.authorisedUnchecked === true));
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
@@ -767,6 +789,7 @@ async function briefFooter(
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
   // The language the user mostly writes in to this agent, not their latest message.
+  if (reply) lines.push(replyCheck(sourceText));
   lines.push(`Result language: ${agentLanguage(rt, slug, sourceText)}`);
   return lines.join("\n");
 }
@@ -1147,9 +1170,10 @@ export async function startTask(
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
   const sourceText = ctx.userSource?.text ?? args.brief;
+  const reply = replyWork(ctx, args.brief, args.title);
   const technical = joinWorkBlocks(
     args.chain ? CHAIN_BRIEF_LINE : "",
-    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText),
+    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText, reply),
     exchange
       ? technicalDelegateOfTurn(rt, slug)
         ? delegateBriefLine(askerName, routed)
@@ -1159,6 +1183,7 @@ export async function startTask(
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
     note: args.brief.trim(),
+    reply,
     ctx,
     card: boardCard,
     technical,
@@ -1720,6 +1745,7 @@ async function tellTaskInner(
   const note = args.message.trim();
   requireWorkInstruction(note, ctx);
   const language = agentLanguage(rt, slug, ctx.userSource?.text ?? note);
+  const reply = replyWork(ctx, note, task.title, task);
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
   // A follow-up carries a ban grant only on the user's own turn or their verified words,
@@ -1889,6 +1915,7 @@ async function tellTaskInner(
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
     ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
+    ...(reply && ctx.userSource ? [replyCheck(ctx.userSource.text)] : []),
     `Result language: ${language}`,
   ];
   if (gained)
@@ -1911,6 +1938,7 @@ async function tellTaskInner(
     ref: task.ref,
     ctx,
     note,
+    reply,
     card,
     technical: joinWorkBlocks(args.chain ? CHAIN_BRIEF_LINE : "", tail.join("\n")),
     hostId,
@@ -3682,10 +3710,12 @@ async function startSuccessor(
       ? ["You now have the browser; refusals of it in the earlier thread no longer apply."]
       : []),
   ].join("\n");
+  const reply = replyWork(ctx, args.brief, args.title, task);
   const { text: brief } = await workHandoff(rt, slug, {
     ref: task.ref,
     ctx,
     note: args.brief.trim(),
+    reply,
     card: boardCard ?? cardOfTask(rt, slug, task),
     technical: await briefFooter(
       rt,
@@ -3694,6 +3724,7 @@ async function startSuccessor(
       place,
       task.matter.title,
       ctx.userSource?.text ?? args.brief,
+      reply,
     ),
     staticBackground: await workerBackground(rt, slug),
     background: `Earlier work (reference):\n${fence(earlier, true)}`,

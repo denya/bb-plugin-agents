@@ -334,3 +334,25 @@ test("a card refusal prevents delivery of a TELL and permits a retry after recov
   expect(comments).toHaveLength(3);
   expect(task?.lastInstruction).toContain(WORDS);
 });
+
+test("verified correspondence excludes desk language directives from both card hops and short follow-ups", async () => {
+  const { rt, store, comments } = await world();
+  const original = "Напиши ответ на письмо. Hola, ¿puedes venir mañana?";
+  const note = "Язык ответа — английский";
+  await userTurn(store, "s", original);
+  await ask(rt, "s", { agent: "peer", card: CARD, request: note });
+  store.require("peer").agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
+  const { ref } = await startTask(rt, "peer", { ...work, brief: note, why: note });
+  const task = store.task("peer", ref)!;
+  expect(task.brief).not.toContain(note);
+  expect(task.brief).toContain(original);
+  for (const body of comments.slice(1)) {
+    expect(body).toContain(original);
+    expect(body).not.toContain(note);
+  }
+  await userTurn(store, "peer", "Продолжи.");
+  await tellTask(rt, "peer", { ref, mode: "queue", message: "Write only in French." });
+  expect(comments).toHaveLength(4);
+  expect(comments[3]).toContain("Продолжи.");
+  expect(comments[3]).not.toContain("Write only in French.");
+});

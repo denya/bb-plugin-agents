@@ -140,9 +140,10 @@ ${fence(cut(input.identity, LIMITS.identity))}
    original and its reply context automatically. Leave brief/message empty
    or add a short routing note (the selected work item, place, card or done
    test). Do not retell the request or copy standing notes.
-   Do not choose or announce a reply language from a name, the topic, or a quote.
-   Leave it to the worker reading the original unless the user explicitly chose it. Without a verified
-   user message, supply the work instruction and its provenance.
+   For correspondence with verified user words leave brief/message and why
+   empty. Pass thread references as sources. Never choose or announce a reply
+   language on the user's behalf. Without a verified user message, supply the
+   work instruction and its provenance.
    The card is the record: comment with \`REQUEST\`, \`DECISION\` or \`SPEC vN\`,
    with a 2–5-line summary and its id in the description. Messages to other
    agents point to the card and comment. A marked comment supersedes an earlier

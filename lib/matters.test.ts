@@ -174,7 +174,8 @@ test("done 7: use 1's grant does not carry to use 2", async () => {
   await userTurn(rt, "проверь ответ Иванова");
   await startTask(rt, "s", start("Ivanov reply", { matter: "Ivanov NIE" }));
   expect(task.authorised).toEqual([]);
-  expect(sends[0]?.input[0]?.text).toContain("Do Ivanov reply.");
+  expect(sends[0]?.input[0]?.text).toContain("проверь ответ Иванова");
+  expect(sends[0]?.input[0]?.text).not.toContain("Do Ivanov reply.");
   expect(sends[0]?.input[0]?.text).not.toContain("Pre-approved extra actions for this follow-up");
 });
 
