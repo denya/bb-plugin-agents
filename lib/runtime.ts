@@ -1355,7 +1355,7 @@ export class Runtime {
     if (!opts.wakeRef && opts.sender.kind === "user")
       extra.push(
         "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
-        "After dispatch the plugin shows worker status from the actual attempt. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
+        "Before dispatch put already verified findings in confirmedResult on agents_task_start or agents_task_tell. Do not repeat them. The plugin shows them separately and supplies the actual worker status. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -1880,14 +1880,36 @@ export class Runtime {
     await this.store.saveAgent(slug);
   }
 
-  async dispatched(slug: string, ref: string) {
+  async dispatched(slug: string, ref: string, confirmedResult?: string) {
     const fd = this.store.require(slug).agent.frontDesk;
     const turn = fd.turnEntryId;
     const task = this.store.task(slug, ref);
-    if (!turn || !task || this.store.entry(slug, turn)?.kind !== "user") return;
+    const user = turn && this.store.entry(slug, turn);
+    if (!turn || !task || !user || user.kind !== "user") return;
     if (fd.dispatch?.turn !== turn) fd.dispatch = { turn, attempts: {} };
     fd.dispatch.attempts[ref] = attemptId(task);
     await this.store.saveAgent(slug);
+    if (
+      !confirmedResult ||
+      user.sender.kind !== "user" ||
+      internalWork(task, this.store.require(slug))
+    )
+      return;
+    const text = scrub(
+      maskSecrets(withoutVis(splitResultDetails(confirmedResult).text)),
+      this.titleOf(slug),
+      this.noteIdOf(slug),
+    );
+    if (!text || notForUser(text)) return;
+    const root = answerLink(task)?.root ?? turn;
+    await this.append(slug, {
+      kind: "agent",
+      audience: "user",
+      about: ref,
+      answer: { root },
+      text,
+      eventKey: `confirmed:${turn}:${root}:${textKey(text)}`,
+    });
   }
 
   private dispatchStop(slug: string, attempts: Record<string, string>) {
@@ -3533,20 +3555,21 @@ export class Runtime {
                   !prefix && dispatch?.turn === turnId
                     ? this.dispatchStop(slug, dispatch.attempts)
                     : undefined;
-                const extra =
-                  checked === null
-                    ? [
-                        `Earlier desk message (status unverified):\n${maskSecrets(mainText)}`,
-                        details,
-                      ]
-                        .filter(Boolean)
-                        .join("\n\n")
-                    : details;
-                if (stop && !text && extra)
+                if (checked === null && !text && mainText) {
+                  const lang = this.chatLanguage(slug);
+                  const label =
+                    lang === "Russian"
+                      ? "Предыдущая реплика до проверки статуса"
+                      : lang === "Spanish"
+                        ? "Mensaje anterior a la comprobación del estado"
+                        : "Earlier message before the status check";
+                  text = `${label}\n\n> ${maskSecrets(mainText).replaceAll("\n", "\n> ")}`;
+                }
+                if (stop && !text && details)
                   return {
                     kind: "patch",
                     target: stop.id,
-                    set: { details: [stop.details, extra].filter(Boolean).join("\n\n") },
+                    set: { details: [stop.details, details].filter(Boolean).join("\n\n") },
                     eventKey,
                   };
                 if (stop?.answer) link = { root: stop.answer.root };

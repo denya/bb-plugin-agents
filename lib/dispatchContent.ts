@@ -6,13 +6,13 @@ import { dataFence, runPrompt } from "./verify.ts";
 function dispatchPrompt(units: string[]) {
   const fence = dataFence();
   return [
-    "Classify each numbered part of a dispatcher's old message in any language. The worker's current state is shown separately. Use no tools.",
-    'Return only a JSON array, one label per part in order: "content" or "status".',
-    "status: a promise, an intention, a dispatch acknowledgement or a claim that work is underway or will continue. Word order and grammatical person do not matter.",
-    "content: an observation, an existing fact, a finding, an instruction to the user, a question or an independent answer. Keep observations in the first person, including reports of completed events.",
+    "Separate two sources in a multilingual response. Use no tools. The assistant's actions are one source. Information about the outside world is another source.",
+    "Omit only the assistant's own ongoing and future actions: promises, intentions, work in progress, starting or dispatching work. Word order and grammatical person do not matter.",
+    "Keep everything else, including established facts, completed outcomes, external events, observations in the first person, instructions, questions and data. A state of an external object is always a fact even if further checks are planned.",
+    'Return only a JSON object {"omit":[0,2]} with the zero-based indices of fragments to omit, or {"omit":[]} to keep all. No explanations.',
     fence.intro,
     fence.open,
-    JSON.stringify(units.map((text, index) => ({ index, text }))),
+    JSON.stringify(units.map((text, index) => ({ index, text: text.trim() }))),
     fence.close,
   ].join("\n");
 }
@@ -24,22 +24,40 @@ export async function dispatchContent(
 ): Promise<string | null> {
   if (!text.trim()) return "";
   if (text.length > 6000) return null;
-  const units = text.split(/(?<=[.!?;])(?=\s)|(?=\n)/u).filter((s) => s.trim());
+  // Keep the original offsets: punctuation belongs between adjacent retained clauses.
+  const breaks = /(?<=[.!?])\s+|\s*[—–…]\s*|\s+(?:-|и|and|y)\s+|[,;:]\s+|\n+|\s*\(|\)\s*/gu;
+  const parts: { start: number; end: number }[] = [];
+  let start = 0;
+  for (const match of text.matchAll(breaks)) {
+    if (match.index > start) parts.push({ start, end: match.index });
+    start = match.index + match[0].length;
+  }
+  if (start < text.length) parts.push({ start, end: text.length });
+  const units = parts.map((part) => text.slice(part.start, part.end));
   const result = await check(rt, dispatchPrompt(units), "Agents · dispatch reply");
   if (!("text" in result)) return null;
   try {
     const raw = result.text.trim();
-    const labels: unknown = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw)?.[1] ?? raw);
+    const omit: unknown = JSON.parse(
+      /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw)?.[1] ?? raw,
+    )?.omit;
     if (
-      !Array.isArray(labels) ||
-      labels.length !== units.length ||
-      labels.some((label) => label !== "content" && label !== "status")
+      !Array.isArray(omit) ||
+      omit.some((i) => !Number.isInteger(i) || i < 0 || i >= parts.length)
     )
       return null;
-    return units
-      .filter((_, index) => labels[index] === "content")
-      .join("")
-      .trim();
+    if (!omit.length) return text;
+    const hidden = new Set(omit);
+    const kept: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (hidden.has(i)) continue;
+      const from = i;
+      while (i + 1 < parts.length && !hidden.has(i + 1)) i++;
+      const a = from === 0 ? 0 : parts[from]!.start;
+      const b = i === parts.length - 1 ? text.length : parts[i]!.end;
+      kept.push(text.slice(a, b).trim());
+    }
+    return kept.join("\n");
   } catch {
     return null;
   }
