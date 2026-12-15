@@ -1230,3 +1230,68 @@ test("uncertain capability probes keep stops pending and recover without a resta
     rt.dispose();
   }
 });
+
+test("START and TELL keep an already published progress row before the final stop across reloads", async () => {
+  for (const start of [true, false])
+    for (const silent of [true, false])
+      for (const early of [false, true])
+        for (const live of [false, true]) {
+          const a = await dispatch();
+          if (start)
+            Object.assign(a.t, {
+              revision: 1,
+              turn: a.turn,
+              tellTurn: undefined,
+              answer: { root: a.turn, revision: 1 },
+            });
+          let checks = 0,
+            actions = 0;
+          a.rt.dispatchChecker = async () => {
+            checks++;
+            if (!live) throw Error("offline");
+            return "unexpected";
+          };
+          Object.assign(a.rt.sdk.threads, {
+            send: async () => {
+              actions++;
+            },
+            spawn: async () => {
+              actions++;
+            },
+          });
+          await a.rt.dispatched("s", a.t.ref, "Получены два файла.");
+          const fail = () => a.result(a.t, "STATUS: failed\nMissing ledger.");
+          if (early) await fail();
+          await a.deskTurn("desk", silent ? "[[silent]]" : "Собираю корзину.");
+          const history = structuredClone(a.rt.store.require("s").chat);
+          if (!early) await fail();
+          a.rt.dispose();
+          for (let i = 0; i < 2; i++) {
+            const store = new Store(a.rt.store.root);
+            await store.loadAll();
+            const next = new Runtime(a.rt.bb, store, new Roles(), a.rt.settings);
+            await next.reconcile("s", false);
+            expect(store.require("s").chat.slice(0, history.length)).toEqual(history);
+            const entries = chatList(next, { slug: "s", limit: 10 }).entries;
+            const visible = entries
+              .flatMap((e) => (e.parts ? visibleParts(e.parts) : [e]))
+              .filter((e) => e.kind !== "user");
+            expect(visible.map((e) => (e.kind === "task" ? e.event : e.text))).toEqual([
+              "Получены два файла.",
+              ...(!early && !silent ? ["Ledger totals · in progress"] : []),
+              "failed",
+            ]);
+            if (!early && !silent) {
+              const last = chatList(next, { slug: "s", limit: 1 }).entries.at(-1)!;
+              expect(last).toMatchObject({ kind: "task", event: "failed" });
+              const previous = chatList(next, { slug: "s", before: last.id, limit: 1 }).entries.at(
+                -1,
+              );
+              expect(previous?.text).toBe("Ledger totals · in progress");
+            }
+            expect(a.pushes).toHaveLength(1);
+            expect(checks + actions).toBe(0);
+            next.dispose();
+          }
+        }
+});

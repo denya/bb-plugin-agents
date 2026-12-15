@@ -90,6 +90,16 @@ test("desk before and after the worker, stale reply, failures and actions", () =
   expect(visibleParts(page([a, b, correction, desk])[0]!.parts!)).toMatchObject([b, correction]);
   const failure = { ...b, event: "failed" as const, text: "Network failure" };
   expect(visibleParts(page([a, failure])[0]!.parts!)).toMatchObject([a, failure]);
+  const progress = { ...desk, id: "progress", answer: undefined, text: "Audit in progress" };
+  const ordered = markAnswers([early, progress, a, failure]);
+  expect(answerPage(ordered).map((e) => e.id)).toEqual([early.id, progress.id, failure.id]);
+  expect(countsForUnread(ordered.at(-1)!)).toBe(true);
+  // A later display filter cannot fold the stop again or duplicate it.
+  expect(
+    answerPage(ordered.filter((e) => e.id !== progress.id))
+      .flatMap((e) => e.parts ?? [e])
+      .map((e) => e.id),
+  ).toEqual([early.id, a.id, failure.id]);
   const question = {
     ...a,
     id: "q",

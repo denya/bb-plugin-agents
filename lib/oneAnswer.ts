@@ -62,7 +62,7 @@ export function deskLink(entries: PublicEntry[], key: string | null | undefined)
 
 export function answerParts(entries: readonly PublicEntry[]) {
   const groups = new Map<string, Part[]>();
-  for (const e of entries) {
+  for (const [index, e] of entries.entries()) {
     if (!e.answer || e.audience !== "user" || (e.kind !== "task" && e.kind !== "agent") || e.choice)
       continue;
     if (
@@ -72,6 +72,14 @@ export function answerParts(entries: readonly PublicEntry[]) {
     )
       continue;
     let group = groups.get(e.answer.root);
+    // Folding a stop into the first answer must never lift it above an intervening row.
+    if (
+      group &&
+      e.kind === "task" &&
+      e.event === "failed" &&
+      entries[index - group.length] !== group[0]
+    )
+      continue;
     if (!group) {
       group = [];
       groups.set(e.answer.root, group);
@@ -94,7 +102,8 @@ export function markAnswers(entries: readonly PublicEntry[]) {
 }
 
 export function answerPage(entries: readonly PublicEntry[]) {
-  const groups = answerParts(entries);
+  // Filtering notices for display must not change the stored view's grouping decision.
+  const groups = answerParts(entries.filter((e) => e.answerAnchor));
   return entries
     .filter((e) => !e.answerAnchor || e.answerAnchor === e.id)
     .map((e) => {
