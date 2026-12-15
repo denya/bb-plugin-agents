@@ -589,8 +589,13 @@ export interface Task {
    * a model switch), saved before the SDK call. The caps count these.
    */
   attempts?: Attempt[];
+  /** Only a pending stop has not yet invoked the notification service. */
+  failureDelivery?: {
+    revision: number;
+    key: string;
+    phase: "pending" | "submitted" | "sent" | "skipped";
+  };
   /** B-146: a recovery in progress; its late events are expected, not an end. */
-  failureDelivery?: { revision: number; key: string; phase: "pending" | "claimed" | "sent" };
   recovery?: Recovery | null;
   creditRevision?: number;
   priorWork?: string;

@@ -1352,7 +1352,7 @@ export class Runtime {
     if (!opts.wakeRef && opts.sender.kind === "user")
       extra.push(
         "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
-        "After dispatch use [[silent]] for progress alone, or put each progress update on its own line prefixed [[progress:t_abcdef]] with the exact task ref. Put facts and instructions on separate lines. Prefix a standalone independent reply or question with [[reply]]. Unmarked dispatch replies count as progress.",
+        "After dispatch use [[silent]] for progress alone, or put each progress update on its own line prefixed [[progress:t_abcdef]] with the exact task ref. Put facts and instructions on separate lines. Prefix a standalone independent reply or question with [[reply]]. Never mix an unmarked promise with facts or technical details.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -1885,6 +1885,24 @@ export class Runtime {
     if (fd.dispatch?.turn !== turn) fd.dispatch = { turn, attempts: {} };
     fd.dispatch.attempts[ref] = attemptId(task);
     await this.store.saveAgent(slug);
+  }
+
+  private dispatchStop(slug: string, attempts: Record<string, string>) {
+    const refs = Object.keys(attempts);
+    if (refs.length !== 1) return;
+    const task = this.store.task(slug, refs[0]!);
+    if (
+      task?.state !== "failed" ||
+      task.failureDelivery?.revision !== task.revision ||
+      attempts[task.ref] !== attemptId(task)
+    )
+      return;
+    return this.store
+      .view(slug)
+      .find(
+        (e): e is TaskEntry =>
+          e.kind === "task" && e.event === "failed" && e.eventKey === task.failureDelivery?.key,
+      );
   }
 
   /** A changing agents_* tool succeeded in the running front-desk turn. */
@@ -3491,21 +3509,35 @@ export class Runtime {
               });
           } else {
             const added = await this.store.append(slug, () => {
+              let link = answer;
               if (!answers && !root && target.audience === "user" && turnId && !wakeRefOf(turnId)) {
                 const filtered = currentProgress(
                   split.text,
                   fd.dispatch,
                   turnId,
                   record.tasks.tasks,
-                  !!prefix || !!details || !!ex.ids.length,
+                  !!prefix,
                 );
-                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug)) || details || "";
+                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug));
+                const stop =
+                  !prefix && fd.dispatch?.turn === turnId
+                    ? this.dispatchStop(slug, fd.dispatch.attempts)
+                    : undefined;
+                if (stop && !text && details)
+                  return {
+                    kind: "patch",
+                    target: stop.id,
+                    set: { details: [stop.details, details].filter(Boolean).join("\n\n") },
+                    eventKey,
+                  };
+                if (stop?.answer) link = { root: stop.answer.root };
+                if (!mainText && !text && fd.dispatch?.turn !== turnId) text = details ?? "";
                 if (!text) return null;
               }
               return {
                 kind: "agent",
                 ...target,
-                ...(answer ? { answer } : {}),
+                ...(link ? { answer: link } : {}),
                 text,
                 ...(reportDetails ? { details: reportDetails } : {}),
                 ...(ex.ids.length ? { vis: ex.ids } : {}),
@@ -6331,25 +6363,21 @@ export class Runtime {
     if (kind === "failed" && task.failureDelivery?.revision === task.revision) {
       const delivery = task.failureDelivery;
       if (delivery.phase !== "pending") return;
-      // The push service has no idempotency token. Never retry an ambiguous send.
-      delivery.phase = "claimed";
-      await this.store.saveTasks(slug);
       if (
         !this.settings.notifyResults ||
         internalWork(task, this.store.require(slug)) ||
         isSandbox(slug, this.store.get(slug))
-      )
-        return;
-      if (
-        await this.sendPush(
-          slug,
-          null,
-          pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
-        )
       ) {
-        delivery.phase = "sent";
+        delivery.phase = "skipped";
         await this.store.saveTasks(slug);
+        return;
       }
+      if (this.disposed) return;
+      await this.sendPush(
+        slug,
+        delivery,
+        pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
+      );
       return;
     }
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
@@ -6386,10 +6414,13 @@ export class Runtime {
   }
 
   /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
-  private async sendPush(slug: string, key: string | null, body: string): Promise<boolean> {
+  private async sendPush(
+    slug: string,
+    key: string | NonNullable<Task["failureDelivery"]>,
+    body: string,
+  ): Promise<boolean> {
     const record = this.store.require(slug);
-    // Failures have a durable per-revision claim on the task itself.
-    if (key !== null) {
+    if (typeof key === "string") {
       const state = await loadPushState(this);
       if (!state.keys.claim(key)) return false;
       await savePushState(this);
@@ -6403,12 +6434,28 @@ export class Runtime {
         input: { title, body, ...(withThread && threadId ? { threadId } : {}) },
         outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
       });
+    if (typeof key !== "string") {
+      // Before invocation a restart must retry. After invocation even a lost receipt may mean delivery.
+      const receipt = send(true).then(
+        () => true,
+        (err) => {
+          this.bb.log.info(`push unconfirmed: ${errMessage(err)}`);
+          return false;
+        },
+      );
+      key.phase = "submitted";
+      await this.store.saveTasks(slug);
+      if (!(await receipt)) return false;
+      key.phase = "sent";
+      await this.store.saveTasks(slug);
+      return true;
+    }
     try {
       await send(true);
       return true;
     } catch (err) {
       // A desk thread BB no longer knows must not cost the push itself.
-      if (threadId && key !== null) {
+      if (threadId) {
         try {
           await send(false);
           return true;

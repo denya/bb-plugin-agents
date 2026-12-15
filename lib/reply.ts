@@ -11,7 +11,23 @@ export function attemptId(task: Task) {
   return JSON.stringify([task.revision, task.threadId, task.attempts?.length ?? 0, task.model]);
 }
 
-// A dispatch acknowledgement is the default. Mixed replies label each progress line.
+// Explicit progress markers carry the attempt. For legacy unmarked prose, split
+// off first-person activity clauses without matching a list of task phrases.
+function unmarkedContent(raw: string) {
+  const clauses = raw.split(/(?<=[.!?;])(?=\s)|(?=\n)/u);
+  return clauses
+    .filter((clause) => {
+      const start = clause.trimStart().replace(/^[-*> ]+/, "");
+      if (start.endsWith("?") || start.startsWith("::agents-vis")) return true;
+      const firstPerson =
+        /^(?:(?:я|уже|сейчас)\s+){0,2}[а-яё]{2,}(?:ю|жу|ду|шу|ну|ру|зу|му|чу)(?:сь)?(?=\s|[.!…,]|$)/iu;
+      const ongoing = /^(?:[a-z]+ing\s|I(?:['’](?:m|ll)| (?:am|will))\s|(?:estoy|voy a)\s)/iu;
+      return !firstPerson.test(start) && !ongoing.test(start);
+    })
+    .join("")
+    .trim();
+}
+
 export function currentProgress(
   raw: string,
   dispatch: FrontDesk["dispatch"],
@@ -43,7 +59,7 @@ export function currentProgress(
       .join("\n")
       .trim();
   const refs = Object.keys(attempts);
-  return substantive || !refs.length || refs.every(active) ? raw : "";
+  return substantive || !refs.length || refs.every(active) ? raw : unmarkedContent(raw);
 }
 
 /** Longest quote kept on a reply and given to the front desk. */

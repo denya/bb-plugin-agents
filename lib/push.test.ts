@@ -475,7 +475,7 @@ test("a late partial answer and the stop survive reload in visible order", async
 });
 
 test("restart before the failure card, after it and after a lost push reply never repeats delivery", async () => {
-  for (const boundary of ["before", "after", "lost"]) {
+  for (const boundary of ["before", "after", "before-send", "lost"]) {
     const a = await dispatch();
     const store = a.rt.store;
     const append = store.append.bind(store);
@@ -484,13 +484,29 @@ test("restart before the failure card, after it and after a lost push reply neve
         typeof input !== "function" &&
         input.kind === "task" &&
         input.event === "failed" &&
-        boundary !== "lost"
+        (boundary === "before" || boundary === "after")
       ) {
         if (boundary === "after") await append(slug, input);
         throw new Error("restart");
       }
       return append(slug, input);
     };
+    let actions = 0;
+    Object.assign(a.rt.sdk.threads, {
+      send: async () => {
+        actions++;
+      },
+      spawn: async () => {
+        actions++;
+      },
+    });
+    if (boundary === "before-send") {
+      Object.assign(a.rt, {
+        sendPush: async () => {
+          throw new Error("restart");
+        },
+      });
+    }
     if (boundary === "lost") {
       const call = a.rt.sdk.plugins.callRpc.bind(a.rt.sdk.plugins);
       Object.assign(a.rt.sdk.plugins, {
@@ -504,6 +520,11 @@ test("restart before the failure card, after it and after a lost push reply neve
     await a
       .result(a.t, "STATUS: failed\nMissing ledger.")
       .catch((e) => expect(e.message).toBe("restart"));
+    if (boundary === "before-send") {
+      expect(a.pushes).toHaveLength(0);
+      expect(a.t.failureDelivery?.phase).toBe("pending");
+    }
+    if (boundary === "lost") expect(a.t.failureDelivery?.phase).toBe("submitted");
     a.rt.dispose();
     for (let i = 0; i < 2; i++) {
       const fresh = new Store(store.root);
@@ -514,6 +535,7 @@ test("restart before the failure card, after it and after a lost push reply neve
         1,
       );
       expect(a.pushes).toHaveLength(1);
+      expect(actions).toBe(0);
       next.dispose();
     }
   }
@@ -570,4 +592,39 @@ test("fallback before, during and after desk publication ends with one result or
       expect(sends).toBe(1);
       a.rt.dispose();
     }
+});
+
+test("an unmarked stale acknowledgement never inherits authority from DETAILS or hides facts", async () => {
+  for (const withDetails of [true, false]) {
+    for (const [body, fact] of [
+      ["Собираю корзину.", ""],
+      ["Собираю корзину. Магазин открыт до 21:00.", "Магазин открыт до 21:00."],
+      ["Самовывоз доступен.\nСобираю корзину.", "Самовывоз доступен."],
+      ["[[progress:t_test01]]Собираю корзину.", ""],
+      ["[[progress:t_test01]]Собираю корзину.\nФото не требуется.", "Фото не требуется."],
+      ["Total: 42. Working on the ledger.", "Total: 42."],
+      ["Выберите другой день.", "Выберите другой день."],
+    ] as const) {
+      const a = await dispatch();
+      await a.result(a.t, "STATUS: failed\nMissing ledger.");
+      await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
+      const fresh = new Store(a.rt.store.root);
+      await fresh.loadAll();
+      const parts = fresh.view("s").filter((e) => e.kind === "task" || e.kind === "agent");
+      expect(parts.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
+        fact ? [fact] : [],
+      );
+      expect(parts.some((e) => e.details?.includes("Reference 37"))).toBe(withDetails);
+      const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+      const last = chatList(next, { slug: "s", limit: 10 }).entries.at(-1)!;
+      expect(last.parts ? visibleParts(last.parts).at(-1) : last).toMatchObject({
+        kind: "task",
+        event: "failed",
+      });
+      next.dispose();
+      if (fact) expect(parts[1]?.answer?.root).toBe(a.turn);
+      expect(a.pushes).toHaveLength(1);
+      a.rt.dispose();
+    }
+  }
 });
