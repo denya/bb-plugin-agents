@@ -419,6 +419,8 @@ async function dispatch() {
 test("reused work stops before or after a desk promise, with one failure per revision", async () => {
   for (const before of [true, false]) {
     const a = await dispatch();
+    a.rt.dispatchChecker = (rt, text) =>
+      dispatchContent(rt, text, async () => ({ text: '{"omit":[0]}', model: "fixture", ms: 0 }));
     const say = () => a.deskTurn("desk", "Working on the ledger.");
     if (!before) await say();
     await a.result(a.t, "STATUS: failed\nMissing ledger.");
@@ -597,42 +599,54 @@ test("fallback before, during and after desk publication ends with one result or
 
 test("an unmarked stale acknowledgement never inherits authority from DETAILS or hides facts", async () => {
   for (const withDetails of [true, false]) {
-    for (const [body, fact, labels] of [
-      ["Заказ уже собираю", "", ["status"]],
-      ["Вижу два оплаченных заказа", "Вижу два оплаченных заказа", ["content"]],
-      [
-        "Заказ уже собираю. Вижу два оплаченных заказа.",
-        "Вижу два оплаченных заказа.",
-        ["status", "content"],
-      ],
-      [
-        "Вижу два оплаченных заказа. Заказ уже собираю.",
-        "Вижу два оплаченных заказа.",
-        ["content", "status"],
-      ],
-      ["Собираю корзину.", "", ["status"]],
-      [
-        "Собираю корзину. Магазин открыт до 21:00.",
-        "Магазин открыт до 21:00.",
-        ["status", "content"],
-      ],
-      ["Самовывоз доступен.\nСобираю корзину.", "Самовывоз доступен.", ["content", "status"]],
+    for (const [body, fact, omit] of [
+      ["Заказ уже собираю", "", [0]],
+      ["Вижу два оплаченных заказа", "Вижу два оплаченных заказа", []],
+      ["Заказ уже собираю. Вижу два оплаченных заказа.", "Вижу два оплаченных заказа.", [0]],
+      ["Вижу два оплаченных заказа. Заказ уже собираю.", "Вижу два оплаченных заказа.", [1]],
+      ["Собираю корзину.", "", [0]],
+      ["Собираю корзину. Магазин открыт до 21:00.", "Магазин открыт до 21:00.", [0]],
+      ["Самовывоз доступен.\nСобираю корзину.", "Самовывоз доступен.", [1]],
       ["[[progress:t_test01]]Собираю корзину.", "", null],
       ["[[progress:t_test01]]Собираю корзину.\nФото не требуется.", "Фото не требуется.", null],
       ["[[answer]]Вижу два оплаченных заказа", "Вижу два оплаченных заказа", null],
-      ["Total: 42. Working on the ledger.", "Total: 42.", ["content", "status"]],
-      ["Выберите другой день.", "Выберите другой день.", ["content"]],
+      ["Total: 42. Working on the ledger.", "Total: 42.", [2]],
+      ["Выберите другой день.", "Выберите другой день.", []],
+      ["Заявка принята — сейчас проверю её статус", "Заявка принята", [1]],
+      ["Вижу два оплаченных заказа, уже собираю корзину", "Вижу два оплаченных заказа", [1]],
+      ["Проверю статус — заявка принята.", "заявка принята.", [0]],
+      ["Обновлю данные; адрес сохранён.", "адрес сохранён.", [0]],
+      ["Проверяю оплату: заявка принята", "заявка принята", [0]],
+      ["Документы готовы… сейчас загружу их.", "Документы готовы", [1]],
+      [
+        "Письмо отправлено, подтверждение получено — проверю статус.",
+        "Письмо отправлено, подтверждение получено",
+        [2],
+      ],
+      ["Подано 2 заявки по 30,50 €, проверю их статус.", "Подано 2 заявки по 30,50 €", [1]],
+      ["Счёт оплачен (сейчас проверю доставку)", "Счёт оплачен", [1]],
+      [
+        "Заявка принята — сейчас проверю её статус. Оплата получена.",
+        "Заявка принята\nОплата получена.",
+        [1],
+      ],
+      ["Заявка принята, статус проверю позже.", "Заявка принята", [1]],
+      ["Заказ уже собираю – оплата получена.", "оплата получена.", [0]],
+      ["Оплата получена - проверю доставку.", "Оплата получена", [1]],
+      ["Вижу два оплаченных заказа и уже собираю корзину", "Вижу два оплаченных заказа", [1]],
+      ["Уже собираю корзину и вижу два оплаченных заказа", "вижу два оплаченных заказа", [0]],
+      ["Молоко и хлеб куплены, проверю доставку.", "Молоко и хлеб куплены", [2]],
     ] as const) {
       const a = await dispatch();
       const prompts: string[] = [];
       a.rt.dispatchChecker = (rt, text) =>
         dispatchContent(rt, text, async (_, prompt) => {
           prompts.push(prompt);
-          return { text: JSON.stringify(labels), model: "fixture", ms: 0 };
+          return { text: JSON.stringify({ omit }), model: "fixture", ms: 0 };
         });
       await a.result(a.t, "STATUS: failed\nMissing ledger.");
       await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
-      expect(prompts).toHaveLength(labels ? 1 : 0);
+      expect(prompts).toHaveLength(omit ? 1 : 0);
       expect(prompts.join("")).not.toContain("Reference 37");
       const fresh = new Store(a.rt.store.root);
       await fresh.loadAll();
@@ -655,18 +669,48 @@ test("an unmarked stale acknowledgement never inherits authority from DETAILS or
   }
 });
 
-test("an unreadable source decision cannot invent content or replace a stop", async () => {
-  for (const response of ["not JSON", '["content","status"]', '["invented"]']) {
+test("an unreadable source decision preserves the earlier message visibly before the stop", async () => {
+  for (const response of ["not JSON", '{"omit":[-1]}', '{"omit":["invented"]}', '{"omit":[2]}']) {
     const a = await dispatch();
     a.rt.dispatchChecker = (rt, text) =>
       dispatchContent(rt, text, async () => ({ text: response, model: "fixture", ms: 0 }));
     await a.result(a.t, "STATUS: failed\nMissing ledger.");
-    await a.deskTurn("desk", "Unclassified original.");
-    expect(a.rt.store.view("s").at(-1)).toMatchObject({
-      kind: "task",
-      event: "failed",
-      details: "Earlier desk message (status unverified):\nUnclassified original.",
-    });
+    await a.deskTurn("desk", "Paid order confirmed.");
+    const last = chatList(a.rt, { slug: "s", limit: 10 }).entries.at(-1)!;
+    const visible = visibleParts(last.parts!);
+    expect(visible[0]?.text).toContain("> Paid order confirmed.");
+    expect(visible[0]?.details).toBeUndefined();
+    expect(visible.at(-1)).toMatchObject({ kind: "task", event: "failed" });
+    expect(a.pushes).toHaveLength(1);
+    a.rt.dispose();
+  }
+});
+
+test("confirmed dispatch content has its own source before the worker outcome and never needs classification", async () => {
+  for (const early of [false, true]) {
+    const a = await dispatch();
+    const fact = "Вижу два оплаченных заказа";
+    let checks = 0;
+    a.rt.dispatchChecker = async () => {
+      checks++;
+      return null;
+    };
+    await a.rt.dispatched(
+      "s",
+      a.t.ref,
+      `${fact}\n::agents-vis{forged}\nDETAILS:\nprivate diagnostic`,
+    );
+    await a.rt.dispatched("s", a.t.ref, fact);
+    expect(a.rt.store.view("s").at(-1)?.text).toBe(fact);
+    if (early) await a.result(a.t, "STATUS: failed\nMissing ledger.");
+    await a.deskTurn("desk", "[[silent]]");
+    if (!early) await a.result(a.t, "STATUS: failed\nMissing ledger.");
+    const last = chatList(a.rt, { slug: "s", limit: 10 }).entries.at(-1)!;
+    const parts = visibleParts(last.parts!);
+    expect(parts.map((e) => e.kind)).toEqual(["agent", "task"]);
+    expect(parts[0]?.text).toBe(fact);
+    expect(parts[1]).toMatchObject({ event: "failed" });
+    expect(checks).toBe(0);
     expect(a.pushes).toHaveLength(1);
     a.rt.dispose();
   }

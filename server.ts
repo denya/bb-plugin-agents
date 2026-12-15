@@ -982,6 +982,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     z.object({ mode: z.literal("reuse"), source: z.string().min(1) }),
   ]);
 
+  const confirmedResult = z
+    .string()
+    .trim()
+    .min(1)
+    .max(4000)
+    .optional()
+    .describe(
+      "Already established facts for the user, shown separately from the work being dispatched. No status, promises, routing, technical details or instructions for the worker. Do not repeat in the reply.",
+    );
+
   tool({
     name: "agents_task_start",
     mutates: true,
@@ -989,6 +999,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       "Start background work for the user in a new worker thread. Returns { ref, state, note? }. The plugin shows the result to the user; you do not. A routine change the user asked for: save it yourself with agents_routine_save, or start work that saves it with `bb agents routine update` (or that prepares the text, which you then save in its wake).",
     labels: ["Starting work", "Started work"],
     parameters: z.object({
+      confirmedResult,
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
       brief: workInstructionText
         .default("")
@@ -1094,9 +1105,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "BB sidebar section, id (sec_…) or exact name: the worker's thread is shown there instead of hidden. Errors if no such section. Do not ask the worker to move its own thread",
         ),
     }),
-    run: async (slug, args) => {
+    run: async (slug, { confirmedResult, ...args }) => {
       const result = await startTask(rt, slug, args);
-      await rt.dispatched(slug, result.ref);
+      await rt.dispatched(slug, result.ref, confirmedResult);
       return result;
     },
   });
@@ -1121,6 +1132,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       "Send a follow-up to existing work: running, or finished (done, failed, stopped), which it reopens with its context. Corrections, additions and next steps on the same matter go here, not to a new task. Also answers its plain question. steer = now, queue = after its current step. A third agent can only pass an exact owner continuation verified against the user's BB chat. Use the exact text after 'Continue agent/task-ref:' or 'Продолжи agent/task-ref:' in the owner's message, without extra options except mode. Otherwise the work's requester decides.",
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
     parameters: z.object({
+      confirmedResult,
       ref: z.string(),
       message: workInstructionText
         .default("")
@@ -1161,9 +1173,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "true: the worker also gets this agent's own browser (the Agent VM place) for browser work on this matter. Refused when the VM is not available or another task holds the browser",
         ),
     }),
-    run: async (slug, args) => {
+    run: async (slug, { confirmedResult, ...args }) => {
       const result = await tellFromDesk(rt, slug, args);
-      await rt.dispatched(slug, args.ref);
+      await rt.dispatched(slug, args.ref, confirmedResult);
       return result;
     },
   });
