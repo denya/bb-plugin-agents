@@ -20,6 +20,7 @@ type Need = z.infer<typeof requirement>;
 export type StepRecord = Need & {
   slug: string;
   path: string;
+  caseId: string;
   route: "local" | "thread";
   source: string;
   event: string;
@@ -101,6 +102,7 @@ export function register(
   const route = a.local ? "local" : "thread";
   j.paths ??= {};
   const path = keyFor(slug, a.caseKey, event);
+  const caseId = keyFor(slug, a.caseKey);
   if (j.paths[path] && j.paths[path] !== route)
     throw new Error("This event is already handled by a different delivery path.");
   j.paths[path] = route;
@@ -114,6 +116,7 @@ export function register(
     j.steps![id] ??= {
       ...need,
       path,
+      caseId,
       slug,
       scope,
       strict: !!t.strictModel,
@@ -137,16 +140,23 @@ export function register(
       ...ids,
     ]),
   ];
-  const group = j.runs[run][event].filter((id) => j.steps?.[id]?.path === path);
-  const validators = group.filter((id) => j.steps?.[id]?.step === "validate");
+  // A file and the question about it often arrive as separate messages.
+  // Rebind in both registration orders, scoped to this case and this run.
+  const group = Object.values(j.runs[run])
+    .flat()
+    .filter((id) => j.steps?.[id]?.caseId === caseId);
+  const checks = group.filter((id) => j.steps?.[id]?.step === "validate");
   for (const id of group) {
     const s = j.steps[id]!;
-    if (s.step !== "draft" || !validators.length) continue;
+    if (s.step !== "draft" || s.receipt) continue;
+    const validators = s.independent ? checks.filter((v) => j.steps?.[v]?.path === s.path) : checks;
+    if (!validators.length) continue;
     if (validators.some((v) => !s.validators?.includes(v))) {
       delete s.preparedBy;
+      delete s.retryWrite;
       delete s.result;
       delete s.model;
-      delete s.baseline;
+      if (!s.expected) delete s.baseline;
     }
     s.validators = validators;
   }
@@ -225,6 +235,12 @@ function draft(s: StepRecord, a: z.infer<typeof action>, caller: string) {
     if (s.baseline !== baseline) return "reconcile";
     // A lost ACK can authorize another write only after an unchanged live read and a fresh retry plan.
     if (a.phase === "readback") {
+      // A newer document invalidated the prepared text while the write was in doubt.
+      if (!s.preparedBy) {
+        delete s.expected;
+        delete s.baseline;
+        return "prepare-again";
+      }
       s.retryWrite = true;
       return "retry-plan";
     }
@@ -271,7 +287,7 @@ function draft(s: StepRecord, a: z.infer<typeof action>, caller: string) {
 }
 
 function accept(s: StepRecord, raw: string, executor: string, caller: string) {
-  if (!executor || executor === caller) return false;
+  if (!executor || executor === caller || (s.step === "draft" && !s.model)) return false;
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -471,6 +487,7 @@ export async function caseStep(
         const k = keyFor(res.account, pick.model);
         if (
           live.busy !== token ||
+          (live.step === "draft" && !live.baseline) ||
           (live.validators?.length && stepProblem(j, live.validators)) ||
           (j.claims[res.account] &&
             !Object.values(j.cases).some(

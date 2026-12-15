@@ -431,3 +431,95 @@ test("a dependent draft waits for independent validation and rechecks the input 
   ).toBe("confirmed");
   expect(caseProblem(w.rt, "s", w.t)).toContain("validate");
 });
+
+test("same-case sibling documents gate preparation and saving across restart, in either registration order", async () => {
+  const w = await setup();
+  const v = await w.register("validate", "first attachment", "10|1");
+  const id = await w.register("draft", evidence, "10|2");
+  const next = new Runtime(w.rt.bb, w.rt.store, w.rt.roles, w.rt.settings);
+  const prepare = (n: number) =>
+    w.act({ id, phase: "prepare", live: live(n), evidence }, w.runner, next);
+  const write = (n: number) => w.act({ id, phase: "write", live: live(n), plan }, w.runner, next);
+  expect((await prepare(1)).state).toBe("pending");
+  expect((await write(2)).state).toBe("pending");
+  expect(w.calls).toEqual([]);
+  await w.act({ id: v, phase: "run", evidence: "first attachment" });
+  expect((await prepare(3)).state).toBe("prepare-here");
+  const second = await w.register("validate", "revised attachment", "10|1");
+  expect((await write(4)).state).toBe("pending");
+  await w.act({ id: second, phase: "run", evidence: "revised attachment" });
+  expect((await write(5)).state).toBe("reconcile");
+  expect((await prepare(6)).state).toBe("prepare-here");
+  expect((await write(7)).state).toBe("write");
+  expect((await w.act({ id, phase: "readback", live: live(8, plan.expected) })).state).toBe(
+    "confirmed",
+  );
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+  next.dispose();
+});
+test("independent replies and other cases proceed, but independence cannot bypass a same-message validation", async () => {
+  const w = await setup();
+  await w.register("validate", "first attachment", "10|1");
+  const submit = async (event: string, caseKey: string, independent: boolean) => {
+    const out = await saveCaseFact(w.rt, "s", w.t, {
+      ...approved,
+      event,
+      caseKey,
+      steps: [
+        { step: "draft", input: sha256(evidence), ...(independent ? { independent: true } : {}) },
+      ],
+    });
+    return w.act({ id: out.steps![0], phase: "prepare", live: live(1), evidence });
+  };
+  expect((await submit("10|2", approved.caseKey, true)).state).toBe("prepare-here");
+  expect((await submit("10|3", "other-case", false)).state).toBe("prepare-here");
+  expect((await submit("10|1", approved.caseKey, true)).state).toBe("pending");
+  w.t.routine!.run = "separate";
+  expect((await submit("10|4", approved.caseKey, false)).state).toBe("prepare-here");
+});
+test("a routed draft cannot hold its sibling validator behind itself in the case queue", async () => {
+  const w = await setup();
+  const { acquire, keyFor } = await import("./caseJournal.ts");
+  const key = keyFor(approved.project, approved.caseKey);
+  for (const [event, step] of [
+    ["10|1", "draft"],
+    ["10|2", "validate"],
+  ] as const) {
+    await saveCaseFact(w.rt, "s", w.t, {
+      ...approved,
+      event,
+      local: false,
+      thread: "thr_target",
+      steps: [{ step, input: sha256(evidence) }],
+    });
+  }
+  const root = w.rt.store.root;
+  expect(acquire(root, key, Date.now())).toBeTruthy();
+  const order = transaction(root, (j) =>
+    j.cases[key]!.pending.map((f) => j.steps![f.steps![0]!]!.step),
+  );
+  expect(order).toEqual(["validate", "draft"]);
+});
+
+test("a later document invalidates an unwritten plan without losing reconciliation", async () => {
+  const w = await setup();
+  const id = await w.register("draft", evidence, "10|2");
+  await w.act({ id, phase: "prepare", live: live(1), evidence });
+  expect((await w.act({ id, phase: "write", plan, live: live(2) })).state).toBe("write");
+  const v = await w.register("validate", "new attachment", "10|3");
+  await w.act({ id: v, phase: "run", evidence: "new attachment" });
+  expect((await w.act({ id, phase: "readback", live: live(3) })).state).toBe("prepare-again");
+  expect(
+    (
+      await w.act({
+        id,
+        phase: "write",
+        plan: { ...plan, reason: "recorded_write_retry" },
+        live: live(4),
+      })
+    ).state,
+  ).toBe("reconcile");
+  expect((await w.act({ id, phase: "prepare", live: live(5), evidence })).state).toBe(
+    "prepare-here",
+  );
+});

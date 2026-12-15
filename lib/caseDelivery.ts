@@ -46,6 +46,7 @@ export const requirement = z
   .object({
     step: z.enum(["draft", "extract", "validate"]),
     input: z.string().regex(/^[a-f0-9]{64}$/),
+    independent: z.literal(true).optional(),
     preferred: z.string().optional(),
     evidence: z.string().min(1).optional(),
   })

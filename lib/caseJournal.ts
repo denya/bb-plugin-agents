@@ -140,6 +140,16 @@ export function acquire(root: string, key: string, now: number) {
       (c.lease?.until ?? 0) > now
     )
       return null;
+    // A waiting draft cannot hold its own validator behind it in the case queue.
+    if (!c.flight) {
+      const needed = new Set(
+        c.pending[0]?.steps
+          ?.flatMap((id) => j.steps?.[id]?.validators ?? [])
+          .filter((id) => !j.steps?.[id]?.receipt),
+      );
+      const at = c.pending.findIndex((f) => f.steps?.some((id) => needed.has(id)));
+      if (at > 0) c.pending.unshift(...c.pending.splice(at, 1));
+    }
     c.lease = { token, until: now + 60000 };
     return token;
   });

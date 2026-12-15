@@ -1041,6 +1041,17 @@ test("provider authentication takes priority over credit text and does not book 
 test("all booked models keep one queued worker across restart and resume only once", async () => {
   const { rt, store, task, calls } = await setup({ status: "idle" });
   rt.settings.fallbackChain = "claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
+  const pushes: string[] = [];
+  rt.settings.notifyResults = true;
+  task.answer = { root: "request", revision: task.revision };
+  Object.assign(rt.sdk, {
+    plugins: {
+      callRpc: async ({ method, input }: { method: string; input: { body: string } }) => {
+        if (method === "notifications.send") pushes.push(input.body);
+        return { ok: true };
+      },
+    },
+  });
   task.threadId = null;
   task.state = "queued";
   const until = Date.now() + 3600000;
@@ -1052,9 +1063,17 @@ test("all booked models keep one queued worker across restart and resume only on
   const fresh = new Store(store.root);
   await fresh.loadAll();
   const next = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
+  await next.drain("s");
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]).toContain("resume automatically");
+  expect(fresh.view("s").filter((e) => e.kind === "notice")).toHaveLength(1);
+  expect(fresh.task("s", task.ref)?.brief).toBe(task.brief);
   await Bun.write(path, JSON.stringify({ "claude-code": until }));
   await Promise.all([fresh.run("s", () => next.drain("s")), fresh.run("s", () => next.drain("s"))]);
   expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  const restored = fresh.task("s", task.ref)!;
+  await next.notify("s", restored, "One confirmed result", "result");
+  expect(pushes).toHaveLength(2);
   next.dispose();
 });
 
@@ -1106,35 +1125,39 @@ test("manual retry skips booked Fable, survives one Neon rejection and remembers
 test("14:00 sign-in failure fences cached usage across reload and resumes once after confirmed login", async () => {
   const { rt, task, store, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
   rt.settings.fallbackChain = "claude-code/claude-opus-5-5";
+  const pushes: string[] = [];
+  rt.settings.notifyResults = true;
   let observedAt = Date.now() - 1000;
   Object.assign(rt.sdk, {
     plugins: {
       experimental_discoverRpc: async () => [{ pluginId: task.provider }],
-      callRpc: async ({ method }: { method: string }) =>
-        method.endsWith("listResources")
-          ? {
-              resources: [
-                {
-                  id: "example",
-                  providerId: task.provider,
-                  accountKey: "test",
-                  scope: { hostId: "host_1", kind: "host" },
-                },
-              ],
-            }
-          : {
-              observedAt,
-              usage: {
-                status: "ok",
-                windows: [
+      callRpc: async ({ method, input }: { method: string; input: { body: string } }) =>
+        method === "notifications.send"
+          ? { ok: true, n: pushes.push(input.body) }
+          : method.endsWith("listResources")
+            ? {
+                resources: [
                   {
-                    id: "week",
-                    usedPercent: 5,
-                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                    id: "example",
+                    providerId: task.provider,
+                    accountKey: "test",
+                    scope: { hostId: "host_1", kind: "host" },
                   },
                 ],
+              }
+            : {
+                observedAt,
+                usage: {
+                  status: "ok",
+                  windows: [
+                    {
+                      id: "week",
+                      usedPercent: 5,
+                      resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                    },
+                  ],
+                },
               },
-            },
     },
   });
   expect(await rt.avoidBookedModel(task)).toBeNull();
@@ -1165,6 +1188,12 @@ test("14:00 sign-in failure fences cached usage across reload and resumes once a
     fresh.run("s", () => next.decideLimits("s")),
     fresh.run("s", () => next.decideLimits("s")),
   ]);
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]).toContain("Sign-in expired");
+  expect(
+    fresh.view("s").filter((e) => e.kind === "notice" && e.eventKey?.endsWith("waiting-for-model")),
+  ).toHaveLength(1);
+  expect(restored.brief).toBe(task.brief);
   expect(restored.recovery?.step).toBe("switch");
   expect(calls.send).toHaveLength(1);
   next.dispose();

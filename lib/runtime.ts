@@ -5198,6 +5198,7 @@ export class Runtime {
               ? "Waiting for sign-in or an available fallback."
               : "Waiting for credits or an available fallback.";
           await this.store.saveTasks(slug);
+          await this.availabilityNotice(slug, task);
           this.signal(slug, "task");
           continue;
         }
@@ -5482,6 +5483,7 @@ export class Runtime {
     if (r?.step !== "park" || task.state !== "running") return;
     if (r.cause === "auth" || (task.creditRevision === task.revision && !r.until)) {
       if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
+      await this.availabilityNotice(slug, task);
       const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
       if (
         !thread ||
@@ -6176,6 +6178,24 @@ export class Runtime {
     if (added) await this.notify(slug, task, q.text, "needs_you");
   }
 
+  private async availabilityNotice(slug: string, task: Task) {
+    if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
+    const eventKey = `${task.ref}:${task.revision}:waiting-for-model`;
+    if (this.store.hasKey(slug, eventKey)) return;
+    const language = this.chatLanguage(slug);
+    const auth = task.recovery?.cause === "auth";
+    const title = scrub(task.title, this.titleOf(slug), this.noteIdOf(slug));
+    const text =
+      language === "Russian"
+        ? `«${title}» пока не выполнено. ${auth ? "Требуется повторный вход, доступного резерва нет." : "Сейчас нет доступной модели."} Продолжу автоматически, когда появится доступ.`
+        : language === "Spanish"
+          ? `«${title}» está pendiente. ${auth ? "La sesión caducó y no hay alternativa disponible." : "No hay modelos disponibles."} Continuaré automáticamente cuando haya acceso.`
+          : `“${title}” is pending. ${auth ? "Sign-in expired and no fallback is available." : "No model is available."} I’ll resume automatically when access returns.`;
+    const added = await this.appendEntry(slug, { kind: "notice", level: "info", text, eventKey });
+    // A waiting alert must not consume the eventual answer's push key.
+    if (added) await this.notify(slug, task, text, "waiting", { key: `${slug}:${eventKey}` });
+  }
+
   /**
    * Every push to the user's phone goes through here (tests count the calls).
    * AGT-406: a push only for the user, in words they were already told (the
@@ -6186,7 +6206,7 @@ export class Runtime {
     slug: string,
     task: Task,
     text: string,
-    kind: "result" | "review" | "needs_you" | "failed",
+    kind: "result" | "review" | "needs_you" | "failed" | "waiting",
     opts: { key?: string; template?: PushTemplate } = {},
   ): Promise<void> {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
@@ -6203,7 +6223,7 @@ export class Runtime {
     if (!body) return;
     await this.sendPush(
       slug,
-      (kind !== "needs_you" && answerLink(task)
+      (kind !== "needs_you" && kind !== "waiting" && answerLink(task)
         ? `${slug}:answer:${answerLink(task)?.root}`
         : opts.key) ??
         `${slug}:${task.ref}:${task.revision}:${kind}:${task.needsYou?.since ?? task.finishedAt ?? ""}:${textKey(body)}`,
@@ -6443,9 +6463,8 @@ export class Runtime {
       enqueue(task);
       task.recoveryNote = unavailable;
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "queued", `${task.ref}:${task.revision}:availability`, {
-        text: unavailable,
-      });
+      await this.taskEntry(slug, task, "queued", `${task.ref}:${task.revision}:availability`);
+      await this.availabilityNotice(slug, task);
       return null;
     }
     const ticket = newTicket();
