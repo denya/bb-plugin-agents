@@ -161,15 +161,18 @@ async function setup(
 
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 const outcome = async (rt: Runtime, task: Task, o: Partial<TurnOutcome>, decide = true) => {
-  await (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(rt, "s", task, {
-    turnId: "u1",
-    status: "failed",
-    text: "",
-    error: null,
-    seq: 5,
-    ...o,
+  // Match the live event queue: the zero-delay decision must wait for the outcome write.
+  await rt.store.run("s", async () => {
+    await (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(rt, "s", task, {
+      turnId: "u1",
+      status: "failed",
+      text: "",
+      error: null,
+      seq: 5,
+      ...o,
+    });
+    if (decide) await rt.decideLimits("s");
   });
-  if (decide) await rt.decideLimits("s");
 };
 const cards = (rt: Runtime) =>
   rt.store.view("s").filter((e: ChatEntry) => e.kind === "task") as Array<
@@ -717,7 +720,7 @@ test("B-192: the reducer marks an interrupted turn followed by «host daemon dis
 });
 
 const noCredits = { error: "⚠ Your AI credits balance is too low to continue.", seq: 709 };
-test("credit fallback carries the same work across two providers and never parks or wakes on exhaustion", async () => {
+test("credit fallback carries the same work across two providers and waits without waking on exhaustion", async () => {
   const { rt, task, calls } = await setup({ status: "idle" });
   rt.settings.fallbackChain =
     "claude-code/claude-opus-5-5,acp-antigravity/gemini-4-neon,claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
@@ -800,10 +803,10 @@ test("credit fallback carries the same work across two providers and never parks
   task.state = "running";
   await outcome(rt, task, noCredits);
   await rt.decideLimits("s", Date.now() + 86400000);
-  expect(task.state as string).toBe("failed");
-  expect(task.recovery).toBeNull();
+  expect(task.state as string).toBe("running");
+  expect(task.recovery?.step).toBe("park");
   expect(wakes).toBe(0);
-  expect(cards(rt).map((c) => c.event)).toEqual(["failed"]);
+  expect(cards(rt)).toEqual([]);
   expect(calls.spawn).toHaveLength(2);
 });
 for (const strict of [true, false])
@@ -899,15 +902,389 @@ test("replayed completed credit warning skips unavailable and incompatible model
         ? replay(900, noCredits.error)
         : replay(3, "STATUS: done\nOne row saved."),
   });
-  await rt.processThread("s", "thr_w");
-  await rt.processThread("s", "thr_w");
-  await rt.decideLimits("s");
+  // Use the live per-agent queue so the scheduled decision cannot race the replay.
+  const process = (id: string) => rt.store.run("s", () => rt.processThread("s", id));
+  await process("thr_w");
+  await process("thr_w");
+  await rt.store.run("s", () => rt.decideLimits("s"));
   expect(calls.spawn.map((a) => a.model)).toEqual(["gpt-6.3-astra"]);
-  await rt.processThread("s", "thr_w");
-  await rt.processThread("s", "thr_new1");
-  await rt.processThread("s", "thr_new1");
+  await process("thr_w");
+  await process("thr_new1");
+  await process("thr_new1");
   expect(task.eventCursor).toBe(3);
   expect(task.result?.text).toBe("One row saved.");
   expect(cards(rt).map((c) => c.event)).toEqual(["result"]);
   expect(calls.send).toHaveLength(0);
+});
+
+test("known writer limit and empty Neon quota skip both before launch, including a handover", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  const chain = "claude-code/claude-fable-5-2,acp-antigravity/gemini-4-neon,codex/gpt-6.3-astra";
+  rt.settings.fallbackChain = chain;
+  await Bun.write(
+    `${rt.store.root}/limits.json`,
+    JSON.stringify({ "claude-code": Date.now() + 3600000 }),
+  );
+  Object.assign(rt.sdk, {
+    plugins: {
+      experimental_discoverRpc: async () => Object.keys(CATALOG).map((pluginId) => ({ pluginId })),
+      callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) =>
+        method.endsWith("listResources")
+          ? {
+              resources: [
+                {
+                  id: "r",
+                  providerId: pluginId,
+                  accountKey: "account",
+                  scope: { hostId: "host_1", kind: "host" },
+                },
+              ],
+            }
+          : {
+              observedAt: Date.now(),
+              usage: {
+                status: "ok",
+                windows: [
+                  {
+                    id: "week",
+                    usedPercent: pluginId === "codex" ? 29 : 100,
+                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                  },
+                ],
+              },
+            },
+    },
+  });
+  task.threadId = null;
+  task.state = "queued";
+  task.model = "claude-fable-5-2";
+  task.handover = {
+    brief: "Keep the owner's edits. Read before any write.",
+    projectId: "proj_personal",
+    environmentId: "env_1",
+  };
+  await rt.spawnWorker("s", task);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  expect(JSON.stringify(calls.spawn[0]?.input)).toContain("Read before any write.");
+});
+test("provider authentication takes priority over credit text and does not book quota", async () => {
+  const { reduceTurns } = await import("./turns.ts");
+  const { classifyFailure } = await import("./limits.ts");
+  const scope = { kind: "turn", turnId: "a" };
+  const rows = [
+    { seq: 1, type: "turn/started", scope },
+    {
+      seq: 2,
+      type: "provider/error",
+      scope,
+      data: {
+        message: "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+      },
+    },
+    {
+      seq: 3,
+      type: "item/completed",
+      scope,
+      data: { item: { type: "agentMessage", text: noCredits.error } },
+    },
+    { seq: 4, type: "turn/completed", scope, data: { status: "failed" } },
+  ];
+  const o = reduceTurns(rows)[0]!;
+  expect(classifyFailure(o).kind).toBe("auth");
+  const generic = [
+    rows[0]!,
+    { seq: 2, type: "provider/error", scope, data: { message: "Provider error" } },
+    {
+      seq: 3,
+      type: "item/completed",
+      scope,
+      data: { item: { type: "agentMessage", text: rows[1]!.data!.message } },
+    },
+    rows[3]!,
+  ];
+  expect(reduceTurns(generic)[0]?.errorCategory).toBe("authentication");
+  expect(
+    reduceTurns([...generic.slice(0, 3), { ...rows[3]!, data: { status: "completed" } }])[0]
+      ?.status,
+  ).toBe("completed");
+  expect(
+    reduceTurns([
+      rows[0]!,
+      rows[1]!,
+      {
+        seq: 3,
+        type: "provider/error",
+        scope,
+        data: { code: "insufficient_credits", message: noCredits.error },
+      },
+      rows[3]!,
+    ])[0]?.errorCategory,
+  ).toBe("authentication");
+  const { rt, task, calls } = await setup({ status: "idle" });
+  rt.settings.fallbackChain = "claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
+  task.lastInstruction = "Inspect only. Do not edit.";
+  await outcome(rt, task, o);
+  await rt.store.run("s", () => rt.decideLimits("s"));
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  expect(JSON.stringify(calls.spawn[0]?.input)).toContain(task.lastInstruction);
+  expect(await rt.loadLimitBook()).toEqual({});
+  expect(
+    reduceTurns([
+      rows[0]!,
+      {
+        seq: 2,
+        type: "item/completed",
+        scope,
+        data: {
+          item: { type: "agentMessage", text: "Failed to authenticate: quoted in an email." },
+        },
+      },
+      { seq: 3, type: "turn/completed", scope, data: {} },
+    ])[0]?.status,
+  ).toBe("completed");
+});
+test("all booked models keep one queued worker across restart and resume only once", async () => {
+  const { rt, store, task, calls } = await setup({ status: "idle" });
+  rt.settings.fallbackChain = "claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
+  const pushes: string[] = [];
+  rt.settings.notifyResults = true;
+  task.answer = { root: "request", revision: task.revision };
+  Object.assign(rt.sdk, {
+    plugins: {
+      callRpc: async ({ method, input }: { method: string; input: { body: string } }) => {
+        if (method === "notifications.send") pushes.push(input.body);
+        return { ok: true };
+      },
+    },
+  });
+  task.threadId = null;
+  task.state = "queued";
+  const until = Date.now() + 3600000;
+  const path = `${store.root}/limits.json`;
+  await Bun.write(path, JSON.stringify({ "claude-code": until, codex: until }));
+  await rt.drain("s");
+  expect(task.state).toBe("queued");
+  expect(calls.spawn).toHaveLength(0);
+  const fresh = new Store(store.root);
+  await fresh.loadAll();
+  const next = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
+  await next.drain("s");
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]).toContain("resume automatically");
+  expect(fresh.view("s").filter((e) => e.kind === "notice")).toHaveLength(1);
+  expect(fresh.task("s", task.ref)?.brief).toBe(task.brief);
+  await Bun.write(path, JSON.stringify({ "claude-code": until }));
+  await Promise.all([fresh.run("s", () => next.drain("s")), fresh.run("s", () => next.drain("s"))]);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  const restored = fresh.task("s", task.ref)!;
+  await next.notify("s", restored, "One confirmed result", "result");
+  expect(pushes).toHaveLength(2);
+  next.dispose();
+});
+
+test("manual retry skips booked Fable, survives one Neon rejection and remembers Astra after restart", async () => {
+  const { rt, task, store, calls } = await setup({ status: "error", queuedMessageCount: 0 });
+  task.model = "claude-fable-5-2";
+  task.workerModelPin = { provider: task.provider, model: task.model, reasoning: "medium" };
+  task.state = "failed";
+  task.brief = "Reply in conversation example-42.";
+  task.instructions = ["Keep the owner's edits."];
+  task.lastInstruction = "Read back the draft before any write.";
+  rt.settings.fallbackChain =
+    "claude-code/claude-fable-5-2,acp-antigravity/gemini-4-neon,codex/gpt-6.3-astra";
+  rt.limitDecideMs = 60000;
+  await Bun.write(
+    `${store.root}/limits.json`,
+    JSON.stringify({ "claude-code": Date.now() + 3600000 }),
+  );
+  await retryTask(rt, "s", task.ref);
+  expect(calls.retry).toEqual([]);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gemini-4-neon"]);
+  await outcome(rt, task, noCredits);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gemini-4-neon", "gpt-6.3-astra"]);
+  for (const line of [task.brief, ...task.instructions, task.lastInstruction])
+    expect(JSON.stringify(calls.spawn[1]?.input)).toContain(line);
+  await outcome(rt, task, {
+    turnId: "done",
+    status: "completed",
+    text: "STATUS: done\nVerified.",
+    seq: 710,
+  });
+  await store.saveTasks("s");
+  await Bun.write(`${store.root}/limits.json`, "{}");
+  const fresh = new Store(store.root);
+  await fresh.loadAll();
+  const next = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
+  const restored = fresh.task("s", task.ref)!;
+  const { workerChoice } = await import("./tasks.ts");
+  expect(restored.workingModel?.model).toBe("gpt-6.3-astra");
+  expect((await workerChoice(next, "s", restored)).model).toBe("gpt-6.3-astra");
+  expect((await workerChoice(next, "s", restored, task.workerModelPin)).model).toBe(
+    "claude-fable-5-2",
+  );
+  expect(cards(rt).filter((x) => x.event === "result")).toHaveLength(1);
+  next.dispose();
+  rt.dispose();
+});
+
+test("14:00 sign-in failure fences cached usage across reload and resumes once after confirmed login", async () => {
+  const { rt, task, store, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
+  rt.settings.fallbackChain = "claude-code/claude-opus-5-5";
+  const pushes: string[] = [];
+  rt.settings.notifyResults = true;
+  let observedAt = Date.now() - 1000;
+  Object.assign(rt.sdk, {
+    plugins: {
+      experimental_discoverRpc: async () => [{ pluginId: task.provider }],
+      callRpc: async ({ method, input }: { method: string; input: { body: string } }) =>
+        method === "notifications.send"
+          ? { ok: true, n: pushes.push(input.body) }
+          : method.endsWith("listResources")
+            ? {
+                resources: [
+                  {
+                    id: "example",
+                    providerId: task.provider,
+                    accountKey: "test",
+                    scope: { hostId: "host_1", kind: "host" },
+                  },
+                ],
+              }
+            : {
+                observedAt,
+                usage: {
+                  status: "ok",
+                  windows: [
+                    {
+                      id: "week",
+                      usedPercent: 5,
+                      resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                    },
+                  ],
+                },
+              },
+    },
+  });
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  await outcome(rt, task, {
+    errorCategory: "authentication",
+    error: "Session expired",
+    lastText: noCredits.error,
+  });
+  expect(task.recovery?.step).toBe("park");
+  await store.saveTasks("s");
+  rt.dispose();
+  const fresh = new Store(store.root);
+  await fresh.loadAll();
+  const next = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
+  const restored = fresh.task("s", task.ref)!;
+  await next.decideLimits("s");
+  expect(calls.send).toHaveLength(0);
+  expect(calls.retry).toHaveLength(0);
+  expect(calls.spawn).toHaveLength(0);
+  expect(await next.loadLimitBook()).toEqual({});
+  const { transaction } = await import("./caseJournal.ts");
+  transaction(fresh.root, (j) => {
+    j.refresh = {};
+  });
+  await Bun.sleep(2);
+  observedAt = Date.now();
+  await Promise.all([
+    fresh.run("s", () => next.decideLimits("s")),
+    fresh.run("s", () => next.decideLimits("s")),
+  ]);
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]).toContain("Sign-in expired");
+  expect(
+    fresh.view("s").filter((e) => e.kind === "notice" && e.eventKey?.endsWith("waiting-for-model")),
+  ).toHaveLength(1);
+  expect(restored.brief).toBe(task.brief);
+  expect(restored.recovery?.step).toBe("switch");
+  expect(calls.send).toHaveLength(1);
+  next.dispose();
+});
+
+test("queued fallback waits for confirmation, then reports only one continuation", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  task.model = "claude-fable-5-2";
+  rt.settings.fallbackChain = "claude-code/claude-fable-5-2,claude-code/claude-opus-5-5";
+  Object.assign(rt.sdk.threads, {
+    send: async (a: Record<string, unknown>) => {
+      calls.send.push(a);
+      return { delivery: "queued" };
+    },
+  });
+  await outcome(rt, task, { error: "You've hit your Fable limit", errorCategory: "rate-limit" });
+  const notices = () =>
+    rt.store
+      .view("s")
+      .filter((e) => e.kind === "notice")
+      .map((e) => e.text);
+  expect(notices()).toHaveLength(1);
+  expect(notices()[0]).toContain("Waiting");
+  Object.assign(rt.sdk.threads.queuedMessages, {
+    list: async () => [{ content: calls.send[0]?.input }],
+  });
+  await rt.decideLimits("s");
+  expect(notices()).toHaveLength(1);
+  Object.assign(rt.sdk.threads.queuedMessages, { list: async () => [] });
+  Object.assign(rt.sdk.threads.events, {
+    list: async () => [
+      { seq: 6, type: "client/turn/requested", data: { input: calls.send[0]?.input } },
+    ],
+  });
+  await rt.decideLimits("s");
+  await rt.decideLimits("s");
+  expect(calls.send).toHaveLength(1);
+  expect(notices()).toHaveLength(2);
+  expect(notices()[1]).toContain("runs on");
+  await outcome(rt, task, {
+    turnId: "u2",
+    seq: 7,
+    status: "completed",
+    text: "STATUS: done\nSaved once.",
+  });
+  expect(cards(rt).map((e) => e.event)).toEqual(["result"]);
+  rt.dispose();
+});
+
+test("worker resolves a host account from getResource and rejects changed identity", async () => {
+  const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
+  rt.settings.fallbackChain = task.provider + "/" + task.model;
+  let changed = false;
+  Object.assign(rt.sdk, {
+    plugins: {
+      experimental_discoverRpc: async () => [{ pluginId: "provider-" + task.provider }],
+      callRpc: async ({ method, input }: { method: string; input: { refresh?: boolean } }) =>
+        method.endsWith("listResources")
+          ? {
+              resources: [
+                {
+                  id: "host",
+                  providerId: task.provider,
+                  accountKey: null,
+                  scope: { hostId: "host_1", kind: "host" },
+                },
+              ],
+            }
+          : {
+              accountKey: changed && !input.refresh ? "other" : "current",
+              observedAt: Date.now(),
+              usage: {
+                status: "ok",
+                windows: [
+                  {
+                    id: "week",
+                    usedPercent: 44,
+                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                  },
+                ],
+              },
+            },
+    },
+  });
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  changed = true;
+  expect(await rt.avoidBookedModel(task)).toContain("no confirmed available account");
+  rt.dispose();
 });

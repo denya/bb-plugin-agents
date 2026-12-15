@@ -257,6 +257,7 @@ test("a fresh start without where and a continuation of older work both land at 
   expect(spawns.length).toBe(before + 1);
   expect(spawns.at(-1)?.environment).toEqual(unmanaged(repo));
   expect(spawns.at(-1)?.input[0]?.text).toContain(homeBriefLine(repo));
-  expect(spawns.at(-1)?.input[0]?.text).toContain("Add one more line.");
+  expect(spawns.at(-1)?.input[0]?.text).toContain("and one more line");
+  expect(spawns.at(-1)?.input[0]?.text).not.toContain("Add one more line.");
   expect(store.task("s", "t_old001")?.threadId).not.toBe("thr_old");
 });

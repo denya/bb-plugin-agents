@@ -4,7 +4,7 @@
 
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { creditLimit } from "./credits.ts";
+import { authFailure, creditLimit } from "./credits.ts";
 
 const LIMIT =
   /\b(usage|rate)[ -]?limits?\b|\bhit your [^.\n]{0,40}\blimit\b|\bquota\b|\bresource[_ ]exhausted\b/i;
@@ -42,7 +42,7 @@ export interface FailureFacts {
 }
 
 export interface FailureClass {
-  kind: "limit" | "transient" | "other";
+  kind: "auth" | "limit" | "transient" | "other";
   /** model: only this model is at its limit (a Fable limit); account: the provider is. */
   scope: "model" | "account";
   resetsAtMs: number | null;
@@ -74,6 +74,7 @@ export function classifyFailure(f: FailureFacts): FailureClass {
       : "";
   const text = f.error ?? fromText;
   const resetsAtMs = f.blocked?.resetsAtMs ?? null;
+  if (authFailure(cat, f.error)) return { kind: "auth", scope: "account", resetsAtMs: null };
   if (creditLimit(cat, f.error, f.lastText)) return { kind: "limit", scope: "account", resetsAtMs };
   const scope = limitModelName(text) ? "model" : "account";
   if (cat === "rate-limit" && !/\boverloaded\b/i.test(text))

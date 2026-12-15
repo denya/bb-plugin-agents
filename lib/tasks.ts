@@ -59,7 +59,15 @@ import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import type { Grant } from "./grants.ts";
 import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
-import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
+import {
+  conversationLanguage,
+  correspondence,
+  detectLanguage,
+  languageOf,
+  REPLY_CHECK_HEADER,
+  replyCheck,
+  replyLanguage,
+} from "./language.ts";
 import {
   findMatter,
   hideMatterThread,
@@ -136,6 +144,7 @@ import {
   recentWorkerDialogue,
   verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
+  withoutBackground,
   workerBackground,
   workerPlanHost,
 } from "./workBrief.ts";
@@ -572,12 +581,27 @@ function requireWorkInstruction(text: string, ctx: HandoffContext) {
     throw new Error("Supply a work instruction when this turn has no verified user message.");
 }
 
+function replyWork(ctx: HandoffContext, note: string, title: string, prior?: Task) {
+  return (
+    !!ctx.userSource &&
+    (prior?.brief?.includes(REPLY_CHECK_HEADER) ||
+      correspondence(
+        ctx.userSource.text,
+        ctx.shown?.text,
+        note,
+        title,
+        prior?.lastInstruction ?? undefined,
+      ))
+  );
+}
+
 async function workHandoff(
   rt: Runtime,
   slug: string,
   work: {
     ref: string;
     note: string;
+    reply: boolean;
     ctx: HandoffContext;
     card?: string | undefined;
     technical: string;
@@ -588,8 +612,10 @@ async function workHandoff(
     receipt?: { task: Task; hash: string };
   },
 ) {
-  const { ref, note, ctx, card, technical, staticBackground, background, hostId } = work;
+  const { ref, ctx, card, technical, staticBackground, background, hostId } = work;
   const source = ctx.userSource;
+  // For correspondence, no desk prose crosses into the worker or the card.
+  const note = work.reply ? "" : work.note;
   const origin = behalfLine(rt, slug);
   const heading = source ? USER_INSTRUCTION_HEADING : origin;
   const primary = source ? wordsBlock(ctx) : joinWorkBlocks(note, origin);
@@ -605,9 +631,8 @@ ${fence(note, true)}`
           .get(sender.slug)
           ?.exchanges.items.find((item) => item.id === sender.exchange.id && item.to === slug)?.text
       : undefined;
-  const agentRequest = incoming
-    ? `Incoming agent request (context):\n${fence(incoming, true)}`
-    : "";
+  const agentRequest =
+    incoming && !work.reply ? `Incoming agent request (context):\n${fence(incoming, true)}` : "";
   const context = joinWorkBlocks(
     card ? "" : routing,
     card ? "" : shownBlock(ctx),
@@ -676,13 +701,20 @@ function turnCard(rt: Runtime, slug: string): string | undefined {
   return task ? cardOfTask(rt, slug, task) : undefined;
 }
 
+function resultLanguage(language: string, correspondenceText?: string) {
+  const result = `Result language: ${language}`;
+  if (!correspondenceText) return result;
+  return `${replyCheck(correspondenceText)}\nWrite the report and any report field entirely in ${language}. The email draft has its own language.\n${result}`;
+}
+
 async function briefFooter(
   rt: Runtime,
   slug: string,
   args: StartArgs,
   place: PlaceForTask | null = null,
   matterTitle: string | null = null,
-  sourceText = args.brief,
+  sourceText: string,
+  reply: boolean,
 ): Promise<string> {
   const name = rt.store.require(slug).agent.name;
   const owner = rt.settings.ownerName.replace(/[\r\n]/g, " ").trim();
@@ -754,7 +786,7 @@ async function briefFooter(
     lines.push(
       `Part of: ${Array.from(scrub(matterTitle).replace(/\s+/g, " ").trim()).slice(0, 300).join("")}`,
     );
-  lines.push(behalfLine(rt, slug, args.why));
+  lines.push(behalfLine(rt, slug, reply ? undefined : args.why));
   lines.push(authorisedLine(args.authorised, "", args.authorisedUnchecked === true));
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
@@ -764,7 +796,7 @@ async function briefFooter(
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
   // The language the user mostly writes in to this agent, not their latest message.
-  lines.push(`Result language: ${agentLanguage(rt, slug, sourceText)}`);
+  lines.push(resultLanguage(agentLanguage(rt, slug, sourceText), reply ? sourceText : undefined));
   return lines.join("\n");
 }
 
@@ -1144,9 +1176,10 @@ export async function startTask(
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
   const sourceText = ctx.userSource?.text ?? args.brief;
+  const reply = replyWork(ctx, args.brief, args.title);
   const technical = joinWorkBlocks(
     args.chain ? CHAIN_BRIEF_LINE : "",
-    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText),
+    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText, reply),
     exchange
       ? technicalDelegateOfTurn(rt, slug)
         ? delegateBriefLine(askerName, routed)
@@ -1156,6 +1189,7 @@ export async function startTask(
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
     note: args.brief.trim(),
+    reply,
     ctx,
     card: boardCard,
     technical,
@@ -1184,6 +1218,7 @@ export async function startTask(
     model: choice.model,
     modelLabel: choice.label,
     modelSource: choice.source,
+    ...(reply ? { draftLanguage: replyLanguage(sourceText) } : {}),
     ...(choice.source === "explicit"
       ? {
           workerModelPin: {
@@ -1343,6 +1378,7 @@ type WorkerChoice = {
   label: string;
   reasoning: string | null;
   source: TaskModelSource | undefined;
+  note?: string;
 };
 
 /** Exported for tests. */
@@ -1352,28 +1388,23 @@ export async function workerChoice(
   task: Task,
   override?: PendingTell["modelOverride"],
 ): Promise<WorkerChoice> {
-  const prior = task.attempts?.find(
-    (a) => a.cause === "limit" && (a.step === "restart" || a.step === "switch"),
-  );
-  const legacyPin =
-    task.modelSource === "explicit"
-      ? {
-          provider: prior?.provider ?? task.provider,
-          model: prior?.model ?? task.model,
-          reasoning: prior ? undefined : (task.reasoning ?? undefined),
-        }
-      : null;
-  // AGT-437: the picker changes the agent's worker model at any time; a work
-  // started on it keeps the model it started on (its first one, before a limit switch).
+  // Continue the accepted model, even if an earlier selection hit a limit.
+  const current = { provider: task.provider, model: task.model, reasoning: task.reasoning ?? "" };
+  const switched =
+    task.attempts?.some(
+      (a) => a.cause === "limit" && (a.step === "restart" || a.step === "switch"),
+    ) ||
+    (task.workerModelPin &&
+      (task.workerModelPin.model !== task.model || task.workerModelPin.provider !== task.provider));
   const agentPin =
-    (task.modelSource === "agent" || task.modelSource === "default") && (prior?.model ?? task.model)
-      ? {
-          provider: prior?.provider ?? task.provider,
-          model: prior?.model ?? task.model,
-          reasoning: prior ? undefined : (task.reasoning ?? undefined),
-        }
-      : null;
-  const pin = task.pick ?? task.workerModelPin ?? legacyPin ?? agentPin;
+    (task.modelSource === "agent" || task.modelSource === "default") && task.model ? current : null;
+  const pin =
+    task.workingModel ??
+    (switched && !task.strictModel
+      ? current
+      : (task.pick ??
+        task.workerModelPin ??
+        (task.modelSource === "explicit" ? current : agentPin)));
   const selected =
     override && (override.provider || override.model)
       ? override
@@ -1389,10 +1420,10 @@ export async function workerChoice(
       model: selected?.model,
       reasoning: selected?.reasoning || undefined,
     },
-    { slug },
+    { slug, requireCatalog: true },
   );
   if ("error" in choice) throw new Error(choice.error);
-  return {
+  const resolved: WorkerChoice = {
     ...choice,
     source:
       !override && task.pick
@@ -1409,6 +1440,19 @@ export async function workerChoice(
         )) ??
       choice.defaultReasoning ??
       null,
+  };
+  const candidate = { ...task, ...resolved, modelLabel: resolved.label, attempts: [] };
+  const unavailable = await rt.avoidBookedModel(candidate);
+  if (unavailable) throw new Error(unavailable);
+  return {
+    ...resolved,
+    provider: candidate.provider,
+    model: candidate.model,
+    label: candidate.modelLabel,
+    reasoning: candidate.reasoning,
+    ...(candidate.recoveryNote && candidate.recoveryNote !== task.recoveryNote
+      ? { note: candidate.recoveryNote }
+      : {}),
   };
 }
 
@@ -1478,7 +1522,9 @@ function applyWorkerChoice(
   task.model = choice.model;
   task.reasoning = choice.reasoning;
   if (choice.source) task.modelSource = choice.source;
+  if (choice.note) task.recoveryNote = choice.note;
   if (override?.provider || override?.model) {
+    delete task.workingModel;
     delete task.pick;
     task.workerModelPin = {
       provider: choice.provider,
@@ -1502,6 +1548,8 @@ async function stageWorkerContinuation(
 ): Promise<void> {
   const earlier = [
     `Earlier work ran in thread ${old}: read it for context if needed. Leave that thread intact.`,
+    withoutBackground(task.brief),
+    ...(task.instructions ?? []),
     ...(task.lastInstruction ? [`Last instruction:\n${task.lastInstruction}`] : []),
     ...(task.result ? [`Last result:\n${task.result.fullText ?? task.result.text}`] : []),
   ].join("\n");
@@ -1543,7 +1591,7 @@ async function stageWorkerContinuation(
     task.recovery = null;
     delete task.queuedTells;
     delete task.queuedTellTurns;
-    revive(task, { newThread: true, note: successorNote("provider") });
+    revive(task, { newThread: true, note: choice.note ?? successorNote("provider") });
     await rt.store.saveTasks(slug);
   } catch (err) {
     for (const key of Object.keys(task)) Reflect.deleteProperty(task, key);
@@ -1704,6 +1752,7 @@ async function tellTaskInner(
   const note = args.message.trim();
   requireWorkInstruction(note, ctx);
   const language = agentLanguage(rt, slug, ctx.userSource?.text ?? note);
+  const reply = replyWork(ctx, note, task.title, task);
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
   // A follow-up carries a ban grant only on the user's own turn or their verified words,
@@ -1873,7 +1922,7 @@ async function tellTaskInner(
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
     ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
-    `Result language: ${language}`,
+    resultLanguage(language, reply ? ctx.userSource?.text : undefined),
   ];
   if (gained)
     tail.unshift(
@@ -1895,6 +1944,7 @@ async function tellTaskInner(
     ref: task.ref,
     ctx,
     note,
+    reply,
     card,
     technical: joinWorkBlocks(args.chain ? CHAIN_BRIEF_LINE : "", tail.join("\n")),
     hostId,
@@ -1904,6 +1954,13 @@ async function tellTaskInner(
   const followup = {
     hash: tellHash,
     instruction,
+    ...(reply && ctx.userSource
+      ? {
+          draftLanguage:
+            replyLanguage(ctx.userSource.text) ??
+            (correspondence(ctx.userSource.text) ? null : task.draftLanguage),
+        }
+      : {}),
     earlier: pendingHashes,
     attachments: args.attachments ?? [],
   };
@@ -2265,6 +2322,7 @@ function rememberInstruction(task: Task, text: string) {
 function rememberFollowup(task: Task, followup: NonNullable<PendingTell["followup"]>) {
   if (followup.attachments?.length)
     task.attachments = [...new Set([...task.attachments, ...followup.attachments])];
+  if (followup.draftLanguage !== undefined) task.draftLanguage = followup.draftLanguage;
   rememberInstruction(task, followup.instruction);
   task.lastTellHash = followup.hash;
   task.lastTellEarlierHashes = followup.earlier;
@@ -3204,7 +3262,8 @@ export async function retryTask(
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
   if (
-    (task.recovery?.cause === "limit" && task.state === "running") ||
+    ((task.recovery?.cause === "limit" || task.recovery?.cause === "auth") &&
+      task.state === "running") ||
     (task.state === "queued" && task.handover) ||
     (task.state === "running" &&
       task.attempts?.some((a) => a.revision === task.revision && a.cause === "limit"))
@@ -3226,6 +3285,39 @@ export async function retryTask(
   }
   refuseIfBrowserBusy(rt, slug, task);
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
+  if (
+    (thread.status === "error" || thread.status === "idle") &&
+    !task.routine &&
+    !task.fromRoutine
+  ) {
+    if (task.pendingTell || thread.queuedMessageCount > 0) return { state: task.state };
+    const current = task.workingModel ?? task;
+    const selected = await resolveModel(
+      rt,
+      {
+        kind: task.kind,
+        where: task.where,
+        provider: current.provider,
+        model: current.model,
+        reasoning: current.reasoning || undefined,
+      },
+      { requireCatalog: true },
+    );
+    if ("error" in selected) throw new Error(selected.error);
+    const candidate = {
+      ...task,
+      provider: selected.provider,
+      model: selected.model,
+      modelLabel: selected.label,
+      reasoning: current.reasoning || null,
+      attempts: [],
+    };
+    const wait = await rt.avoidBookedModel(candidate);
+    if (wait || candidate.provider !== task.provider || candidate.model !== task.model) {
+      await rt.retryOnReserve(slug, task, candidate, wait);
+      return { state: task.state };
+    }
+  }
   if (thread.status === "error") {
     await syncSessionMode(
       rt,
@@ -3632,10 +3724,12 @@ async function startSuccessor(
       ? ["You now have the browser; refusals of it in the earlier thread no longer apply."]
       : []),
   ].join("\n");
+  const reply = replyWork(ctx, args.brief, args.title, task);
   const { text: brief } = await workHandoff(rt, slug, {
     ref: task.ref,
     ctx,
     note: args.brief.trim(),
+    reply,
     card: boardCard ?? cardOfTask(rt, slug, task),
     technical: await briefFooter(
       rt,
@@ -3644,12 +3738,17 @@ async function startSuccessor(
       place,
       task.matter.title,
       ctx.userSource?.text ?? args.brief,
+      reply,
     ),
     staticBackground: await workerBackground(rt, slug),
     background: `Earlier work (reference):\n${fence(earlier, true)}`,
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
+  if (reply && ctx.userSource)
+    task.draftLanguage =
+      replyLanguage(ctx.userSource.text) ??
+      (correspondence(ctx.userSource.text) ? null : (task.draftLanguage ?? null));
   if (boardCard) task.boardCard = boardCard;
   if (place) task.computer = { place: place.place };
   else delete task.computer;

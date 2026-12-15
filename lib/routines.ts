@@ -1517,7 +1517,28 @@ export async function fireRoutine(
       "Use Run in the Routines panel for a manual run. Send events through an approved source and signal it with routine poke.",
       "blocked",
     );
-  const existing = file.runs.find((run) => run.slot === slot && run.status !== "skipped");
+  const existing = file.runs.find((run) => {
+    if (run.slot !== slot || run.status === "skipped") return false;
+    // A fresh probe approval may replace a closed task rejected before thread creation.
+    if (
+      opts.cause === "probe" &&
+      run.cause === "probe" &&
+      run.status === "failed" &&
+      run.task &&
+      run.note?.endsWith("has no confirmed available account. No eligible fallback is available.")
+    ) {
+      const prior = rt.store.task(slug, run.task);
+      if (
+        prior?.state === "closed" &&
+        !prior.threadId &&
+        !prior.spawnTicket &&
+        !prior.attempts?.length &&
+        prior.routine?.run === run.id
+      )
+        return false;
+    }
+    return true;
+  });
   const retry =
     opts.cause === "probe" &&
     existing?.status === "failed" &&
@@ -1778,7 +1799,7 @@ async function routineBriefParts(
     "Authorised outside actions: none. You have the rights this agent has on the user's direct request: open sites, log in through the browser and 1Password, click, fill and submit forms, run scripts, use the agent's tools. Still never, without the user's yes: send a message to another person (chat, email, post, comment, invite, share), publish or make the user's data public, or delete the user's data: draft it in the result.",
     ...(r.action.brief.includes("[Case update")
       ? [
-          "For case updates, the case delivery operation in the local guide supersedes any direct thread tell instruction. Use its deliver command for every fact. Never send directly or create another thread on failure. Saved or queued does not mean processed.",
+          "For case updates, the case delivery operation in the local guide supersedes any direct thread tell instruction. Use its deliver command for every fact. Never send directly or create another thread on failure. Saved or queued does not mean processed. Register the batch's document checks before drafting, including other messages of the same case. Register all required steps even without a permanent thread. Use the case-step operation for each extraction, draft and independent validation. Only the orchestrator runs an independent validator. If no eligible executor or no verified result, report the missing step, never done or nothing. Do not repeat filing or an earlier save.",
         ]
       : []),
     r.action.caseThreads

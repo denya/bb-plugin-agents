@@ -1,4 +1,5 @@
 import { deskAudience, internalWork, reportId, reportState, taskRoot } from "./audience.ts";
+import { transaction } from "./caseJournal.ts";
 import { confirmedOwnerProposal } from "./ownerContinuation.ts";
 // The plugin runtime: everything that talks to BB through bb.sdk. Pure logic
 // lives in the sibling modules; this file sequences it inside each agent's
@@ -19,6 +20,8 @@ import { blockedEnvelope, blockedKey, takeBlocked } from "./blocked.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
+import { observe, resource, timed } from "./caseQuota.ts";
+import { caseProblem, mayResume, outstanding } from "./caseSteps.ts";
 import {
   type ChainStep,
   chainAfterRun,
@@ -55,6 +58,7 @@ import {
   threadQuestionChecker,
 } from "./delegate.ts";
 import { DESK_START_MS, deadSession, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
+import { dispatchContent } from "./dispatchContent.ts";
 import {
   ask,
   askerOfTurn,
@@ -82,7 +86,14 @@ import { lastStep, type StepRow, stepLines } from "./handover.ts";
 import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
-import { chatLabels, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
+import {
+  chatLabels,
+  conversationLanguage,
+  draftProblem,
+  draftResult,
+  expectedLanguage,
+  wrongScript,
+} from "./language.ts";
 import {
   bookLimit,
   classifyFailure,
@@ -140,7 +151,16 @@ import {
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnlyCommand.ts";
-import { quoteCut, quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
+import {
+  attemptId,
+  currentProgress,
+  quoteCut,
+  quoteOf,
+  replyLine,
+  turnOfKeys,
+  turnWork,
+  workOf,
+} from "./reply.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision } from "./reset.ts";
@@ -605,7 +625,8 @@ export function nextToStart(
   const queued = tasks
     .filter(
       (t) =>
-        (t.state === "queued" || (heldFor(t) && !deferredHeld.has(t.ref))) &&
+        !deferredHeld.has(t.ref) &&
+        (t.state === "queued" || heldFor(t)) &&
         !t.route &&
         !(t.computer && browserBusy) &&
         !(probesStopped && t.routine?.probe),
@@ -719,6 +740,7 @@ export class Runtime {
    * without this the message would say "checking delivery…" until a reload.
    */
   spawnCheckMs = 20_000;
+  stopRetryMs = 15_000;
   /** B-147: how long a limit waits for provider-retry's decision (tests set 0). */
   limitDecideMs = LIMIT_DECIDE_MS;
   /**
@@ -740,6 +762,8 @@ export class Runtime {
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
   resultChecker: ResultChecker = threadResultChecker;
+  dispatchChecker: (rt: Runtime, text: string) => Promise<string | null> = dispatchContent;
+  private readonly checkingDispatch = new Map<string, Promise<string | null>>();
   // AGT-369: install a classifier only once BB can enforce no tools and no writes.
   classify?: Classify;
   /** AGT-471 (D-090): whether the user's own words answer a question; tests put a fake here. */
@@ -1339,6 +1363,7 @@ export class Runtime {
     if (!opts.wakeRef && opts.sender.kind === "user")
       extra.push(
         "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
+        "Always pass confirmedResult on agents_task_start and agents_task_tell: copy verified findings verbatim, or pass null when there are none. Do not repeat them. Plain dispatch prose is discarded. The plugin shows them separately and supplies the actual worker status. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -1861,6 +1886,61 @@ export class Runtime {
     fd.turnPick = pick;
     this.turnActs.set(slug, { entryId: id, acted: false });
     await this.store.saveAgent(slug);
+  }
+
+  async dispatched(slug: string, ref: string, confirmedResult?: string | null) {
+    const fd = this.store.require(slug).agent.frontDesk;
+    const turn = fd.turnEntryId;
+    const task = this.store.task(slug, ref);
+    const user = turn && this.store.entry(slug, turn);
+    if (!turn || !task || !user || user.kind !== "user") return;
+    if (fd.dispatch?.turn !== turn) fd.dispatch = { turn, attempts: {} };
+    fd.dispatch.attempts[ref] = attemptId(task);
+    // Current tools always supply a result or null. Older dispatches mixed the two sources.
+    const separated = new Set(fd.dispatch.separated);
+    if (confirmedResult === undefined) separated.delete(ref);
+    else separated.add(ref);
+    fd.dispatch.separated = [...separated];
+    await this.store.saveAgent(slug);
+    if (
+      !confirmedResult ||
+      user.sender.kind !== "user" ||
+      internalWork(task, this.store.require(slug))
+    )
+      return;
+    const text = scrub(
+      maskSecrets(withoutVis(splitResultDetails(confirmedResult).text)),
+      this.titleOf(slug),
+      this.noteIdOf(slug),
+    );
+    if (!text || notForUser(text)) return;
+    const root = answerLink(task)?.root ?? turn;
+    await this.append(slug, {
+      kind: "agent",
+      audience: "user",
+      about: ref,
+      answer: { root },
+      text,
+      eventKey: `confirmed:${turn}:${root}:${textKey(text)}`,
+    });
+  }
+
+  private dispatchStop(slug: string, attempts: Record<string, string>) {
+    const refs = Object.keys(attempts);
+    if (refs.length !== 1) return;
+    const task = this.store.task(slug, refs[0]!);
+    if (
+      task?.state !== "failed" ||
+      task.failureDelivery?.revision !== task.revision ||
+      attempts[task.ref] !== attemptId(task)
+    )
+      return;
+    return this.store
+      .view(slug)
+      .find(
+        (e): e is TaskEntry =>
+          e.kind === "task" && e.event === "failed" && e.eventKey === task.failureDelivery?.key,
+      );
   }
 
   /** A changing agents_* tool succeeded in the running front-desk turn. */
@@ -3395,20 +3475,16 @@ export class Runtime {
         await this.returnShownOpen(slug, wakeKey ?? null);
       } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
-        const directAnswer = /^\s*\[\[answer\]\]\s*/.exec(o.text);
-        const ex = await this.extract(
-          slug,
-          o.text.slice(directAnswer?.[0].length ?? 0),
-          eventKey,
-          null,
-        );
+        const prefix = /^\s*\[\[(answer|reply)\]\]\s*/.exec(o.text);
+        const directAnswer = prefix?.[1] === "answer";
+        const ex = await this.extract(slug, o.text.slice(prefix?.[0].length ?? 0), eventKey, null);
         const split = splitResultDetails(ex.text);
         const mainText = scrub(split.text, this.titleOf(slug), this.noteIdOf(slug));
         const rawDetails = split.details ? cutResult(maskSecrets(split.details)) : undefined;
         const details = rawDetails
           ? scrub(rawDetails, this.titleOf(slug), this.noteIdOf(slug)) || undefined
           : undefined;
-        const text = mainText || details || "";
+        let text = mainText || details || "";
         const keptDetails = mainText ? details : undefined;
         if (text !== "") {
           // A reply to this message continues the work its turn was about.
@@ -3469,18 +3545,91 @@ export class Runtime {
                 },
                 eventKey,
               });
-          } else
-            await this.append(slug, {
-              kind: "agent",
-              ...target,
-              ...(answer ? { answer } : {}),
-              text,
-              ...(reportDetails ? { details: reportDetails } : {}),
-              ...(ex.ids.length ? { vis: ex.ids } : {}),
-              ...(about ? { about } : {}),
-              ...(answers ? { answers } : {}),
-              eventKey,
-            });
+          } else {
+            const dispatch = fd.dispatch;
+            let checked: string | null | undefined;
+            let needsCheck = false;
+            const publish = (): NewEntry | null => {
+              let link = answer;
+              if (!answers && !root && target.audience === "user" && turnId && !wakeRefOf(turnId)) {
+                const filtered = currentProgress(
+                  split.text,
+                  dispatch,
+                  turnId,
+                  record.tasks.tasks,
+                  !!prefix,
+                  checked,
+                  (title) => {
+                    const language = this.chatLanguage(slug);
+                    return `${title} · ${language === "Russian" ? "в работе" : language === "Spanish" ? "en curso" : "in progress"}`;
+                  },
+                );
+                if (filtered === null) {
+                  needsCheck = true;
+                  return null;
+                }
+                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug));
+                const stop =
+                  !prefix && dispatch?.turn === turnId
+                    ? this.dispatchStop(slug, dispatch.attempts)
+                    : undefined;
+                // The same finding may have been published before dispatch. Keep
+                // technical details on the stop instead of an empty duplicate.
+                if (
+                  stop &&
+                  text &&
+                  this.store.hasKey(
+                    slug,
+                    `confirmed:${turnId}:${stop.answer?.root ?? turnId}:${textKey(text)}`,
+                  )
+                )
+                  text = "";
+                if (stop && !text && details)
+                  return {
+                    kind: "patch",
+                    target: stop.id,
+                    set: { details: [stop.details, details].filter(Boolean).join("\n\n") },
+                    eventKey,
+                  };
+                if (stop?.answer) link = { root: stop.answer.root };
+                if (!mainText && !text && dispatch?.turn !== turnId) text = details ?? "";
+                if (!text) return null;
+              }
+              return {
+                kind: "agent",
+                ...target,
+                ...(link ? { answer: link } : {}),
+                text,
+                ...(reportDetails ? { details: reportDetails } : {}),
+                ...(ex.ids.length ? { vis: ex.ids } : {}),
+                ...(about ? { about } : {}),
+                ...(answers ? { answers } : {}),
+                eventKey,
+              };
+            };
+            let added = await this.store.append(slug, publish);
+            if (needsCheck && !this.store.hasKey(slug, eventKey)) {
+              let pending = this.checkingDispatch.get(eventKey);
+              if (!pending) {
+                const safe = maskSecrets(mainText);
+                pending = this.dispatchChecker(this, safe)
+                  .catch(() => null)
+                  .then((result) => result ?? dispatchContent(this, safe));
+                this.checkingDispatch.set(eventKey, pending);
+              }
+              checked = await this.store.outside(slug, () => pending);
+              this.checkingDispatch.delete(eventKey);
+              if (
+                this.disposed ||
+                this.store.get(slug) !== record ||
+                fd.threadId !== threadId ||
+                fd.eventCursor >= o.seq
+              )
+                return;
+              added = await this.store.append(slug, publish);
+            }
+            if (added) this.signal(slug, added.kind);
+          }
           said = withoutVis(text);
           // An answer to another agent folds to a peer row: the card keeps the content.
           card = answers ? "full" : this.wakeReplyCard(slug, wakeKey, about, said);
@@ -3492,7 +3641,13 @@ export class Runtime {
           });
           // AGT-406: a late answer to the user's own message (they may have left
           // the chat) is pushed; a quick one is read in the chat.
-          if (!answers && target.audience !== "internal" && !previous) {
+          if (
+            said &&
+            !answers &&
+            target.audience !== "internal" &&
+            !previous &&
+            (!turnId || fd.dispatch?.turn !== turnId || prefix?.[1] === "reply")
+          ) {
             if (root && target.audience === "user") {
               if (this.settings.notifyResults && !isSandbox(slug, record) && !notForUser(said)) {
                 const body = pushBody(scrub(said, this.titleOf(slug)));
@@ -3963,6 +4118,38 @@ export class Runtime {
     return conversationLanguage(own.reverse(), `${this.identityOf(slug)}\n${text}`);
   }
 
+  private prepareFailure(slug: string, task: Task, key: string) {
+    if (
+      task.state !== "failed" ||
+      task.routine ||
+      task.fromRoutine ||
+      internalWork(task, this.store.require(slug)) ||
+      task.failureDelivery?.revision === task.revision
+    )
+      return false;
+    const record = this.store.require(slug);
+    const previous = task.failureDelivery;
+    if (previous?.phase === "pending" && previous.payload && previous.mode !== "legacy") {
+      record.tasks.priorStops ??= [];
+      record.tasks.priorStops.push(previous);
+    }
+    const idempotencyKey = `${key}:stop:${task.ref}:${task.revision}`;
+    const threadId = record.agent.frontDesk.threadId;
+    task.failureDelivery = {
+      revision: task.revision,
+      key: idempotencyKey,
+      payload: {
+        title: scrub(record.agent.name).slice(0, 80),
+        body: pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
+        ...(threadId ? { threadId } : {}),
+        idempotencyKey,
+      },
+      phase: "pending",
+    };
+    task.finishedAt ??= nowIso();
+    return true;
+  }
+
   async taskEntry(
     slug: string,
     task: Task,
@@ -3982,6 +4169,28 @@ export class Runtime {
       compact?: "pending";
     } = {},
   ): Promise<TaskEntry | null> {
+    if (event === "failed" && this.prepareFailure(slug, task, key))
+      await this.store.saveTasks(slug);
+    const failure =
+      event === "failed" && task.failureDelivery?.revision === task.revision
+        ? task.failureDelivery
+        : undefined;
+    if (failure) {
+      key = failure.key;
+      const language = this.chatLanguage(slug);
+      const next =
+        language === "Russian"
+          ? "Проверьте, что уже сделано, затем нажмите «Повторить»."
+          : language === "Spanish"
+            ? "Comprueba lo que ya se hizo y pulsa Reintentar."
+            : "Check what already ran, then choose Retry.";
+      extra = {
+        ...extra,
+        text: [pushTemplate(language, "failed", task.title), extra.text || task.result?.text, next]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+    }
     // AGT-342 (D-036): a local link in the text opens the app's own origin in this chat,
     // so it becomes the path in backticks and a file link of the entry.
     if (extra.text !== undefined) {
@@ -4042,8 +4251,7 @@ export class Runtime {
     // AGT-406: a failure of the user's work is pushed once, in the chat's
     // language (work another agent asked for goes back to it, not the phone).
     // A routine's run is quiet: its third failure pauses it and that pushes.
-    if (added && event === "failed" && !task.routine && !task.fromRoutine)
-      await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
+    if (failure?.phase === "pending") await this.notify(slug, task, "", "failed");
     if (
       added &&
       END_EVENTS.has(event) &&
@@ -4272,6 +4480,12 @@ export class Runtime {
     // A thread that failed or was interrupted: told to the asking agent unless retried.
     let failedText: string | null = null;
     if (o.status === "completed") {
+      await this.confirmReplacement(slug, task);
+      task.workingModel = {
+        provider: task.provider,
+        model: task.model,
+        reasoning: task.reasoning ?? "",
+      };
       // B-072 (AGT-68): a matter's worker sets its envelope with `bb agents
       // result` and writes plain text in the thread the user reads; lines in
       // the text, when there are any, still win.
@@ -4293,7 +4507,40 @@ export class Runtime {
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
       // B-191: a probe run whose every message other work already told is quiet too.
       // AGT-211: so is any routine run whose every listed message was already told.
+      const missing =
+        task.routine &&
+        (parsed.status === "nothing" ||
+          parsed.status === "done" ||
+          parsed.status === null ||
+          !!task.routine.covered)
+          ? caseProblem(this, slug, task)
+          : null;
+      if (missing) {
+        const pending = outstanding(this, slug, task);
+        if (pending.length && task.threadId === threadId && !task.stoppedByPlugin) {
+          const due = Math.min(...pending.map((p) => p.due ?? Date.now() + 300000));
+          task.recovery = {
+            phase: "waiting",
+            step: "park",
+            cause: "case-step",
+            since: nowIso(),
+            until: new Date(Math.max(Date.now() + 20000, due)).toISOString(),
+          };
+          task.recoveryNote = missing;
+          task.eventCursor = Math.max(task.eventCursor, o.seq);
+          await this.store.saveTasks(slug);
+          this.signal(slug, "task");
+          return;
+        }
+        parsed.status = "failed";
+        parsed.text = `Не завершено / Incomplete: ${missing}`;
+        parsed.files = [];
+        delete parsed.details;
+        delete parsed.sources;
+      }
       const covered =
+        !missing &&
+        parsed.status !== "failed" &&
         !!task.routine &&
         (probeRunCovered(this, slug, task) ||
           (parsed.status === "done" &&
@@ -4314,17 +4561,36 @@ export class Runtime {
           ? taken.blocked
           : null;
       const env = blocked ? blockedEnvelope(plain, blocked, expectedLanguage(task)) : plain;
-      if (
-        !quiet &&
-        (env.status === "done" || env.status === null) &&
-        task.languageRetried !== task.revision &&
-        wrongScript(env.text, expectedLanguage(task)) &&
-        (await this.askAgainInLanguage(slug, task, expectedLanguage(task) as string))
-      ) {
-        // Not published: the worker writes it again once (plan step 4).
-        task.eventCursor = Math.max(task.eventCursor, o.seq);
-        await this.store.saveTasks(slug);
-        return;
+      if (!quiet && (env.status === "done" || env.status === null)) {
+        const reply = task.draftLanguage ? (draftResult(o.text) ?? draftResult(env.text)) : null;
+        const problem =
+          reply && task.draftLanguage ? draftProblem(reply.draft, task.draftLanguage) : null;
+        const language = expectedLanguage(task);
+        const wrongReport = wrongScript(reply?.report ?? env.text, language);
+        const correction =
+          problem ??
+          (reply && wrongReport
+            ? `Keep the draft unchanged and rewrite only the report in ${language}.`
+            : null);
+        if (
+          (problem || wrongReport) &&
+          task.languageRetried !== task.revision &&
+          (await this.askAgainInLanguage(slug, task, language, correction))
+        ) {
+          task.eventCursor = Math.max(task.eventCursor, o.seq);
+          await this.store.saveTasks(slug);
+          return;
+        }
+        if (correction) {
+          env.status = "failed";
+          env.text =
+            language === "Russian"
+              ? "Не удалось подтвердить язык черновика. Результат отклонён."
+              : correction;
+          env.files = [];
+          delete env.details;
+          delete env.sources;
+        }
       }
       if (quiet && task.routine) {
         task.routine.quiet = task.routine.report !== "always";
@@ -4597,6 +4863,7 @@ export class Runtime {
       if (await this.recoverFailed(slug, task, o)) {
         if (task.threadId === threadId) task.eventCursor = Math.max(task.eventCursor, o.seq);
         await this.store.saveTasks(slug);
+        if (task.recovery?.phase === "deciding") await this.waitForFallback(slug, task);
         return;
       }
       failWorker(task);
@@ -4797,6 +5064,7 @@ export class Runtime {
   /** Runs the effects of a taskLife transition, all in one place (B-164). */
   async runEffects(slug: string, task: Task, fx: Effects, key: string): Promise<void> {
     this.pruneTasks(slug);
+    if (fx.card?.event === "failed") this.prepareFailure(slug, task, key);
     await this.store.saveTasks(slug);
     if (fx.card) await this.taskEntry(slug, task, fx.card.event, key, { text: fx.card.text });
     if (fx.wake && (task.state === "failed" || task.state === "stopped"))
@@ -5017,6 +5285,20 @@ export class Runtime {
       });
     }
     const cls = classifyFailure(o);
+    if (cls.kind === "auth") {
+      await this.recordAuthFailure(task);
+      if (task.state === "starting") markRunning(task);
+      task.recovery = {
+        phase: "deciding",
+        cause: "auth",
+        step: "decide",
+        scope: "account",
+        since: nowIso(),
+        ...(o.retrySource ? { retrySource: o.retrySource } : {}),
+      };
+      this.timers.after(0, () => this.queue(slug, () => this.decideLimits(slug)));
+      return true;
+    }
     if (cls.kind === "limit") {
       // Booked at once, so no new work starts on it; the chain is walked after
       // provider-retry had its minute (its queued retry is then visible).
@@ -5032,7 +5314,9 @@ export class Runtime {
         scope: cls.scope,
         resetsAtMs: cls.resetsAtMs,
       };
-      this.scheduleDecision(slug);
+      if (task.creditRevision === task.revision)
+        this.timers.after(0, () => this.queue(slug, () => this.decideLimits(slug)));
+      else this.scheduleDecision(slug);
       return true;
     }
     if (cls.kind !== "transient") return false;
@@ -5088,12 +5372,20 @@ export class Runtime {
         continue;
       }
       const r = task.recovery;
-      if (r?.sendKey && r.step !== "switch") {
-        await this.continueSwitch(slug, task);
+      if (r?.sendKey && task.state === "running") {
+        if (r.step === "switch")
+          await this.switchNotice(slug, task, task.recoveryNote ?? task.model);
+        else await this.continueSwitch(slug, task);
         continue;
       }
       if (r?.phase !== "deciding" || task.state !== "running" || !task.threadId) continue;
-      if (now - Date.parse(r.since) < this.limitDecideMs) continue;
+      await this.waitForFallback(slug, task);
+      if (
+        r.cause !== "auth" &&
+        task.creditRevision !== task.revision &&
+        now - Date.parse(r.since) < this.limitDecideMs
+      )
+        continue;
       let status: string;
       try {
         const t = await this.sdk.threads.get({ threadId: task.threadId });
@@ -5107,6 +5399,7 @@ export class Runtime {
         continue;
       }
       if (status === "active") {
+        if (r.cause === "auth" || task.creditRevision === task.revision) continue;
         // provider-retry's retry runs on the same model: it keeps the work.
         task.recovery = null;
         await this.store.saveTasks(slug);
@@ -5118,6 +5411,40 @@ export class Runtime {
       });
       if (!moved) {
         task.recovery = null;
+        const waitForCredits =
+          task.creditRevision === task.revision &&
+          !task.strictModel &&
+          this.fallbackRows().length > 0;
+        if (
+          (r.cause === "auth" || waitForCredits) &&
+          !task.routine &&
+          !task.fromRoutine &&
+          !task.stoppedByPlugin
+        ) {
+          task.recovery = { ...r, phase: "waiting", step: "park" };
+          task.recoveryNote =
+            r.cause === "auth"
+              ? "Waiting for sign-in or an available fallback."
+              : "Waiting for credits or an available fallback.";
+          await this.store.saveTasks(slug);
+          await this.availabilityNotice(slug, task);
+          this.signal(slug, "task");
+          continue;
+        }
+        if (r.cause === "auth") {
+          const fx = end(
+            task,
+            "failed",
+            "Provider sign-in expired. No eligible fallback is available.",
+          );
+          await this.runEffects(
+            slug,
+            task,
+            { ...fx, wake: false },
+            `${task.ref}:${task.revision}:auth`,
+          );
+          continue;
+        }
         if (task.creditRevision === task.revision) {
           const fx = end(
             task,
@@ -5152,18 +5479,25 @@ export class Runtime {
     const threadId = task.threadId;
     if (!r?.sendKey || !threadId || task.state !== "running") return;
     if (r.step === "prepared") {
-      await this.switchNotice(slug, task, task.recoveryNote ?? task.model);
+      await this.waitForFallback(slug, task);
       if (this.disposed) return;
       r.step = "sending";
       await this.store.saveTasks(slug);
       try {
-        await this.sdk.threads.send({
+        const sent = await this.sdk.threads.send({
           threadId,
           mode: "queue-if-active",
           model: task.model,
           ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
           input: [
-            { type: "text", text: CONTINUE_ON_NEW_MODEL, mentions: [] },
+            {
+              type: "text",
+              text:
+                r.cause === "auth"
+                  ? "Sign-in restored. Resume the last request. Read back uncertain actions first and never repeat a completed write."
+                  : CONTINUE_ON_NEW_MODEL,
+              mentions: [],
+            },
             {
               type: "text",
               text: `<agents-key>${r.sendKey}</agents-key>`,
@@ -5172,6 +5506,7 @@ export class Runtime {
             },
           ],
         });
+        if (sent.delivery === "queued") return;
       } catch (err) {
         this.bb.log.warn(`fallback send unconfirmed: ${errMessage(err)}`);
         return;
@@ -5182,8 +5517,8 @@ export class Runtime {
       if (!rows || !queue) return;
       const matches = (input: unknown) =>
         Array.isArray(input) && correlationKeysOf(input).includes(r.sendKey ?? "");
+      if (queue.some((q) => matches(q.content))) return;
       if (
-        !queue.some((q) => matches(q.content)) &&
         !rows.some(
           (row) =>
             row.type === "client/turn/requested" &&
@@ -5206,6 +5541,7 @@ export class Runtime {
     } else return;
     r.step = "switch";
     await this.store.saveTasks(slug);
+    await this.switchNotice(slug, task, task.recoveryNote ?? task.model);
     this.signal(slug, "task");
   }
 
@@ -5222,14 +5558,46 @@ export class Runtime {
     }
     return true;
   }
+  private waitKey(task: Task) {
+    return `${task.ref}:${task.revision}:deciding:${task.eventCursor}`;
+  }
+
+  private async waitForFallback(slug: string, task: Task) {
+    if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
+    const eventKey = this.waitKey(task);
+    if (this.store.hasKey(slug, eventKey)) return;
+    const language = this.chatLanguage(slug);
+    const text =
+      language === "Russian"
+        ? "Жду резервную модель."
+        : language === "Spanish"
+          ? "Esperando un modelo alternativo."
+          : "Waiting for a fallback model.";
+    await this.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: `«${scrub(task.title)}»: ${text}`,
+      eventKey,
+    });
+  }
+
   private switchKey(task: Task) {
     return `${task.ref}:${task.revision}:switch:${task.attempts?.length}`;
   }
   private async switchNotice(slug: string, task: Task, note: string) {
+    if (this.store.hasKey(slug, this.switchKey(task))) return;
+    const language = this.chatLanguage(slug);
+    const model = scrub(task.modelLabel || task.model);
+    const progress =
+      language === "Russian"
+        ? `Продолжаю на модели ${model}.`
+        : language === "Spanish"
+          ? `Continúo con el modelo ${model}.`
+          : scrub(note);
     await this.append(slug, {
       kind: "notice",
       level: "info",
-      text: `«${task.title}»: ${note}`,
+      text: `«${scrub(task.title)}»: ${progress}`,
       eventKey: this.switchKey(task),
     });
   }
@@ -5260,9 +5628,11 @@ export class Runtime {
       ? ` until ${clock(cls.resetsAtMs, this.settings.routineTimezone)}`
       : "";
     if (caps.ok && rows.length > 0) {
-      const tried: Task["attempts"] = (task.attempts ?? []).filter(
-        (a) => a.revision === task.revision,
-      );
+      // After a wait only a fresh positive reading can reopen an earlier attempt.
+      const parked = task.recovery?.step === "park";
+      const tried: Task["attempts"] = parked
+        ? []
+        : (task.attempts ?? []).filter((a) => a.revision === task.revision);
       for (;;) {
         const choice = nextLink({
           task: { ...task, attempts: tried },
@@ -5277,7 +5647,10 @@ export class Runtime {
           typeof resolved === "string" ||
           isBooked(book, resolved.provider, resolved.model) ||
           tried.some((a) => a.provider === resolved.provider && a.model === resolved.model) ||
-          task.avoid?.includes(linkKey(resolved))
+          task.avoid?.includes(linkKey(resolved)) ||
+          (parked ? ["unknown", "limit", "unmetered"] : ["unknown", "limit"]).includes(
+            await this.workerAvailability(task, resolved.provider, resolved.model, book),
+          )
         ) {
           this.bb.log.info(`fallback «${task.title}»: skip ${linkKey(choice.link)}: ${resolved}`);
           // Counted as tried for this walk only (revision -1 is never capped).
@@ -5292,7 +5665,10 @@ export class Runtime {
           });
           continue;
         }
-        const note = `${task.pick ? "your pick " : ""}${from} is at its limit${until}; runs on ${resolved.label}`;
+        const note =
+          task.recovery?.cause === "auth"
+            ? `${from} needs a new sign-in; runs on ${resolved.label}`
+            : `${task.pick ? "your pick " : ""}${from} is at its limit${until}; runs on ${resolved.label}`;
         // provider-retry's own wait on the old model goes: the work moves now.
         if (!(await this.cancelRetries(threadId, queued))) return true;
         if ((await this.sdk.threads.get({ threadId })).status === "active" || this.disposed)
@@ -5326,7 +5702,8 @@ export class Runtime {
         });
       }
     }
-    if (task.creditRevision === task.revision) return !(await this.cancelRetries(threadId, queued));
+    if (task.recovery?.cause === "auth" || task.creditRevision === task.revision)
+      return !(await this.cancelRetries(threadId, queued));
     if (queued.length > 0) {
       // No model left: provider-retry's queued retry runs after the reset.
       task.recovery = { phase: "waiting", cause: "limit", step: "wait", since: nowIso() };
@@ -5366,8 +5743,90 @@ export class Runtime {
   /** B-165: parked work whose time came goes on in its own thread, on its own model. */
   private async unpark(slug: string, task: Task, now: number): Promise<void> {
     const r = task.recovery;
-    if (r?.step !== "park" || task.state !== "running" || !r.until) return;
+    if (r?.step !== "park" || task.state !== "running") return;
+    if (r.cause === "auth" || (task.creditRevision === task.revision && !r.until)) {
+      if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
+      await this.availabilityNotice(slug, task);
+      const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
+      if (
+        !thread ||
+        thread.archivedAt ||
+        thread.deletedAt ||
+        thread.status === "active" ||
+        thread.queuedMessageCount > 0
+      )
+        return;
+      if (
+        (await this.workerAvailability(
+          task,
+          task.provider,
+          task.model,
+          await this.loadLimitBook(),
+        )) === "free"
+      ) {
+        task.recovery = {
+          phase: "continuing",
+          cause: r.cause,
+          step: "prepared",
+          since: nowIso(),
+          sendKey: newTicket(),
+        };
+        task.recoveryNote =
+          r.cause === "auth"
+            ? "Sign-in restored. Continuing the same work."
+            : "Credits restored. Continuing the same work.";
+        await this.store.saveTasks(slug);
+        await this.continueSwitch(slug, task);
+      } else await this.fallBack(slug, task, { scope: "account", resetsAtMs: null });
+      return;
+    }
+    if (!r.until) return;
     if (now < Date.parse(r.until)) return;
+    if (r.cause === "case-step") {
+      if (!task.threadId || !mayResume(this, slug, task)) return;
+      const pending = outstanding(this, slug, task);
+      if (pending.length && pending.every((p) => p.route === "thread")) return;
+      const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
+      if (
+        thread?.status !== "idle" ||
+        thread.queuedMessageCount > 0 ||
+        thread.archivedAt ||
+        thread.deletedAt
+      )
+        return;
+      const account = task.hostId
+        ? await timed(resource(this, task.hostId, task.provider)).catch(() => null)
+        : null;
+      const reading = account ? await observe(this, account, task.model) : null;
+      if (
+        !reading?.q ||
+        reading.q.blocked ||
+        reading.q.until <= Date.now() ||
+        !mayResume(this, slug, task)
+      )
+        return;
+      task.recovery = null;
+      task.recoveryNote = null;
+      await this.store.saveTasks(slug);
+      await this.sendToWorker(
+        task,
+        `Resume only these incomplete steps: ${JSON.stringify(pending.filter((p) => p.route === "local"))}. If none remain, report the confirmed result. Never restart ingest or repeat filing. Reconcile any prior write, owner reply or reaction first. Use the case-step operation and current receipts.`,
+      );
+      return;
+    }
+    if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
+    if (typeof this.sdk.plugins?.experimental_discoverRpc === "function") {
+      const status = await this.workerAvailability(
+        task,
+        task.provider,
+        task.model,
+        await this.loadLimitBook(),
+      );
+      if (status === "unknown" || status === "limit") {
+        await this.fallBack(slug, task, { scope: r.scope ?? "account", resetsAtMs: null });
+        return;
+      }
+    }
     task.recovery = null;
     task.recoveryNote = "went on after the limit reset";
     await this.store.saveTasks(slug);
@@ -5384,6 +5843,20 @@ export class Runtime {
   async restartWork(slug: string, task: Task, note: string): Promise<boolean> {
     if (!task.threadId) return false;
     return this.respawn(slug, task, "access", { note, reuseEnv: true });
+  }
+
+  async retryOnReserve(slug: string, task: Task, candidate: Task, wait: string | null) {
+    task.revision += 1;
+    await this.respawn(slug, task, "limit", {
+      reuseEnv: true,
+      note: wait ?? candidate.recoveryNote ?? "Retrying on the last working model.",
+      to: {
+        provider: candidate.provider,
+        model: candidate.model,
+        label: candidate.modelLabel,
+        reasoning: candidate.reasoning,
+      },
+    });
   }
 
   /**
@@ -5445,7 +5918,7 @@ export class Runtime {
     });
     await this.store.saveTasks(slug);
     await this.store.appendLog(slug, `«${task.title}»: ${opts.note} (new thread)`);
-    if (cause === "limit") await this.switchNotice(slug, task, opts.note);
+
     if (this.disposed) return true;
     const err = await this.spawnWorker(slug, task, true);
     task.recovery = null;
@@ -5518,16 +5991,59 @@ export class Runtime {
     ].join("\n");
   }
 
-  /** Moves new work off a model booked as at its limit (no attempt is counted). */
-  private async avoidBookedModel(task: Task): Promise<void> {
-    if (task.kind === "image") return;
-    const book = await this.loadLimitBook();
-    if (!isBooked(book, task.provider, task.model)) return;
+  private async recordAuthFailure(task: Task) {
+    const host = task.hostId ?? this.primaryHostId;
+    if (!host) return;
+    const res = await timed(resource(this, host, task.provider)).catch(() => null);
+    if (res)
+      transaction(this.store.root, (j) => {
+        j.auth ??= {};
+        j.auth[res.account] = Date.now();
+      });
+  }
+
+  // Check before choosing the thread: a healthy successor must not be
+  // replaced just because the original selection was pinned.
+  private async workerAvailability(
+    task: Task,
+    provider: string,
+    model: string,
+    book: LimitBook,
+    configured = true,
+  ) {
+    if (isBooked(book, provider, model)) return "limit";
+    const host = task.hostId ?? this.primaryHostId;
+    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return "unmetered";
+    const res = await timed(resource(this, host, provider)).catch(() => null);
+    if (!res) return configured ? "unknown" : "unmetered";
+    const reading = await observe(this, res, model, true).catch(() => null);
+    if (reading && "reset" in reading && reading.reset) return "limit";
+    if (!reading?.q) return "unknown";
+    return reading.q.blocked ? "limit" : "free";
+  }
+
+  async avoidBookedModel(task: Task): Promise<string | null> {
+    if (task.kind === "image") return null;
     const rows = this.fallbackRows();
-    if (rows.length === 0) return;
+    const book = await this.loadLimitBook();
+    const configured = rows.some((row) =>
+      row.some((l) => l.provider === task.provider && (!l.model || l.model === task.model)),
+    );
+
+    const status = await this.workerAvailability(task, task.provider, task.model, book, configured);
+    if (status === "free" || status === "unmetered") {
+      if (task.recoveryNote?.endsWith("No eligible fallback is available."))
+        task.recoveryNote = null;
+      return null;
+    }
+    const until = Math.max(book[task.provider] ?? 0, book[linkKey(task)] ?? 0);
+    const reason =
+      status === "limit"
+        ? `is at its limit${until ? ` until ${clock(until, this.settings.routineTimezone)}` : ""}`
+        : "has no confirmed available account";
+    const from = task.modelLabel || task.model;
     const scope = isBooked(book, task.provider, null) ? "account" : "model";
-    const until = Math.max(book[task.provider] ?? 0, book[`${task.provider}/${task.model}`] ?? 0);
-    const tried: NonNullable<Task["attempts"]> = [...(task.attempts ?? [])];
+    const tried = (task.attempts ?? []).filter((a) => a.revision === task.revision);
     for (;;) {
       const choice = nextLink({
         task: { ...task, attempts: tried },
@@ -5535,27 +6051,38 @@ export class Runtime {
         scope,
         isBooked: (p, m) => isBooked(book, p, m),
       });
-      if (!choice.link) return;
-      const resolved = await this.resolveLink(task, choice.link);
-      if (typeof resolved === "string") {
-        tried.push({
-          threadId: null,
-          provider: choice.link.provider,
-          model: choice.link.model ?? "*",
-          cause: "limit",
-          step: "refused",
-          revision: -1,
-          at: new Date(0).toISOString(),
-        });
-        continue;
+      const link = choice.link;
+      if (!link) return `${from} ${reason}. No eligible fallback is available.`;
+      const resolved = await this.resolveLink(task, link);
+      if (
+        typeof resolved !== "string" &&
+        !task.avoid?.includes(linkKey(resolved)) &&
+        !tried.some((a) => a.provider === resolved.provider && a.model === resolved.model)
+      ) {
+        const available = await this.workerAvailability(
+          task,
+          resolved.provider,
+          resolved.model,
+          book,
+        );
+        if (available === "free" || available === "unmetered") {
+          task.recoveryNote = `${task.pick ? "your pick " : ""}${from} ${reason}; runs on ${resolved.label}`;
+          task.provider = resolved.provider;
+          task.model = resolved.model;
+          task.modelLabel = resolved.label;
+          if (link.reasoning) task.reasoning = link.reasoning;
+          return null;
+        }
       }
-      const from = task.modelLabel || task.model;
-      task.recoveryNote = `${task.pick ? "your pick " : ""}${from} is at its limit until ${clock(until, this.settings.routineTimezone)}; runs on ${resolved.label}`;
-      task.provider = resolved.provider;
-      task.model = resolved.model;
-      task.modelLabel = resolved.label;
-      if (choice.link.reasoning) task.reasoning = choice.link.reasoning;
-      return;
+      tried.push({
+        threadId: null,
+        provider: link.provider,
+        model: link.model ?? "*",
+        cause: "limit",
+        step: "refused",
+        revision: -1,
+        at: new Date(0).toISOString(),
+      });
     }
   }
 
@@ -5853,7 +6380,12 @@ export class Runtime {
    * One automatic follow-up when a result came in the wrong script: the same
    * answer again in the task's language. False when it could not be sent.
    */
-  private async askAgainInLanguage(_slug: string, task: Task, language: string): Promise<boolean> {
+  private async askAgainInLanguage(
+    _slug: string,
+    task: Task,
+    language: string | null,
+    problem: string | null,
+  ): Promise<boolean> {
     if (!task.threadId) return false;
     task.languageRetried = task.revision;
     try {
@@ -5865,7 +6397,9 @@ export class Runtime {
         input: [
           {
             type: "text",
-            text: `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
+            text: problem
+              ? `${problem} Correct the indicated field in memory, preserve signatures and quotes and return the same JSON with a ${language ?? "separate"} report. Do not write, send or repeat any action.`
+              : `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
             mentions: [],
           },
         ],
@@ -5914,6 +6448,27 @@ export class Runtime {
     if (added) await this.notify(slug, task, q.text, "needs_you");
   }
 
+  private async availabilityNotice(slug: string, task: Task) {
+    if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
+    const eventKey = `${task.ref}:${task.revision}:waiting-for-model`;
+    if (this.store.hasKey(slug, eventKey)) return;
+    const language = this.chatLanguage(slug);
+    const auth = task.recovery?.cause === "auth";
+    const title = scrub(task.title, this.titleOf(slug), this.noteIdOf(slug));
+    const text =
+      language === "Russian"
+        ? `«${title}» пока не выполнено. ${auth ? "Требуется повторный вход, доступного резерва нет." : "Сейчас нет доступной модели."} Продолжу автоматически, когда появится доступ.`
+        : language === "Spanish"
+          ? `«${title}» está pendiente. ${auth ? "La sesión caducó y no hay alternativa disponible." : "No hay modelos disponibles."} Continuaré automáticamente cuando haya acceso.`
+          : `“${title}” is pending. ${auth ? "Sign-in expired and no fallback is available." : "No model is available."} I’ll resume automatically when access returns.`;
+    const waiting = this.store.view(slug).find((e) => e.eventKey === this.waitKey(task));
+    if (waiting?.kind === "notice" && !waiting.settled)
+      await this.store.patch(slug, waiting.id, { settled: true });
+    const added = await this.appendEntry(slug, { kind: "notice", level: "info", text, eventKey });
+    // A waiting alert must not consume the eventual answer's push key.
+    if (added) await this.notify(slug, task, text, "waiting", { key: `${slug}:${eventKey}` });
+  }
+
   /**
    * Every push to the user's phone goes through here (tests count the calls).
    * AGT-406: a push only for the user, in words they were already told (the
@@ -5924,9 +6479,29 @@ export class Runtime {
     slug: string,
     task: Task,
     text: string,
-    kind: "result" | "review" | "needs_you" | "failed",
+    kind: "result" | "review" | "needs_you" | "failed" | "waiting",
     opts: { key?: string; template?: PushTemplate } = {},
   ): Promise<void> {
+    if (kind === "failed" && task.failureDelivery?.revision === task.revision) {
+      const delivery = task.failureDelivery;
+      if (delivery.phase !== "pending") return;
+      if (
+        !this.settings.notifyResults ||
+        internalWork(task, this.store.require(slug)) ||
+        isSandbox(slug, this.store.get(slug))
+      ) {
+        delivery.phase = "skipped";
+        await this.store.saveTasks(slug);
+        return;
+      }
+      if (this.disposed) return;
+      await this.sendPush(
+        slug,
+        delivery,
+        pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
+      );
+      return;
+    }
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
     // B-144: a result of work another agent asked for goes back to that agent
     // (the exchange return), not to the user's phone. A question the user must
@@ -5941,7 +6516,7 @@ export class Runtime {
     if (!body) return;
     await this.sendPush(
       slug,
-      (kind !== "needs_you" && answerLink(task)
+      (kind !== "needs_you" && kind !== "waiting" && answerLink(task)
         ? `${slug}:answer:${answerLink(task)?.root}`
         : opts.key) ??
         `${slug}:${task.ref}:${task.revision}:${kind}:${task.needsYou?.since ?? task.finishedAt ?? ""}:${textKey(body)}`,
@@ -5960,12 +6535,68 @@ export class Runtime {
     if (body) await this.sendPush(slug, key, body);
   }
 
+  private async recoverStops(slug: string): Promise<void> {
+    const record = this.store.get(slug);
+    if (!record || this.disposed) return;
+    const prior = record.tasks.priorStops;
+    if (prior?.length) {
+      for (const stop of prior)
+        if (
+          stop.phase === "pending" &&
+          stop.payload &&
+          this.settings.notifyResults &&
+          !isSandbox(slug, record)
+        )
+          await this.sendPush(slug, stop, stop.payload.body);
+      if (prior.some((stop) => stop.phase !== "pending")) {
+        record.tasks.priorStops = prior.filter((stop) => stop.phase === "pending");
+        await this.store.saveTasks(slug);
+      }
+    }
+    for (const task of record.tasks.tasks) {
+      const delivery = task.failureDelivery;
+      if (delivery?.phase !== "pending") continue;
+      if (task.state === "failed" && delivery.revision === task.revision) {
+        if (this.store.hasKey(slug, delivery.key)) await this.notify(slug, task, "", "failed");
+        else await this.taskEntry(slug, task, "failed", delivery.key, { text: task.result?.text });
+      } else if (
+        delivery.mode !== "legacy" &&
+        delivery.payload &&
+        this.settings.notifyResults &&
+        !isSandbox(slug, record)
+      ) {
+        await this.sendPush(slug, delivery, delivery.payload.body);
+      }
+    }
+  }
+
+  private retryStops(slug: string): void {
+    if (this.disposed || this.timers.has("stopRetry", slug)) return;
+    this.timers.set("stopRetry", slug, this.stopRetryMs, () => {
+      if (this.disposed) return;
+      void this.store
+        .run(slug, () => this.recoverStops(slug))
+        .catch((err) => {
+          this.bb.log.warn(`stop retry failed for ${slug}: ${errMessage(err)}`);
+          this.retryStops(slug);
+        });
+    });
+  }
+
+  private readonly sendingStops = new WeakSet<NonNullable<Task["failureDelivery"]>>();
+
   /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
-  private async sendPush(slug: string, key: string, body: string): Promise<boolean> {
+  private async sendPush(
+    slug: string,
+    key: string | NonNullable<Task["failureDelivery"]>,
+    body: string,
+  ): Promise<boolean> {
     const record = this.store.require(slug);
-    const state = await loadPushState(this);
-    if (!state.keys.claim(key)) return false;
-    await savePushState(this);
+    if (typeof key === "string") {
+      const state = await loadPushState(this);
+      if (!state.keys.claim(key)) return false;
+      await savePushState(this);
+    }
     const title = scrub(record.agent.name).slice(0, 80);
     const threadId = record.agent.frontDesk.threadId ?? undefined;
     const send = (withThread: boolean) =>
@@ -5975,6 +6606,90 @@ export class Runtime {
         input: { title, body, ...(withThread && threadId ? { threadId } : {}) },
         outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
       });
+    if (typeof key !== "string") {
+      if (key.phase !== "pending" || this.sendingStops.has(key)) return false;
+      this.sendingStops.add(key);
+      try {
+        const capabilities = await this.sdk.plugins
+          .callRpc({
+            pluginId: "push-notifications",
+            method: "notifications.capabilities",
+            input: {},
+            signal: AbortSignal.timeout(5000),
+            outputSchema: z.object({ idempotencyKey: z.boolean() }),
+          })
+          .catch((error: unknown) =>
+            (typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              error.code === "unknown_method") ||
+            errMessage(error) ===
+              'HTTP 404: plugin "push-notifications" has no rpc method "notifications.capabilities"'
+              ? { idempotencyKey: false }
+              : null,
+          );
+        if (this.disposed) return false;
+        if (typeof capabilities?.idempotencyKey !== "boolean") {
+          this.retryStops(slug);
+          return false;
+        }
+        if (capabilities.idempotencyKey) {
+          // An unkeyed attempt may already have reached the old BB.
+          if (key.mode === "legacy" || !key.payload) {
+            key.phase = "skipped";
+            await this.store.saveTasks(slug);
+            return false;
+          }
+          key.mode = "keyed";
+          await this.store.saveTasks(slug);
+          if (this.disposed) return false;
+          const schema = z.object({
+            ok: z.literal(true),
+            idempotencyKey: z.literal(key.key),
+            receiptId: z.string().min(1),
+          });
+          const reply = await this.sdk.plugins
+            .callRpc({
+              pluginId: "push-notifications",
+              method: "notifications.send",
+              input: key.payload,
+              signal: AbortSignal.timeout(15000),
+              outputSchema: schema,
+            })
+            .catch(() => null);
+          const receipt = schema.safeParse(reply);
+          if (!receipt.success) {
+            this.retryStops(slug);
+            return false;
+          }
+          key.receiptId = receipt.data.receiptId;
+        } else {
+          // Never downgrade an uncertain keyed request to a second, unkeyed send.
+          if (key.mode === "keyed") {
+            this.retryStops(slug);
+            return false;
+          }
+          key.mode = "legacy";
+          await this.store.saveTasks(slug);
+          if (this.disposed) return false;
+          const receipt = send(true).then(
+            () => true,
+            (err) => {
+              this.bb.log.info(`push unconfirmed: ${errMessage(err)}`);
+              return false;
+            },
+          );
+          key.phase = "submitted";
+          await this.store.saveTasks(slug);
+          if (!(await receipt)) return false;
+        }
+        key.phase = "sent";
+        await this.store.saveTasks(slug);
+        return true;
+      } finally {
+        this.sendingStops.delete(key);
+      }
+    }
     try {
       await send(true);
       return true;
@@ -6065,7 +6780,8 @@ export class Runtime {
       ...newest(done.filter((t) => !t.routine)).slice(0, 20),
       ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
     ]);
-    const kept = (t: Task) => !finished(t) || keep.has(t) || !!t.matter;
+    const kept = (t: Task) =>
+      t.failureDelivery?.phase === "pending" || !finished(t) || keep.has(t) || !!t.matter;
     const pruned = record.tasks.tasks.filter((t) => !kept(t));
     record.tasks.tasks = record.tasks.tasks.filter(kept);
     // B-113 (AGT-102): the worker thread of pruned work goes to the archive, so
@@ -6125,6 +6841,7 @@ export class Runtime {
         continue;
       }
       const err = await this.spawnWorker(slug, next, true);
+      if (next.state === "queued") deferredHeld.add(next.ref);
       if (err) {
         this.bb.log.warn(`queued task failed to start: ${err}`);
         // A routine run that could not start counts toward its failures now.
@@ -6175,7 +6892,15 @@ export class Runtime {
       return null;
     }
     // B-147: a model booked as at its limit is not started on: the next link is.
-    if (!task.handover) await this.avoidBookedModel(task);
+    const unavailable = await this.avoidBookedModel(task);
+    if (unavailable && !task.routine && !task.fromRoutine) {
+      enqueue(task);
+      task.recoveryNote = unavailable;
+      await this.store.saveTasks(slug);
+      await this.taskEntry(slug, task, "queued", `${task.ref}:${task.revision}:availability`);
+      await this.availabilityNotice(slug, task);
+      return null;
+    }
     const ticket = newTicket();
     const wasQueued = task.state === "queued";
     markStarting(task, ticket);
@@ -6184,20 +6909,22 @@ export class Runtime {
     // A routine run shows no started card: a quiet run leaves nothing.
     if (wasQueued && !task.routine && !task.handover)
       await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
-    const plan = await this.planWorker(slug, task, override);
+    const plan = unavailable ?? (await this.planWorker(slug, task, override));
     if (typeof plan === "string") {
       this.roles.dropTicket(ticket);
       // Only for the front desk's same-turn refusal: a routine counts a plan
       // refusal as an ordinary failure (a lookup blip reads like a missing project).
-      const permanent = !task.routine && !TRANSIENT_PLAN.test(plan);
+      const permanent = !unavailable && !task.routine && !TRANSIENT_PLAN.test(plan);
       startFailed(task, {
         status: "failed",
         text: plan,
         turnId: null,
         ...(permanent ? { permanent } : {}),
       });
+      const failureKey = `${task.ref}:${task.revision}:plan-failed`;
+      this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
+      await this.taskEntry(slug, task, "failed", failureKey, {
         text: plan,
       });
       await this.startFailedFor(slug, task, fromQueue, `could not start: ${plan}`);
@@ -6316,8 +7043,10 @@ export class Runtime {
         turnId: null,
         ...(permanent ? { permanent } : {}),
       });
+      const failureKey = `${task.ref}:${task.revision}:spawn-failed`;
+      this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
+      await this.taskEntry(slug, task, "failed", failureKey, {
         text: "could not start",
       });
       await this.startFailedFor(slug, task, fromQueue, "could not start");
@@ -6700,6 +7429,17 @@ export class Runtime {
     return !!task && homeMode(task.where);
   }
 
+  private async confirmReplacement(slug: string, task: Task) {
+    const attempt = task.attempts?.at(-1);
+    if (
+      attempt?.revision === task.revision &&
+      attempt.cause === "limit" &&
+      attempt.step === "restart" &&
+      task.recoveryNote
+    )
+      await this.switchNotice(slug, task, task.recoveryNote);
+  }
+
   async attachWorker(slug: string, task: Task, threadId: string): Promise<void> {
     if (task.spawnTicket) this.roles.dropTicket(task.spawnTicket);
     task.threadId = threadId;
@@ -6725,6 +7465,7 @@ export class Runtime {
         this.bb.log.warn(`show matter thread ${threadId}: ${errMessage(err)}`),
       );
     await this.store.saveTasks(slug);
+    if (task.state === "running") await this.confirmReplacement(slug, task);
     // The card for a task that started directly was written by the start tool.
     this.signal(slug, "task");
   }
@@ -6790,8 +7531,13 @@ export class Runtime {
         return;
       }
       if (task.creditRevision === task.revision && task.state === "failed") return;
+      if (task.recovery?.step === "sending") {
+        await this.continueSwitch(info.slug, task);
+        return;
+      }
       if (task.state === "starting") {
         markRunning(task);
+        await this.confirmReplacement(info.slug, task);
       } else if (task.state === "done") {
         // AGT-503: the provider wakes a finished worker on its own (a
         // background task it started has ended). Only new input reopens it.
@@ -7749,6 +8495,7 @@ export class Runtime {
       (i) => requestLive(i) && Date.now() > i.due + 10 * 60_000,
     ).length;
     if (overdue) notes.push(`${overdue} request(s) to other agents are past their deadline`);
+    await this.recoverStops(slug);
     // 4. Tasks starting without a thread.
     for (const task of record.tasks.tasks) {
       if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
@@ -7761,8 +8508,10 @@ export class Runtime {
       } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
         this.roles.dropTicket(task.spawnTicket);
         startFailed(task, { status: "failed", text: "could not start", turnId: null });
+        const failureKey = `${task.ref}:${task.revision}:not-started`;
+        this.prepareFailure(slug, task, failureKey);
         await this.store.saveTasks(slug);
-        await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
+        await this.taskEntry(slug, task, "failed", failureKey, {
           text: "could not start",
         });
         await returnForEnded(this, slug, task, "could not start");

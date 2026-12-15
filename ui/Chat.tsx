@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { cardLive, outcomeLabel } from "../lib/cardAsk.ts";
+import { chatLabels, conversationLanguage } from "../lib/chatLanguage.ts";
 import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
@@ -70,7 +71,6 @@ import {
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
-import { chatLabels, conversationLanguage } from "../lib/language.ts";
 import { deskStatusLabel, type LiveStatus } from "../lib/liveStatus.ts";
 import type { TaskView } from "../lib/ops.ts";
 import {

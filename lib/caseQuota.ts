@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { creditLimit } from "./credits.ts";
+import { type CaseState, keyFor, transaction } from "./caseJournal.ts";
+
 import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import type { Runtime } from "./runtime.ts";
@@ -16,6 +17,7 @@ const resources = z.object({
   ),
 });
 const report = z.object({
+  accountKey: z.string().nullish(),
   observedAt: z.number().nullable(),
   usage: z.object({
     status: z.string(),
@@ -101,12 +103,25 @@ export async function resource(rt: Runtime, hostId: string, provider: string) {
     (x) => x.scope.kind === "host" && x.scope.hostId === hostId && x.providerId === provider,
   );
   const res = matches.length === 1 ? matches[0] : null;
-  if (!res?.accountKey) return null;
+  if (!res) return null;
+  // Host inventory can omit the account until the provider reads usage.
+  let key = res.accountKey;
+  if (!key) {
+    const raw = await rt.sdk.plugins.callRpc({
+      pluginId,
+      method: "provider-usage.v1.getResource",
+      input: { resourceId: res.id, refresh: true },
+      outputSchema: report,
+    });
+    key = raw.accountKey ?? raw.usage.accountKey;
+    if (!key || (raw.usage.accountKey && raw.usage.accountKey !== key)) return null;
+  }
   return {
     pluginId,
     resourceId: res.id,
-    account: sha256(JSON.stringify([hostId, provider, res.accountKey])),
-    key: res.accountKey,
+    account: sha256(JSON.stringify([hostId, provider, key])),
+    key,
+    listed: !!res.accountKey,
   };
 }
 export type Resource = NonNullable<Awaited<ReturnType<typeof resource>>>;
@@ -124,7 +139,9 @@ export async function readQuota(
       input: { resourceId: res.resourceId, refresh },
       outputSchema: report,
     });
+    if (raw.accountKey && raw.accountKey !== res.key) return null;
     if (raw.usage.accountKey && raw.usage.accountKey !== res.key) return null;
+    if (!res.listed && !raw.accountKey && !raw.usage.accountKey) return null;
     const q = measurement(raw, res.account, res.pluginId, model, Date.now(), expected);
     if (q && q.observed >= after) return q;
   }
@@ -169,7 +186,7 @@ export function denial(rows: EventRowLike[], now: number) {
   for (const o of turns.reverse()) {
     if (o.status !== "failed") continue;
     const cls = classifyFailure(o);
-    if (cls.kind !== "limit" && !creditLimit(o.errorCategory, o.error, o.lastText)) continue;
+    if (cls.kind !== "limit") continue;
     const stamp = rows.find((r) => r.seq === o.seq)?.createdAt;
     const at = typeof stamp === "number" ? stamp : Date.parse(stamp ?? "");
     const observed = Number.isFinite(at) && at <= now ? at : now;
@@ -178,4 +195,76 @@ export function denial(rows: EventRowLike[], now: number) {
     return { until, observed, scope: cls.scope };
   }
   return null;
+}
+
+export async function timed<T>(call: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export async function observe(rt: Runtime, res: Resource, model: string, recheck = false) {
+  const root = rt.store.root;
+  const k = keyFor(res.account, model);
+  const now = Date.now();
+  const found = transaction(root, (j) => {
+    const q = j.cache[k];
+    const after = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
+    if (after > now) return { reset: after };
+    const freshAfter = Math.max(after, (j.auth?.[res.account] ?? -1) + 1);
+    if (!recheck && q && q.until > now && q.observed >= freshAfter && q.observed <= now)
+      return { q };
+    if ((j.refresh[res.account] ?? 0) > now) return null;
+    j.refresh[res.account] = now + 5000;
+    return { expected: q?.windows ?? [], after: freshAfter };
+  });
+  if (!found?.expected) return found;
+  const q = await timed(readQuota(rt, res, model, found.expected, found.after)).catch(() => null);
+  return transaction(root, (j) => {
+    if (j.refresh[res.account] !== now + 5000) return null;
+    if (!q || q.observed <= (j.auth?.[res.account] ?? -1)) return null;
+    delete j.refresh[res.account];
+    j.cache[k] = q;
+    if (q.blocked) {
+      const scope = q.accountBlocked ? res.account : k;
+      if ((j.book[scope]?.until ?? 0) < q.until)
+        j.book[scope] = { until: q.until, observed: q.observed, source: q.source };
+    }
+    return { q };
+  });
+}
+
+export async function caseCandidate(
+  rt: Runtime,
+  host: string,
+  mode: CaseState["mode"],
+  providers: Awaited<ReturnType<Runtime["sdk"]["providers"]["list"]>>,
+  link: import("./fallback.ts").Link,
+) {
+  const provider = providers.find((p) => p.id === link.provider && p.available);
+  if (!provider?.capabilities.permissionModes?.includes(mode)) return null;
+  const cat = await rt.sdk.providers
+    .models({ providerId: link.provider, hostId: host, preferCached: true })
+    .catch(() => null);
+  if (!cat || cat.modelLoadError) return null;
+  const choice = cat.models.find((m) =>
+    link.model ? m.model === link.model || m.id === link.model : m.isDefault,
+  );
+  if (!choice) return null;
+  const model = choice.model;
+  const reasoning = link.reasoning ?? rt.settings.defaultWorkerReasoning;
+  if (
+    reasoning &&
+    choice.supportedReasoningEfforts?.length &&
+    !choice.supportedReasoningEfforts.some((x) => x.reasoningEffort === reasoning)
+  )
+    return null;
+  return { model, reasoning };
 }

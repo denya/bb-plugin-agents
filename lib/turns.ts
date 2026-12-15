@@ -1,7 +1,7 @@
 // Turn tracker: reduces threads.events.list rows to finished
 // root-turn outcomes. Pure; the SDK paging lives in the runtime.
 
-import { creditLimit } from "./credits.ts";
+import { authFailure, creditLimit } from "./credits.ts";
 
 export interface EventRowLike {
   seq: number;
@@ -95,6 +95,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       text: string | null;
       error: string | null;
       category: string | null;
+      genericProviderError?: boolean;
       start: number | null;
       usage?: TurnUsage | null;
     }
@@ -113,13 +114,21 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     if (!turn) continue;
     if (row.type === "provider/error") {
       // A provider error the provider retries itself is not final (B-147).
-      if (data.willRetry === true) continue;
+      if (data.willRetry === true || turn.category === "authentication") continue;
       const info = rec(data.errorInfo);
       if (typeof info.category === "string") turn.category = info.category;
       const detail = typeof data.detail === "string" ? data.detail : null;
       const message = typeof data.message === "string" ? data.message : null;
       turn.error = detail ?? message ?? errorText(data) ?? turn.error;
-      if (creditLimit(info.code, detail, message, errorText(data)) || creditLimit(data.code))
+      if (/^provider error[.]?$/i.test(turn.error?.trim() ?? "")) turn.genericProviderError = true;
+      if (
+        authFailure(info.category, turn.error) ||
+        authFailure(info.code, message) ||
+        authFailure(data.code, detail) ||
+        info.httpStatusCode === 401
+      )
+        turn.category = "authentication";
+      else if (creditLimit(info.code, detail, message, errorText(data)) || creditLimit(data.code))
         turn.category = "insufficient-credits";
       continue;
     }
@@ -151,13 +160,24 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       const status = typeof data.status === "string" ? data.status : "completed";
       const info = rec(data.errorInfo ?? rec(data.error).errorInfo ?? data.error);
       const category = typeof info.category === "string" ? info.category : turn.category;
+      const auth =
+        (status === "failed" &&
+          turn.genericProviderError &&
+          /^failed to authenticate: (?:this|your) login (?:has )?reached its time limit and (?:cannot|can['’]t) be renewed[.]?(?:\s+please (?:(?:log|sign) in again|run \/login)[.]?)?$/i.test(
+            turn.text?.trim() ?? "",
+          )) ||
+        authFailure(category, errorText(data)) ||
+        authFailure(turn.category, turn.error) ||
+        authFailure(info.code, null) ||
+        authFailure(data.code, null) ||
+        info.httpStatusCode === 401;
       const credits =
         creditLimit(category, errorText(data), turn.error, turn.text) ||
         creditLimit(info.code) ||
         creditLimit(data.code);
       if (
         (status === "completed" || status === "failed") &&
-        (credits || category === "rate-limit")
+        (auth || credits || category === "rate-limit")
       ) {
         const request = rec(turnRequests(rows, turnId)[0]?.data);
         const source = request.turnRequestId ?? request.requestId;
@@ -165,8 +185,12 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           turnId,
           status: "failed",
           text: "",
-          error: credits ? "AI credit balance exhausted." : (errorText(data) ?? turn.error),
-          errorCategory: credits ? "insufficient-credits" : category,
+          error: auth
+            ? "Provider sign-in expired."
+            : credits
+              ? "AI credit balance exhausted."
+              : (errorText(data) ?? turn.error),
+          errorCategory: auth ? "authentication" : credits ? "insufficient-credits" : category,
           lastText: turn.text,
           seq: row.seq,
           ...ran,

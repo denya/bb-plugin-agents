@@ -4,8 +4,54 @@
 import type { Runtime } from "./runtime.ts";
 import { runOf } from "./turnRun.ts";
 import { splitResultDetails, withResultDetails } from "./turns.ts";
-import type { PublicEntry, ReplyQuote, ShownReply, Task, UserEntry } from "./types.ts";
+import type { FrontDesk, PublicEntry, ReplyQuote, ShownReply, Task, UserEntry } from "./types.ts";
 import { wakeRefOf } from "./wakeRef.ts";
+
+export function attemptId(task: Task) {
+  return JSON.stringify([task.revision, task.threadId, task.attempts?.length ?? 0, task.model]);
+}
+
+// Progress is a projection of the recorded attempt. Never publish the desk's
+// wording as status. null asks the caller to extract legacy facts first.
+export function currentProgress(
+  raw: string,
+  dispatch: FrontDesk["dispatch"],
+  turn: string | null | undefined,
+  tasks: Task[],
+  substantive: boolean,
+  facts: string | null | undefined,
+  running: (title: string) => string,
+) {
+  const attempts = dispatch && dispatch.turn === turn ? dispatch.attempts : {};
+  const status = (ref: string) => {
+    const task = tasks.find((t) => t.ref === ref);
+    return task &&
+      task.state === "running" &&
+      task.threadId &&
+      !task.pendingTell &&
+      !task.stoppedByPlugin &&
+      (!task.recovery || task.recovery.step === "switch") &&
+      attempts[ref] === attemptId(task)
+      ? running(task.title)
+      : "";
+  };
+  const refs = Object.keys(attempts);
+  const separated = refs.length > 0 && refs.every((ref) => dispatch?.separated?.includes(ref));
+  if (separated && !substantive) return refs.map(status).filter(Boolean).join("\n");
+  const lines = raw.split("\n");
+  const marker = /^\s*\[\[progress:(t_[a-z0-9]+)\]\]\s*/;
+  if (lines.some((line) => marker.test(line)))
+    return lines
+      .map((line) => {
+        const match = marker.exec(line);
+        return match ? status(match[1]!) : line;
+      })
+      .join("\n")
+      .trim();
+  if (substantive || !refs.length) return raw;
+  if (facts === undefined) return null;
+  return facts || refs.map(status).filter(Boolean).join("\n");
+}
 
 /** Longest quote kept on a reply and given to the front desk. */
 export const QUOTE_MAX = 300;

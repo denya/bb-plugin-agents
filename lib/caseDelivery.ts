@@ -19,7 +19,8 @@ import {
   transaction,
   update,
 } from "./caseJournal.ts";
-import { denial, type Resource, readQuota, resetDate, resource } from "./caseQuota.ts";
+import { caseCandidate, denial, observe, resetDate, resource, timed } from "./caseQuota.ts";
+import { register, runKey, stepProblem } from "./caseSteps.ts";
 import { outsideThreadCircle } from "./circles.ts";
 import { chainAfter } from "./fallback.ts";
 import { stepLines } from "./handover.ts";
@@ -41,8 +42,20 @@ import { maskSecrets } from "./scrub.ts";
 import { type EventRowLike, reduceTurns, runningTurn, TURN_EVENT_TYPES } from "./turns.ts";
 import type { Task } from "./types.ts";
 
+export const requirement = z
+  .object({
+    step: z.enum(["draft", "extract", "validate"]),
+    input: z.string().regex(/^[a-f0-9]{64}$/),
+    independent: z.literal(true).optional(),
+    preferred: z.string().optional(),
+    evidence: z.string().min(1).optional(),
+  })
+  .strict();
 const spec = z
   .object({
+    local: z.boolean().optional(),
+    steps: z.array(requirement).max(64).optional(),
+    skip: z.enum(["not-applicable", "unrelated", "no-change"]).optional(),
     caseKey: z.string().regex(/^[\w.:-]{8,128}$/),
     section: z.string().min(1),
     project: z.string().min(1),
@@ -134,6 +147,10 @@ export async function saveCaseFact(rt: Runtime, slug: string, t: Task, data: unk
     (thread.sectionId !== a.section || thread.projectId !== a.project || !liveRoot(rt, thread))
   )
     throw new Error("Case thread is not in scope.");
+  if (a.local && (thread || (!a.steps?.length && !a.skip)))
+    throw new Error("A local event needs its required steps or a reason.");
+  const steps = transaction(rt.store.root, (j) => register(j, slug, t, a, r.scopeHash));
+  if (a.local) return { state: "local", steps, action: "none" };
   const env = thread?.environmentId
     ? await rt.sdk.environments.get({ environmentId: thread.environmentId })
     : null;
@@ -142,7 +159,8 @@ export async function saveCaseFact(rt: Runtime, slug: string, t: Task, data: unk
     : null;
   const key = keyFor(a.project, a.caseKey);
   const f: Fact = {
-    id: keyFor(key, a.source, a.event, a.version),
+    id: keyFor(key, a.source, a.event, a.version, ...steps),
+    steps,
     slug,
     routine: r.id,
     scope: r.scopeHash,
@@ -174,7 +192,7 @@ export async function saveCaseFact(rt: Runtime, slug: string, t: Task, data: unk
   if (!env?.hostId || !opts) c.hold = "Missing binding or execution settings";
   if (!caseAllowed(rt, c, f, c.root))
     c.hold = "Case destination is outside this routine's approved scope.";
-  const state = enqueue(rt.store.root, key, c, f);
+  const state = enqueue(rt.store.root, key, c, f, runKey(slug, t));
   if (state === "review")
     await rt.append(slug, {
       kind: "notice",
@@ -219,47 +237,6 @@ async function live(rt: Runtime, c: CaseState, id: string) {
   return { t, opts };
 }
 
-async function timed<T>(call: Promise<T>) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      call,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), 5000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function observe(rt: Runtime, res: Resource, model: string) {
-  const root = rt.store.root;
-  const k = keyFor(res.account, model);
-  const now = Date.now();
-  const found = transaction(root, (j) => {
-    const q = j.cache[k];
-    const after = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
-    if (after > now) return { reset: after };
-    if (q && q.until > now && q.observed >= after && q.observed <= now) return { q };
-    if ((j.refresh[res.account] ?? 0) > now) return null;
-    j.refresh[res.account] = now + 5000;
-    return { expected: q?.windows ?? [], after };
-  });
-  if (!found?.expected) return found;
-  const q = await timed(readQuota(rt, res, model, found.expected, found.after)).catch(() => null);
-  return transaction(root, (j) => {
-    if (j.refresh[res.account] !== now + 5000) return null;
-    if (!q) return null;
-    delete j.refresh[res.account];
-    j.cache[k] = q;
-    if (q.blocked) {
-      const scope = q.accountBlocked ? res.account : k;
-      if ((j.book[scope]?.until ?? 0) < q.until)
-        j.book[scope] = { until: q.until, observed: q.observed, source: q.source };
-    }
-    return { q };
-  });
-}
 async function history(rt: Runtime, id: string, cursor = 0) {
   const rows = await rt.listEvents(id, cursor, [...TURN_EVENT_TYPES, "item/started"], 20000);
   if (rows.length >= 20000) throw new Error("Case history incomplete");
@@ -362,13 +339,40 @@ async function reconcile(rt: Runtime, key: string, token: string, c: CaseState, 
   );
   update(root, key, token, (s, j) => {
     if (s.generation !== f.generation || s.flight?.key !== f.key) return;
-    if (denied) s.history.push(context(rows.filter((r) => r.scope?.turnId === b.turnId)));
+    const auth = classifyFailure(o).kind === "auth";
+    if (denied || auth) s.history.push(context(rows.filter((r) => r.scope?.turnId === b.turnId)));
+    if (auth) {
+      j.auth ??= {};
+      j.auth[f.dest.account] = Date.now();
+      if (j.claims[f.dest.account] === f.key) delete j.claims[f.dest.account];
+      s.tried.push(keyFor(f.dest.provider, f.dest.model));
+      delete s.flight;
+      return;
+    }
+    const fact = s.pending[0];
+    if (!denied && fact && o.status === "completed" && stepProblem(j, fact.steps ?? [])) {
+      const missing = fact.steps?.filter((id) => !j.steps?.[id]?.receipt) ?? [];
+      if (j.claims[f.dest.account] === f.key) delete j.claims[f.dest.account];
+      delete s.flight;
+      fact.steps = missing;
+      fact.text =
+        "[Case update] Resume only the missing registered steps. Use the previous fact in this thread. Never repeat filing or an earlier write.";
+      s.due = Math.max(
+        Date.now() + 20000,
+        Math.min(...missing.map((id) => j.steps?.[id]?.due ?? Date.now() + 300000)),
+      );
+      return;
+    }
     settle(
       s,
       j,
       f,
       Date.now(),
-      denied ? "blocked" : o.status === "completed" ? "done" : "uncertain",
+      denied
+        ? "blocked"
+        : o.status === "completed" && !stepProblem(j, s.pending[0]?.steps ?? [])
+          ? "done"
+          : "uncertain",
       denied?.until,
       denied?.scope === "model",
     );
@@ -407,24 +411,9 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
   const now = Date.now();
   let unknown = false;
   for (const link of links) {
-    const provider = providers.find((p) => p.id === link.provider && p.available);
-    if (!provider?.capabilities.permissionModes?.includes(c.mode)) continue;
-    const cat = await rt.sdk.providers
-      .models({ providerId: link.provider, hostId: c.host, preferCached: true })
-      .catch(() => null);
-    if (!cat || cat.modelLoadError) continue;
-    const choice = cat.models.find((m) =>
-      link.model ? m.model === link.model || m.id === link.model : m.isDefault,
-    );
-    if (!choice) continue;
-    const model = choice.model;
-    const reasoning = link.reasoning ?? rt.settings.defaultWorkerReasoning;
-    if (
-      reasoning &&
-      choice.supportedReasoningEfforts?.length &&
-      !choice.supportedReasoningEfforts.some((x) => x.reasoningEffort === reasoning)
-    )
-      continue;
+    const candidate = await caseCandidate(rt, c.host, c.mode, providers, link);
+    if (!candidate) continue;
+    const { model, reasoning } = candidate;
     const pair = keyFor(link.provider, model);
     if (seen.has(pair)) continue;
     seen.add(pair);
@@ -574,10 +563,29 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
       return f;
     });
     if (!flight) return;
+    const requirements = fact.steps?.length
+      ? transaction(root, (j) =>
+          fact.steps?.map((id) => ({
+            id,
+            step: j.steps?.[id]?.step,
+            input: j.steps?.[id]?.input,
+            source: fact.source,
+            event: j.steps?.[id]?.event,
+          })),
+        )
+      : [];
     const input = [
       {
         type: "text" as const,
-        text: [guidance, proof, fact.text, `<case-attempt>${flight.key}</case-attempt>`]
+        text: [
+          guidance,
+          proof,
+          fact.text,
+          fact.steps?.length
+            ? `Mandatory steps: ${JSON.stringify(requirements)}. The registered evidence is held by the orchestrator. Use bb agents routine case-step --file for each as in the case guide. Do not publish or report completion without the receipts.`
+            : "",
+          `<case-attempt>${flight.key}</case-attempt>`,
+        ]
           .filter(Boolean)
           .join("\n\n"),
         mentions: [] as [],

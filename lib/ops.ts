@@ -1130,7 +1130,14 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     kind: t.kind,
     modelLabel: t.modelLabel,
     modelSource: t.modelSource ?? null,
-    recoveryNote: OPEN_STATES.includes(t.state) ? (t.recoveryNote ?? null) : null,
+    recoveryNote:
+      OPEN_STATES.includes(t.state) &&
+      !(
+        (t.recovery?.sendKey && t.recovery.step !== "switch") ||
+        (t.state !== "running" && t.attempts?.at(-1)?.step === "restart")
+      )
+        ? (t.recoveryNote ?? null)
+        : null,
     queued: OPEN_STATES.includes(t.state) ? (t.queuedTells ?? null) : null,
     whereLabel: whereLabel(t, (id) => rt.projectName(id)),
     createdAt: t.createdAt,

@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ApprovalDetail } from "../lib/approvalFormat.ts";
-import type { chatLabels } from "../lib/language.ts";
+import type { chatLabels } from "../lib/chatLanguage.ts";
 import type { ChoiceView } from "../lib/types.ts";
 import { timeLabel } from "./format.ts";
 

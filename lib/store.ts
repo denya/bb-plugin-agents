@@ -984,8 +984,10 @@ export class Store {
    * check, file write and the in-memory line are one step per agent, on a
    * chain of their own (not `run`, which callers already hold).
    */
-  append(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
+  append(slug: string, input: NewEntry | (() => NewEntry | null)): Promise<ChatEntry | null> {
     const work = async (): Promise<ChatEntry | null> => {
+      const entry = typeof input === "function" ? input() : input;
+      if (!entry) return null;
       const record = this.require(slug);
       if (entry.eventKey && record.keys.has(entry.eventKey)) return null;
       const full = {

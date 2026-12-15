@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-agents",
-  "version": "0.10.4",
+  "version": "0.10.4-beta.12",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -81,6 +81,7 @@
     "@radix-ui/react-slot": "^1.5.0",
     "@tanstack/react-virtual": "3.14.32",
     "cron-parser": "^5.5.0",
+    "eld": "2.1.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {

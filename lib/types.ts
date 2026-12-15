@@ -45,6 +45,7 @@ export interface FrontDesk {
   /** The user entry (or wake key) whose turn runs now, and its pick. */
   turnEntryId: string | null;
   turnPick: ModelPick | null;
+  dispatch?: { turn: string; attempts: Record<string, string>; separated?: string[] };
   /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
   /** Actual model and durable dispatch intent for this entry or wake. */
@@ -428,6 +429,8 @@ export interface Task {
   modelSource?: TaskModelSource;
   /** Explicit choice for this work, separate from the model of its last attempt. */
   workerModelPin?: Omit<ModelPick, "label">;
+  /** Last completed worker turn, independent of the requested model. */
+  workingModel?: Omit<ModelPick, "label">;
   reasoning: string | null;
   where: Where;
   /**
@@ -566,6 +569,8 @@ export interface Task {
   lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
+  /** Expected language of newly composed correspondence, independent of the report. */
+  draftLanguage?: "English" | "Spanish" | null;
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
   languageRetried?: number;
   revision: number;
@@ -586,6 +591,15 @@ export interface Task {
    * a model switch), saved before the SDK call. The caps count these.
    */
   attempts?: Attempt[];
+  /** A keyed stop remains pending until BB confirms durable acceptance. */
+  failureDelivery?: {
+    revision: number;
+    key: string;
+    phase: "pending" | "submitted" | "sent" | "skipped";
+    payload?: { title: string; body: string; threadId?: string; idempotencyKey: string };
+    mode?: "legacy" | "keyed";
+    receiptId?: string;
+  };
   /** B-146: a recovery in progress; its late events are expected, not an end. */
   recovery?: Recovery | null;
   creditRevision?: number;
@@ -615,6 +629,8 @@ export interface Task {
 }
 
 export type RecoveryCause =
+  | "auth"
+  | "case-step"
   | "limit"
   | "transient"
   | "error"
@@ -654,6 +670,7 @@ export interface Recovery {
 }
 
 export interface TasksJson {
+  priorStops?: NonNullable<Task["failureDelivery"]>[];
   schema: 1;
   tasks: Task[];
 }
@@ -1676,7 +1693,13 @@ export interface PendingTell {
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;
   modelOverride?: { provider?: string; model?: string; reasoning?: string };
-  followup?: { hash: string; instruction: string; earlier?: string[]; attachments?: string[] };
+  followup?: {
+    hash: string;
+    instruction: string;
+    draftLanguage?: Task["draftLanguage"];
+    earlier?: string[];
+    attachments?: string[];
+  };
   /** Authority captured from the originating turn while the old one still runs. */
   instruction?: {
     turn: string | null;

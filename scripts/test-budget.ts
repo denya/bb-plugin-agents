@@ -119,7 +119,29 @@ import { testPlan } from "./test-area.ts";
 // ownership, actionable choices and a two-branch summary with a late correction.
 // AGT-543: +6 for both completion orders, wake, actions, routine isolation and replay.
 // AGT-543: +2 for partial overlap and distinct versions, links and file targets.
-const TEST_CEILING = 1936;
+// AGT-534 v2.1: +8 for routing, strict model, local steps, read-back, owner races, isolated checks, limits and false success.
+// AGT-534 review: +4 for lost writes, reuse, rejected launches and validation dependencies.
+// AGT-545: +5 for language provenance, writer admission, auth and durable continuation.
+// AGT-545: manual retry across three providers and confirmed sign-in after restart.
+// AGT-534: +4 for stale plans, sibling validation, independent replies and routed queue order.
+// AGT-546: +6 for publication order, mixed replies, delivery restart and fallback confirmation.
+// AGT-534: +1 for revoked independence before and after draft preparation, including restart.
+// AGT-545: one cross-agent correspondence test with two card hops and a follow-up.
+// AGT-546: +1 for unmarked facts and technical details after a failed dispatch.
+// AGT-545: +1 for owner-selected greetings and closings with preserved quoted text.
+// AGT-546: +2 for rejected content labels and the receiver's crash boundary.
+// AGT-545: nested correspondence and short owner requests through START and TELL.
+// AGT-546: +1 for confirmed facts delivered independently of the worker.
+// AGT-548: +3 for keyed recovery, legacy upgrade and overlapping revisions.
+// AGT-545: inline and ambiguous correspondence through START and TELL.
+// AGT-548: recover after a transient capability failure without restarting.
+// AGT-545: rejected draft replay before publication.
+// AGT-546: checker outage with and without a previously published fact.
+// AGT-546: 20 restored utterances, with and without details, independent of the model.
+// AGT-545: phrase-level English/Spanish evidence and ambiguous tokens.
+// AGT-546: field provenance across restart, unmarked observations and passive status verdicts.
+// AGT-546: both event orders across START/TELL, silent/progress and checker availability.
+const TEST_CEILING = 1986;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
