@@ -156,6 +156,7 @@ export type PromptOutcome =
       ms: number;
       noModel?: true;
       limit?: ReturnType<typeof classifyFailure>;
+      notStarted?: boolean;
     }
   | { tool: string; model: string; ms: number };
 
@@ -187,20 +188,33 @@ export async function runPrompt(
   const ms = () => Date.now() - start;
   // Over the cap the check waits for a free slot; that is not an outage.
   while (checksInUse >= s.verifierConcurrency) {
-    if (Date.now() > deadline) return { outage: "too many checks at once", model, ms: ms() };
+    if (Date.now() > deadline)
+      return {
+        outage: "too many checks at once",
+        model,
+        ms: ms(),
+        ...(pick ? { notStarted: true } : {}),
+      };
     await sleep(200);
   }
   checksInUse += 1;
   let threadId: string | null = null;
+  let requested = false;
   try {
     // After a reload the ids are set only once something needed them.
     await rt.ensureContext().catch(() => undefined);
     if (!rt.personalProjectId || !rt.primaryHostId)
-      return { outage: "no personal project", model, ms: ms() };
+      return {
+        outage: "no personal project",
+        model,
+        ms: ms(),
+        ...(pick ? { notStarted: true } : {}),
+      };
     // The check only reads its prompt; the provider's own mode follows accept-edits.
     const fit = await spawnModeFor(rt, s.verifierProvider, s.verifierModel, "accept-edits");
     if (pick && ("error" in fit || fit.permissionMode !== "accept-edits"))
-      return { outage: "no isolated execution mode", model, ms: ms() };
+      return { outage: "no isolated execution mode", model, ms: ms(), notStarted: true };
+    requested = true;
     const thread = await rt.sdk.threads.spawn({
       projectId: rt.personalProjectId,
       environment: {
@@ -252,11 +266,16 @@ export async function runPrompt(
     return { outage: `no answer in ${timeoutSec} s`, model, ms: ms() };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const status = (err as { status?: number } | null)?.status;
+    const rejected =
+      !threadId &&
+      (!requested || (!!status && status >= 400 && status < 500 && ![408, 409].includes(status)));
+
     return {
       outage: cut(scrub(msg), 120) || "it could not start",
       model,
       ms: ms(),
-      ...(pick ? { limit: classifyFailure({ error: msg }) } : {}),
+      ...(pick && rejected ? { notStarted: true, limit: classifyFailure({ error: msg }) } : {}),
     };
   } finally {
     checksInUse -= 1;

@@ -343,3 +343,91 @@ test("strict model and a mismatched input cannot start an alternative executor",
   expect((await w.act({ id, phase: "run", evidence })).state).toBe("pending");
   expect(w.calls).toHaveLength(0);
 });
+
+test("a crash before the write allows only a reconciled retry of the identical plan", async () => {
+  const w = await setup();
+  const id = await w.register();
+  await w.act({ id, phase: "prepare", live: live(1), evidence });
+  expect((await w.act({ id, phase: "write", live: live(2), plan })).state).toBe("write");
+  const rt = new Runtime(w.rt.bb, w.rt.store, w.rt.roles, w.rt.settings);
+  const retry = { decision: "write", reason: "recorded_write_retry", expected: plan.expected };
+  const write = (n: number, expected = plan.expected) =>
+    w.act({ id, phase: "write", live: live(n), plan: { ...retry, expected } }, w.runner, rt);
+  expect((await write(3)).state).toBe("reconcile");
+  expect((await w.act({ id, phase: "readback", live: live(4) }, w.runner, rt)).state).toBe(
+    "retry-plan",
+  );
+  expect((await write(5, "changed")).state).toBe("reconcile");
+  expect((await write(6)).state).toBe("write");
+  expect((await write(7)).state).toBe("reconcile");
+  expect(
+    (await w.act({ id, phase: "readback", live: live(8, plan.expected) }, w.runner, rt)).state,
+  ).toBe("confirmed");
+});
+test("plan-draft reuse has no before field and preserves the exact live text", async () => {
+  const w = await setup();
+  const id = await w.register();
+  const slot = "existing text\n";
+  await w.act({ id, phase: "prepare", live: live(1, slot), evidence });
+  const reuse = { decision: "reuse", reason: "already_present", expected: slot };
+  expect(
+    (
+      await w.act({
+        id,
+        phase: "write",
+        live: live(2, slot),
+        plan: { ...reuse, expected: "changed" },
+      })
+    ).state,
+  ).toBe("reconcile");
+  expect((await w.act({ id, phase: "write", live: live(3, slot), plan: reuse })).state).toBe(
+    "confirmed",
+  );
+});
+test("a definite rejection before validation moves once, an unknown launch is never duplicated", async () => {
+  const w = await setup(0);
+  const id = await w.register("validate");
+  const { runPrompt } = await import("./verify.ts");
+  let attempts = 0;
+  Object.assign(w.rt.sdk.threads, {
+    spawn: async () => {
+      attempts++;
+      throw Object.assign(new Error("unsupported execution mode"), { status: 400 });
+    },
+  });
+  const invoke: typeof runPrompt = (...args) =>
+    args[3]?.provider === "claude-code" ? runPrompt(...args) : w.runner(...args);
+  expect((await w.act({ id, phase: "run", evidence }, invoke)).state).toBe("confirmed");
+  expect(attempts).toBe(1);
+  expect(w.calls).toEqual([models[1]!]);
+  const other = await setup(0);
+  const next = await other.register("validate");
+  Object.assign(other.rt.sdk.threads, {
+    spawn: async () => {
+      attempts++;
+      throw new Error("transport lost reply");
+    },
+  });
+  const cmd = { id: next, phase: "run", evidence };
+  expect((await other.act(cmd, invoke)).state).toBe("pending");
+  expect((await other.act(cmd, invoke)).state).toBe("pending");
+  expect(attempts).toBe(2);
+  expect(w.calls).toHaveLength(1);
+});
+test("a dependent draft waits for independent validation and rechecks the input version before write", async () => {
+  const w = await setup();
+  const did = await w.register();
+  const vid = await w.register("validate", "version one");
+  const prepare = (n: number) => w.act({ id: did, phase: "prepare", live: live(n), evidence });
+  expect((await prepare(1)).state).toBe("pending");
+  expect(w.calls).toHaveLength(0);
+  expect((await w.act({ id: vid, phase: "run", evidence: "version one" })).state).toBe("confirmed");
+  expect((await prepare(2)).state).toBe("prepare-here");
+  await w.register("validate", "version two");
+  expect((await w.act({ id: did, phase: "write", plan, live: live(3) })).state).toBe("pending");
+  expect(
+    (await w.act({ id: did, phase: "prepare", evidence, live: { ...live(4), answered: true } }))
+      .state,
+  ).toBe("confirmed");
+  expect(caseProblem(w.rt, "s", w.t)).toContain("validate");
+});

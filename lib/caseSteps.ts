@@ -41,6 +41,8 @@ export type StepRecord = Need & {
   result?: string;
   baseline?: string;
   expected?: string;
+  retryWrite?: boolean;
+  validators?: string[];
   observed?: number;
   preparedBy?: string;
 };
@@ -65,8 +67,12 @@ const action = z
     evidence: z.string().min(1).optional(),
     plan: z
       .object({
-        before: z.string(),
-        expected: z.string().trim().min(1),
+        before: z.string().optional(),
+        reason: z.string().optional(),
+        expected: z
+          .string()
+          .min(1)
+          .refine((t) => !!t.trim()),
         decision: z.enum(["write", "replace", "prepend", "reuse"]),
       })
       .optional(),
@@ -131,6 +137,19 @@ export function register(
       ...ids,
     ]),
   ];
+  const group = j.runs[run][event].filter((id) => j.steps?.[id]?.path === path);
+  const validators = group.filter((id) => j.steps?.[id]?.step === "validate");
+  for (const id of group) {
+    const s = j.steps[id]!;
+    if (s.step !== "draft" || !validators.length) continue;
+    if (s.validators && validators.some((v) => !s.validators?.includes(v))) {
+      delete s.preparedBy;
+      delete s.result;
+      delete s.model;
+      delete s.baseline;
+    }
+    s.validators = validators;
+  }
   return ids;
 }
 export function stepProblem(j: Journal, ids: string[]) {
@@ -200,9 +219,27 @@ function draft(s: StepRecord, a: z.infer<typeof action>, caller: string) {
     };
     return "confirmed";
   }
-  if (s.expected || (s.ticket && a.phase === "write")) return "reconcile";
   if (!live.current) return "question changed";
   const baseline = keyFor(hash, live.journal);
+  if (s.expected) {
+    if (s.baseline !== baseline) return "reconcile";
+    // A lost ACK can authorize another write only after an unchanged live read and a fresh retry plan.
+    if (a.phase === "readback") {
+      s.retryWrite = true;
+      return "retry-plan";
+    }
+    if (
+      !s.retryWrite ||
+      a.phase !== "write" ||
+      a.plan?.reason !== "recorded_write_retry" ||
+      a.plan.decision !== "write" ||
+      sha256(a.plan.expected) !== s.expected
+    )
+      return "reconcile";
+    delete s.retryWrite;
+    return "write";
+  }
+  if (s.ticket && a.phase === "write") return "reconcile";
   if (a.phase === "prepare") {
     if (s.baseline && s.baseline !== baseline) return "reconcile";
     s.baseline = baseline;
@@ -214,7 +251,7 @@ function draft(s: StepRecord, a: z.infer<typeof action>, caller: string) {
     s.preparedBy !== caller ||
     s.baseline !== baseline ||
     !a.plan ||
-    a.plan.before !== live.slot
+    (a.plan.decision !== "reuse" && a.plan.before !== live.slot)
   )
     return "reconcile";
   if (a.plan.decision === "reuse" && a.plan.expected !== live.slot) return "reconcile";
@@ -312,7 +349,7 @@ export async function caseStep(
         throw new Error("No active case delivery.");
       return fn(s, j);
     });
-  const entry = change((s) => {
+  const entry = change((s, j) => {
     if (a.evidence && sha256(a.evidence) !== s.input)
       throw new Error("Evidence changed. Register its new version.");
     if (s.receipt) return { state: "confirmed", receipt: s.receipt, result: s.result };
@@ -322,6 +359,15 @@ export async function caseStep(
     if (s.step === "draft") {
       if (a.phase === "prepare" && !a.evidence)
         throw new Error("Draft evidence does not match the registered version.");
+      if (
+        s.validators?.length &&
+        stepProblem(j, s.validators) &&
+        !a.live?.answered &&
+        !a.live?.reacted
+      ) {
+        s.reason = "Waiting for independent validation of these inputs.";
+        return { state: "pending", reason: s.reason };
+      }
       const result = draft(s, a, caller);
       if (result !== "select") return { state: result, receipt: s.receipt };
       if (s.result) {
@@ -463,6 +509,11 @@ export async function caseStep(
       const result = change((live, j) => {
         if (j.claims[res.account] === ticket) delete j.claims[res.account];
         if (live.busy !== token) return "pending";
+        if ("outage" in out && out.notStarted && out.limit?.kind !== "limit") {
+          delete live.ticket;
+          delete live.model;
+          return "next";
+        }
         if ("outage" in out && out.limit?.kind === "limit") {
           const until = out.limit.resetsAtMs ?? Date.now() + retryMs;
           const k = out.limit.scope === "account" ? res.account : keyFor(res.account, pick.model);

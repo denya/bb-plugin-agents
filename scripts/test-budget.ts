@@ -120,7 +120,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-543: +6 for both completion orders, wake, actions, routine isolation and replay.
 // AGT-543: +2 for partial overlap and distinct versions, links and file targets.
 // AGT-534 v2.1: +8 for routing, strict model, local steps, read-back, owner races, isolated checks, limits and false success.
-const TEST_CEILING = 1944;
+// AGT-534 review: +4 for lost writes, reuse, rejected launches and validation dependencies.
+const TEST_CEILING = 1948;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
