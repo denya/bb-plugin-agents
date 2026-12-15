@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { type CaseState, keyFor, transaction } from "./caseJournal.ts";
-import { creditLimit } from "./credits.ts";
+
 import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import type { Runtime } from "./runtime.ts";
@@ -170,7 +170,7 @@ export function denial(rows: EventRowLike[], now: number) {
   for (const o of turns.reverse()) {
     if (o.status !== "failed") continue;
     const cls = classifyFailure(o);
-    if (cls.kind !== "limit" && !creditLimit(o.errorCategory, o.error, o.lastText)) continue;
+    if (cls.kind !== "limit") continue;
     const stamp = rows.find((r) => r.seq === o.seq)?.createdAt;
     const at = typeof stamp === "number" ? stamp : Date.parse(stamp ?? "");
     const observed = Number.isFinite(at) && at <= now ? at : now;
@@ -200,7 +200,11 @@ export async function observe(rt: Runtime, res: Resource, model: string) {
   const now = Date.now();
   const found = transaction(root, (j) => {
     const q = j.cache[k];
-    const after = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
+    const after = Math.max(
+      j.auth?.[res.account] ?? 0,
+      j.book[res.account]?.until ?? 0,
+      j.book[k]?.until ?? 0,
+    );
     if (after > now) return { reset: after };
     if (q && q.until > now && q.observed >= after && q.observed <= now) return { q };
     if ((j.refresh[res.account] ?? 0) > now) return null;

@@ -338,7 +338,16 @@ async function reconcile(rt: Runtime, key: string, token: string, c: CaseState, 
   );
   update(root, key, token, (s, j) => {
     if (s.generation !== f.generation || s.flight?.key !== f.key) return;
-    if (denied) s.history.push(context(rows.filter((r) => r.scope?.turnId === b.turnId)));
+    const auth = classifyFailure(o).kind === "auth";
+    if (denied || auth) s.history.push(context(rows.filter((r) => r.scope?.turnId === b.turnId)));
+    if (auth) {
+      j.auth ??= {};
+      j.auth[f.dest.account] = Date.now();
+      if (j.claims[f.dest.account] === f.key) delete j.claims[f.dest.account];
+      s.tried.push(keyFor(f.dest.provider, f.dest.model));
+      delete s.flight;
+      return;
+    }
     const fact = s.pending[0];
     if (!denied && fact && o.status === "completed" && stepProblem(j, fact.steps ?? [])) {
       const missing = fact.steps?.filter((id) => !j.steps?.[id]?.receipt) ?? [];

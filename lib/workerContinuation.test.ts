@@ -395,3 +395,29 @@ test("an old explicit pin stays put while a new model and reasoning on the same 
   });
   expect(inherited.starts).toEqual([]);
 });
+
+test("a permanent follow-up uses the successful reserve after reload and quota reset unless explicitly changed", async () => {
+  const w = await setup(true);
+  const { workerChoice } = await import("./tasks.ts");
+  Object.assign(w.task, {
+    threadId: "thr_new",
+    model: "sol",
+    provider: "codex",
+    modelLabel: "Sol",
+    workerModelPin: { provider: "claude-code", model: "old", reasoning: "medium" },
+    attempts: [
+      { provider: "claude-code", model: "old", cause: "limit", step: "restart", revision: 1 },
+    ],
+  });
+  await w.store.saveTasks("s");
+  const reloaded = new Store(w.store.root);
+  await reloaded.loadAll();
+  const t = reloaded.task("s", w.task.ref)!;
+  expect(await workerChoice(w.rt, "s", t)).toMatchObject({ provider: "codex", model: "sol" });
+  expect(
+    await workerChoice(w.rt, "s", t, { provider: "claude-code", model: "new-claude" }),
+  ).toMatchObject({ provider: "claude-code", model: "new-claude" });
+  await w.tell();
+  expect(w.starts).toHaveLength(0);
+  expect(w.sends[0]).toMatchObject({ threadId: "thr_new", model: "sol" });
+});

@@ -1,3 +1,4 @@
+import { replyRoutingNote } from "./language.ts";
 import { answerLink, assignment } from "./oneAnswer.ts";
 import { replyTargetRefusal } from "./reply.ts";
 import { showWorkCard } from "./workTitle.ts";
@@ -588,8 +589,9 @@ async function workHandoff(
     receipt?: { task: Task; hash: string };
   },
 ) {
-  const { ref, note, ctx, card, technical, staticBackground, background, hostId } = work;
+  const { ref, ctx, card, technical, staticBackground, background, hostId } = work;
   const source = ctx.userSource;
+  const note = source ? replyRoutingNote(source.text, work.note) : work.note;
   const origin = behalfLine(rt, slug);
   const heading = source ? USER_INSTRUCTION_HEADING : origin;
   const primary = source ? wordsBlock(ctx) : joinWorkBlocks(note, origin);
@@ -754,7 +756,7 @@ async function briefFooter(
     lines.push(
       `Part of: ${Array.from(scrub(matterTitle).replace(/\s+/g, " ").trim()).slice(0, 300).join("")}`,
     );
-  lines.push(behalfLine(rt, slug, args.why));
+  lines.push(behalfLine(rt, slug, args.why ? replyRoutingNote(sourceText, args.why) : args.why));
   lines.push(authorisedLine(args.authorised, "", args.authorisedUnchecked === true));
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
@@ -1352,28 +1354,22 @@ export async function workerChoice(
   task: Task,
   override?: PendingTell["modelOverride"],
 ): Promise<WorkerChoice> {
-  const prior = task.attempts?.find(
-    (a) => a.cause === "limit" && (a.step === "restart" || a.step === "switch"),
-  );
-  const legacyPin =
-    task.modelSource === "explicit"
-      ? {
-          provider: prior?.provider ?? task.provider,
-          model: prior?.model ?? task.model,
-          reasoning: prior ? undefined : (task.reasoning ?? undefined),
-        }
-      : null;
-  // AGT-437: the picker changes the agent's worker model at any time; a work
-  // started on it keeps the model it started on (its first one, before a limit switch).
+  // Continue the accepted model, even if an earlier selection hit a limit.
+  const current = { provider: task.provider, model: task.model, reasoning: task.reasoning ?? "" };
+  const switched =
+    task.attempts?.some(
+      (a) => a.cause === "limit" && (a.step === "restart" || a.step === "switch"),
+    ) ||
+    (task.workerModelPin &&
+      (task.workerModelPin.model !== task.model || task.workerModelPin.provider !== task.provider));
   const agentPin =
-    (task.modelSource === "agent" || task.modelSource === "default") && (prior?.model ?? task.model)
-      ? {
-          provider: prior?.provider ?? task.provider,
-          model: prior?.model ?? task.model,
-          reasoning: prior ? undefined : (task.reasoning ?? undefined),
-        }
-      : null;
-  const pin = task.pick ?? task.workerModelPin ?? legacyPin ?? agentPin;
+    (task.modelSource === "agent" || task.modelSource === "default") && task.model ? current : null;
+  const pin =
+    switched && !task.strictModel
+      ? current
+      : (task.pick ??
+        task.workerModelPin ??
+        (task.modelSource === "explicit" ? current : agentPin));
   const selected =
     override && (override.provider || override.model)
       ? override
@@ -1392,7 +1388,7 @@ export async function workerChoice(
     { slug },
   );
   if ("error" in choice) throw new Error(choice.error);
-  return {
+  const resolved: WorkerChoice = {
     ...choice,
     source:
       !override && task.pick
@@ -1409,6 +1405,16 @@ export async function workerChoice(
         )) ??
       choice.defaultReasoning ??
       null,
+  };
+  const candidate = { ...task, ...resolved, modelLabel: resolved.label, attempts: [] };
+  const unavailable = await rt.avoidBookedModel(candidate);
+  if (unavailable) throw new Error(unavailable);
+  return {
+    ...resolved,
+    provider: candidate.provider,
+    model: candidate.model,
+    label: candidate.modelLabel,
+    reasoning: candidate.reasoning,
   };
 }
 
@@ -3204,7 +3210,8 @@ export async function retryTask(
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
   if (
-    (task.recovery?.cause === "limit" && task.state === "running") ||
+    ((task.recovery?.cause === "limit" || task.recovery?.cause === "auth") &&
+      task.state === "running") ||
     (task.state === "queued" && task.handover) ||
     (task.state === "running" &&
       task.attempts?.some((a) => a.revision === task.revision && a.cause === "limit"))

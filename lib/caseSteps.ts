@@ -142,7 +142,7 @@ export function register(
   for (const id of group) {
     const s = j.steps[id]!;
     if (s.step !== "draft" || !validators.length) continue;
-    if (s.validators && validators.some((v) => !s.validators?.includes(v))) {
+    if (validators.some((v) => !s.validators?.includes(v))) {
       delete s.preparedBy;
       delete s.result;
       delete s.model;
@@ -471,6 +471,7 @@ export async function caseStep(
         const k = keyFor(res.account, pick.model);
         if (
           live.busy !== token ||
+          (live.validators?.length && stepProblem(j, live.validators)) ||
           (j.claims[res.account] &&
             !Object.values(j.cases).some(
               (c) =>
@@ -509,7 +510,15 @@ export async function caseStep(
       const result = change((live, j) => {
         if (j.claims[res.account] === ticket) delete j.claims[res.account];
         if (live.busy !== token) return "pending";
-        if ("outage" in out && out.notStarted && out.limit?.kind !== "limit") {
+        if (
+          "outage" in out &&
+          (out.notStarted || out.limit?.kind === "auth") &&
+          out.limit?.kind !== "limit"
+        ) {
+          if (out.limit?.kind === "auth") {
+            j.auth ??= {};
+            j.auth[res.account] = Date.now();
+          }
           delete live.ticket;
           delete live.model;
           return "next";
@@ -527,7 +536,12 @@ export async function caseStep(
           delete live.model;
           return "next";
         }
-        if ("text" in out && out.executor && accept(live, out.text, out.executor, caller)) {
+        if (
+          "text" in out &&
+          out.executor &&
+          !stepProblem(j, live.validators ?? []) &&
+          accept(live, out.text, out.executor, caller)
+        ) {
           delete live.busy;
           delete live.ticket;
           return live.receipt ? "confirmed" : "prepared";

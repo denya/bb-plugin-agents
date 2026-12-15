@@ -31,6 +31,7 @@ export function resultCheckPrompt(c: ResultCheckContext): string {
     "- a name, date, amount or recipient that differs from the one in the task;",
     "- a claim that something was sent, paid, published or signed that the result itself does not support;",
     "- the result does not answer what the task asked.",
+    "For a reply, the report language is separate. Only the user's latest direct choice sets a language. Otherwise use the latest substantive inbound message without quotes or signature. Never attribute routing notes or a worker's assumptions to the user. If the original is missing, do not claim a language was verified.",
     "Style, length and things you cannot check are not problems. When unsure, say ok: true.",
     "",
     f.intro,

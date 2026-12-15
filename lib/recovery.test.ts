@@ -911,3 +911,120 @@ test("replayed completed credit warning skips unavailable and incompatible model
   expect(cards(rt).map((c) => c.event)).toEqual(["result"]);
   expect(calls.send).toHaveLength(0);
 });
+
+test("known writer limit and empty Neon quota skip both before launch, including a handover", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  const chain = "claude-code/claude-fable-5-2,acp-antigravity/gemini-4-neon,codex/gpt-6.3-astra";
+  rt.settings.fallbackChain = chain;
+  await Bun.write(
+    `${rt.store.root}/limits.json`,
+    JSON.stringify({ "claude-code": Date.now() + 3600000 }),
+  );
+  Object.assign(rt.sdk, {
+    plugins: {
+      experimental_discoverRpc: async () => Object.keys(CATALOG).map((pluginId) => ({ pluginId })),
+      callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) =>
+        method.endsWith("listResources")
+          ? {
+              resources: [
+                {
+                  id: "r",
+                  providerId: pluginId,
+                  accountKey: "account",
+                  scope: { hostId: "host_1", kind: "host" },
+                },
+              ],
+            }
+          : {
+              observedAt: Date.now(),
+              usage: {
+                status: "ok",
+                windows: [
+                  {
+                    id: "week",
+                    usedPercent: pluginId === "codex" ? 29 : 100,
+                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                  },
+                ],
+              },
+            },
+    },
+  });
+  task.threadId = null;
+  task.state = "queued";
+  task.model = "claude-fable-5-2";
+  task.handover = {
+    brief: "Keep the owner's edits. Read before any write.",
+    projectId: "proj_personal",
+    environmentId: "env_1",
+  };
+  await rt.spawnWorker("s", task);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  expect(JSON.stringify(calls.spawn[0]?.input)).toContain("Read before any write.");
+});
+test("provider authentication takes priority over credit text and does not book quota", async () => {
+  const { reduceTurns } = await import("./turns.ts");
+  const { classifyFailure } = await import("./limits.ts");
+  const scope = { kind: "turn", turnId: "a" };
+  const rows = [
+    { seq: 1, type: "turn/started", scope },
+    {
+      seq: 2,
+      type: "provider/error",
+      scope,
+      data: {
+        message: "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+      },
+    },
+    {
+      seq: 3,
+      type: "item/completed",
+      scope,
+      data: { item: { type: "agentMessage", text: noCredits.error } },
+    },
+    { seq: 4, type: "turn/completed", scope, data: { status: "failed" } },
+  ];
+  const o = reduceTurns(rows)[0]!;
+  expect(classifyFailure(o).kind).toBe("auth");
+  const { rt, task, calls } = await setup({ status: "idle" });
+  rt.settings.fallbackChain = "claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
+  task.lastInstruction = "Inspect only. Do not edit.";
+  await outcome(rt, task, o);
+  await rt.store.run("s", () => rt.decideLimits("s"));
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  expect(JSON.stringify(calls.spawn[0]?.input)).toContain(task.lastInstruction);
+  expect(await rt.loadLimitBook()).toEqual({});
+  expect(
+    reduceTurns([
+      rows[0]!,
+      {
+        seq: 2,
+        type: "item/completed",
+        scope,
+        data: {
+          item: { type: "agentMessage", text: "Failed to authenticate: quoted in an email." },
+        },
+      },
+      { seq: 3, type: "turn/completed", scope, data: {} },
+    ])[0]?.status,
+  ).toBe("completed");
+});
+test("all booked models keep one queued worker across restart and resume only once", async () => {
+  const { rt, store, task, calls } = await setup({ status: "idle" });
+  rt.settings.fallbackChain = "claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
+  task.threadId = null;
+  task.state = "queued";
+  const until = Date.now() + 3600000;
+  const path = `${store.root}/limits.json`;
+  await Bun.write(path, JSON.stringify({ "claude-code": until, codex: until }));
+  await rt.drain("s");
+  expect(task.state).toBe("queued");
+  expect(calls.spawn).toHaveLength(0);
+  const fresh = new Store(store.root);
+  await fresh.loadAll();
+  const next = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
+  await Bun.write(path, JSON.stringify({ "claude-code": until }));
+  await Promise.all([fresh.run("s", () => next.drain("s")), fresh.run("s", () => next.drain("s"))]);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
+  next.dispose();
+});

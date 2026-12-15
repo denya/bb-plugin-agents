@@ -60,6 +60,7 @@ export type CaseState = {
   lease?: { token: string; until: number };
 };
 export type Journal = {
+  auth?: Record<string, number>;
   deliveries?: Record<string, { key: string; id: string }[]>;
   paths?: Record<string, "local" | "thread">;
   steps?: Record<string, StepRecord>;

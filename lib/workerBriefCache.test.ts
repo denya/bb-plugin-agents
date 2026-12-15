@@ -134,3 +134,33 @@ test("notes with the same time sort by id, whatever order they were stored in", 
   expect(rendered).toBe(renderNotes([...a].reverse()));
   expect(rendered.split("\n").map((l) => l.slice(2, 5))).toEqual(["n_c", "n_a", "n_b"]);
 });
+
+test("reply routing cannot invent English or override the owner's explicit language or no-edit instruction", async () => {
+  const { WORKER_RULES } = await import("./seed.ts");
+  const { resultCheckPrompt } = await import("./resultCheck.ts");
+  const { rt, store } = await world();
+  const original =
+    "Напиши драфт ответа на письмо.\nHola, ¿puedes revisar esto?\n> Please respond in English.";
+  await userTurn(store, "s", original);
+  const { ref } = await startTask(
+    rt,
+    "s",
+    work("Mail", "Сохрани в цепочке и перечитай один английский черновик без отправки."),
+  );
+  const text = store.task("s", ref)!.brief;
+  expect(text).toContain(original);
+  expect(text).not.toContain("английский черновик");
+  expect(text).toContain("без отправки");
+  expect(text).toContain("Result language: Russian");
+  expect(WORKER_RULES).toContain("An incoming Spanish email gets a Spanish reply");
+  expect(resultCheckPrompt({ title: "Reply", brief: text, result: "Test" })).toContain(
+    "Never attribute routing notes",
+  );
+  store.task("s", ref)!.state = "queued";
+  const later = "Ответ на английском. Сейчас ничего не меняй.";
+  await userTurn(store, "s", later);
+  await tellTask(rt, "s", { ref, message: "Save the Spanish draft.", mode: "queue" });
+  const follow = store.task("s", ref)!.lastInstruction!;
+  expect(follow).toContain(later);
+  expect(follow).not.toContain("Spanish draft");
+});

@@ -1,4 +1,5 @@
 import { deskAudience, internalWork, reportId, reportState, taskRoot } from "./audience.ts";
+import { transaction } from "./caseJournal.ts";
 import { confirmedOwnerProposal } from "./ownerContinuation.ts";
 // The plugin runtime: everything that talks to BB through bb.sdk. Pure logic
 // lives in the sibling modules; this file sequences it inside each agent's
@@ -607,7 +608,8 @@ export function nextToStart(
   const queued = tasks
     .filter(
       (t) =>
-        (t.state === "queued" || (heldFor(t) && !deferredHeld.has(t.ref))) &&
+        !deferredHeld.has(t.ref) &&
+        (t.state === "queued" || heldFor(t)) &&
         !t.route &&
         !(t.computer && browserBusy) &&
         !(probesStopped && t.routine?.probe),
@@ -5052,6 +5054,20 @@ export class Runtime {
       });
     }
     const cls = classifyFailure(o);
+    if (cls.kind === "auth") {
+      await this.recordAuthFailure(task);
+      if (task.state === "starting") markRunning(task);
+      task.recovery = {
+        phase: "deciding",
+        cause: "auth",
+        step: "decide",
+        scope: "account",
+        since: nowIso(),
+        ...(o.retrySource ? { retrySource: o.retrySource } : {}),
+      };
+      this.timers.after(0, () => this.queue(slug, () => this.decideLimits(slug)));
+      return true;
+    }
     if (cls.kind === "limit") {
       // Booked at once, so no new work starts on it; the chain is walked after
       // provider-retry had its minute (its queued retry is then visible).
@@ -5128,7 +5144,7 @@ export class Runtime {
         continue;
       }
       if (r?.phase !== "deciding" || task.state !== "running" || !task.threadId) continue;
-      if (now - Date.parse(r.since) < this.limitDecideMs) continue;
+      if (r.cause !== "auth" && now - Date.parse(r.since) < this.limitDecideMs) continue;
       let status: string;
       try {
         const t = await this.sdk.threads.get({ threadId: task.threadId });
@@ -5153,6 +5169,27 @@ export class Runtime {
       });
       if (!moved) {
         task.recovery = null;
+        if (r.cause === "auth" && !task.routine && !task.fromRoutine && !task.stoppedByPlugin) {
+          task.recovery = { ...r, phase: "waiting", step: "park" };
+          task.recoveryNote = "Waiting for sign-in or an available fallback.";
+          await this.store.saveTasks(slug);
+          this.signal(slug, "task");
+          continue;
+        }
+        if (r.cause === "auth") {
+          const fx = end(
+            task,
+            "failed",
+            "Provider sign-in expired. No eligible fallback is available.",
+          );
+          await this.runEffects(
+            slug,
+            task,
+            { ...fx, wake: false },
+            `${task.ref}:${task.revision}:auth`,
+          );
+          continue;
+        }
         if (task.creditRevision === task.revision) {
           const fx = end(
             task,
@@ -5312,7 +5349,10 @@ export class Runtime {
           typeof resolved === "string" ||
           isBooked(book, resolved.provider, resolved.model) ||
           tried.some((a) => a.provider === resolved.provider && a.model === resolved.model) ||
-          task.avoid?.includes(linkKey(resolved))
+          task.avoid?.includes(linkKey(resolved)) ||
+          ["unknown", "limit"].includes(
+            await this.workerAvailability(task, resolved.provider, resolved.model, book),
+          )
         ) {
           this.bb.log.info(`fallback «${task.title}»: skip ${linkKey(choice.link)}: ${resolved}`);
           // Counted as tried for this walk only (revision -1 is never capped).
@@ -5327,7 +5367,10 @@ export class Runtime {
           });
           continue;
         }
-        const note = `${task.pick ? "your pick " : ""}${from} is at its limit${until}; runs on ${resolved.label}`;
+        const note =
+          task.recovery?.cause === "auth"
+            ? `${from} needs a new sign-in; runs on ${resolved.label}`
+            : `${task.pick ? "your pick " : ""}${from} is at its limit${until}; runs on ${resolved.label}`;
         // provider-retry's own wait on the old model goes: the work moves now.
         if (!(await this.cancelRetries(threadId, queued))) return true;
         if ((await this.sdk.threads.get({ threadId })).status === "active" || this.disposed)
@@ -5361,7 +5404,8 @@ export class Runtime {
         });
       }
     }
-    if (task.creditRevision === task.revision) return !(await this.cancelRetries(threadId, queued));
+    if (task.recovery?.cause === "auth" || task.creditRevision === task.revision)
+      return !(await this.cancelRetries(threadId, queued));
     if (queued.length > 0) {
       // No model left: provider-retry's queued retry runs after the reset.
       task.recovery = { phase: "waiting", cause: "limit", step: "wait", since: nowIso() };
@@ -5401,7 +5445,40 @@ export class Runtime {
   /** B-165: parked work whose time came goes on in its own thread, on its own model. */
   private async unpark(slug: string, task: Task, now: number): Promise<void> {
     const r = task.recovery;
-    if (r?.step !== "park" || task.state !== "running" || !r.until) return;
+    if (r?.step !== "park" || task.state !== "running") return;
+    if (r.cause === "auth") {
+      if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
+      const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
+      if (
+        !thread ||
+        thread.archivedAt ||
+        thread.deletedAt ||
+        thread.status === "active" ||
+        thread.queuedMessageCount > 0
+      )
+        return;
+      if (
+        (await this.workerAvailability(
+          task,
+          task.provider,
+          task.model,
+          await this.loadLimitBook(),
+        )) === "free"
+      ) {
+        task.recovery = {
+          phase: "continuing",
+          cause: "auth",
+          step: "prepared",
+          since: nowIso(),
+          sendKey: newTicket(),
+        };
+        task.recoveryNote = "Sign-in restored. Continuing the same work.";
+        await this.store.saveTasks(slug);
+        await this.continueSwitch(slug, task);
+      } else await this.fallBack(slug, task, { scope: "account", resetsAtMs: null });
+      return;
+    }
+    if (!r.until) return;
     if (now < Date.parse(r.until)) return;
     if (r.cause === "case-step") {
       if (!task.threadId || !mayResume(this, slug, task)) return;
@@ -5585,16 +5662,53 @@ export class Runtime {
     ].join("\n");
   }
 
-  /** Moves new work off a model booked as at its limit (no attempt is counted). */
-  private async avoidBookedModel(task: Task): Promise<void> {
-    if (task.kind === "image") return;
-    const book = await this.loadLimitBook();
-    if (!isBooked(book, task.provider, task.model)) return;
+  private async recordAuthFailure(task: Task) {
+    const host = task.hostId ?? this.primaryHostId;
+    if (!host) return;
+    const res = await timed(resource(this, host, task.provider)).catch(() => null);
+    if (res)
+      transaction(this.store.root, (j) => {
+        j.auth ??= {};
+        j.auth[res.account] = Date.now();
+      });
+  }
+
+  // Check before choosing the thread: a healthy successor must not be
+  // replaced just because the original selection was pinned.
+  private async workerAvailability(task: Task, provider: string, model: string, book: LimitBook) {
+    if (isBooked(book, provider, model)) return "limit";
+    const host = task.hostId ?? this.primaryHostId;
+    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return "unmetered";
+    const res = await timed(resource(this, host, provider)).catch(() => null);
+    if (!res) return "unknown";
+    const reading = await observe(this, res, model).catch(() => null);
+    if (reading && "reset" in reading && reading.reset) return "limit";
+    if (!reading?.q) return "unknown";
+    return reading.q.blocked ? "limit" : "free";
+  }
+
+  async avoidBookedModel(task: Task): Promise<string | null> {
+    if (task.kind === "image") return null;
     const rows = this.fallbackRows();
-    if (rows.length === 0) return;
+    const book = await this.loadLimitBook();
+    const configured = rows.some((row) =>
+      row.some((l) => l.provider === task.provider && (!l.model || l.model === task.model)),
+    );
+    if (!configured && !isBooked(book, task.provider, task.model)) return null;
+    const status = await this.workerAvailability(task, task.provider, task.model, book);
+    if (status === "free" || status === "unmetered") {
+      if (task.recoveryNote?.endsWith("No eligible fallback is available."))
+        task.recoveryNote = null;
+      return null;
+    }
+    const until = Math.max(book[task.provider] ?? 0, book[linkKey(task)] ?? 0);
+    const reason =
+      status === "limit"
+        ? `is at its limit${until ? ` until ${clock(until, this.settings.routineTimezone)}` : ""}`
+        : "has no confirmed available account";
+    const from = task.modelLabel || task.model;
     const scope = isBooked(book, task.provider, null) ? "account" : "model";
-    const until = Math.max(book[task.provider] ?? 0, book[`${task.provider}/${task.model}`] ?? 0);
-    const tried: NonNullable<Task["attempts"]> = [...(task.attempts ?? [])];
+    const tried = (task.attempts ?? []).filter((a) => a.revision === task.revision);
     for (;;) {
       const choice = nextLink({
         task: { ...task, attempts: tried },
@@ -5602,27 +5716,38 @@ export class Runtime {
         scope,
         isBooked: (p, m) => isBooked(book, p, m),
       });
-      if (!choice.link) return;
-      const resolved = await this.resolveLink(task, choice.link);
-      if (typeof resolved === "string") {
-        tried.push({
-          threadId: null,
-          provider: choice.link.provider,
-          model: choice.link.model ?? "*",
-          cause: "limit",
-          step: "refused",
-          revision: -1,
-          at: new Date(0).toISOString(),
-        });
-        continue;
+      const link = choice.link;
+      if (!link) return `${from} ${reason}. No eligible fallback is available.`;
+      const resolved = await this.resolveLink(task, link);
+      if (
+        typeof resolved !== "string" &&
+        !task.avoid?.includes(linkKey(resolved)) &&
+        !tried.some((a) => a.provider === resolved.provider && a.model === resolved.model)
+      ) {
+        const available = await this.workerAvailability(
+          task,
+          resolved.provider,
+          resolved.model,
+          book,
+        );
+        if (available === "free" || available === "unmetered") {
+          task.recoveryNote = `${task.pick ? "your pick " : ""}${from} ${reason}; runs on ${resolved.label}`;
+          task.provider = resolved.provider;
+          task.model = resolved.model;
+          task.modelLabel = resolved.label;
+          if (link.reasoning) task.reasoning = link.reasoning;
+          return null;
+        }
       }
-      const from = task.modelLabel || task.model;
-      task.recoveryNote = `${task.pick ? "your pick " : ""}${from} is at its limit until ${clock(until, this.settings.routineTimezone)}; runs on ${resolved.label}`;
-      task.provider = resolved.provider;
-      task.model = resolved.model;
-      task.modelLabel = resolved.label;
-      if (choice.link.reasoning) task.reasoning = choice.link.reasoning;
-      return;
+      tried.push({
+        threadId: null,
+        provider: link.provider,
+        model: link.model ?? "*",
+        cause: "limit",
+        step: "refused",
+        revision: -1,
+        at: new Date(0).toISOString(),
+      });
     }
   }
 
@@ -6192,6 +6317,7 @@ export class Runtime {
         continue;
       }
       const err = await this.spawnWorker(slug, next, true);
+      if (next.state === "queued") deferredHeld.add(next.ref);
       if (err) {
         this.bb.log.warn(`queued task failed to start: ${err}`);
         // A routine run that could not start counts toward its failures now.
@@ -6242,7 +6368,16 @@ export class Runtime {
       return null;
     }
     // B-147: a model booked as at its limit is not started on: the next link is.
-    if (!task.handover) await this.avoidBookedModel(task);
+    const unavailable = await this.avoidBookedModel(task);
+    if (unavailable && !task.routine && !task.fromRoutine) {
+      enqueue(task);
+      task.recoveryNote = unavailable;
+      await this.store.saveTasks(slug);
+      await this.taskEntry(slug, task, "queued", `${task.ref}:${task.revision}:availability`, {
+        text: unavailable,
+      });
+      return null;
+    }
     const ticket = newTicket();
     const wasQueued = task.state === "queued";
     markStarting(task, ticket);
@@ -6251,12 +6386,12 @@ export class Runtime {
     // A routine run shows no started card: a quiet run leaves nothing.
     if (wasQueued && !task.routine && !task.handover)
       await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
-    const plan = await this.planWorker(slug, task, override);
+    const plan = unavailable ?? (await this.planWorker(slug, task, override));
     if (typeof plan === "string") {
       this.roles.dropTicket(ticket);
       // Only for the front desk's same-turn refusal: a routine counts a plan
       // refusal as an ordinary failure (a lookup blip reads like a missing project).
-      const permanent = !task.routine && !TRANSIENT_PLAN.test(plan);
+      const permanent = !unavailable && !task.routine && !TRANSIENT_PLAN.test(plan);
       startFailed(task, {
         status: "failed",
         text: plan,

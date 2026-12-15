@@ -224,3 +224,22 @@ export function wrongScript(text: string, language: string | null): boolean {
   const share = cyr / (cyr + lat);
   return language === "Russian" ? share < 0.3 : share > 0.7;
 }
+
+/** The desk can locate the correspondence but cannot choose its language. */
+export function replyRoutingNote(source: string, note: string) {
+  if (!/(?:черновик|драфт|письм|ответ\p{L}* на|reply|draft|respuest|borrador)/iu.test(source))
+    return note;
+  return note
+    .replace(
+      /(?<!\p{L})(?:английск|испанск|русск|немецк|французск|каталанск)\p{L}*\s+(?=(?:черновик|драфт|ответ|письм|сообщени))/giu,
+      "",
+    )
+    .replace(
+      /(?<!\p{L})(?:English|Spanish|Russian|German|French|Catalan)[ -]+(?=(?:draft|reply|response|email|letter)\b)/giu,
+      "",
+    )
+    .replace(
+      /(?<!\p{L})(?:на (?:английском|испанском|русском|немецком|французском|каталанском)(?: языке)?|in (?:English|Spanish|Russian|German|French|Catalan)|en (?:inglés|español|ruso|alemán|francés|catalán))(?!\p{L})/giu,
+      "in the reply language specified by the user or determined from the incoming message",
+    );
+}
