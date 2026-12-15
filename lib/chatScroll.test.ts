@@ -26,6 +26,7 @@ import {
   settleIn,
   wasAtBottomBefore,
 } from "./chatScroll.ts";
+import { chatRange } from "./chatWindow.ts";
 
 test("at the bottom within the slack, not above it", () => {
   expect(isAtBottom(1000, 1500, 500)).toBe(true);
@@ -116,6 +117,23 @@ test("anchor: the first entry that starts in view stays where it was", () => {
   expect(anchorCorrection(null, 5)).toBe(0);
   expect(anchorCorrection(5, null)).toBe(0);
   // AGT-436: a page loaded at an edge keeps what they read.
+  // AGT-549: a page cursor, unread line and active field survive outside the viewport.
+  const page = { count: 300, startIndex: 296, endIndex: 299, overscan: 5 };
+  const lookup = (id: string) => ({ unread: 0, field: 20, anchor: 105, tail: 299 })[id] ?? -1;
+  expect(
+    chatRange(
+      page,
+      lookup,
+      ["unread", "anchor", "tail", undefined, "gone"],
+      new Set(["field", "gone"]),
+    ),
+  ).toEqual([0, 1, 20, 104, 105, 106, 294, 295, 296, 297, 298, 299]);
+  const mid = { ...page, startIndex: 104, endIndex: 106 };
+  expect(chatRange(mid, lookup, ["anchor"], new Set())).toEqual(
+    Array.from({ length: 13 }, (_, i) => 99 + i),
+  );
+  // A second WebKit layout grew the preceding row by 350 px after the first correction.
+  expect(pageShift([{ id: "row", offset: 112 }], () => 462)).toEqual({ id: "row", shift: 350 });
   // 150 entries came above: the entry they read moved 27 313 px down.
   const now = new Map([
     ["c_451", 27_129],

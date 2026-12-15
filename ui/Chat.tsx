@@ -122,6 +122,7 @@ import {
 import { needsCardLive, type WaitingItem, waitingKey, withoutHidden } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
+import { ChatRows, type RowAccess } from "./ChatRows.tsx";
 import { ChoiceCard, postTap } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
@@ -2157,6 +2158,7 @@ export function AgentChat({
   const setStackRef = useRef(setStack);
   setStackRef.current = setStack;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rowAccess = useRef<RowAccess | null>(null);
   // The landing that follows late growth until they scroll (B-124,
   // lib/chatScroll.ts followStep): its target, or null once they scroll, a
   // navigation of ours takes the view, or a window of older entries opens.
@@ -2169,6 +2171,7 @@ export function AgentChat({
   // entries, a jump): the landing stops following, and a landing whose first
   // frame has not come yet is off (firstFrameLands).
   const navSeq = useRef(0);
+  const pageLanding = useRef<{ anchors: PageAnchor[]; until: number } | null>(null);
   // B-137 (AGT-126): the row they pressed and its distance from the list's
   // top, kept until they scroll themselves (lib/chatScroll.ts pressHeld).
   const pressedRow = useRef<{ node: HTMLElement; offset: number; at: number } | null>(null);
@@ -2176,6 +2179,7 @@ export function AgentChat({
     following.current = null;
     pressedRow.current = null;
     navSeq.current += 1;
+    pageLanding.current = null;
   }, []);
   // A star or a file in the Agent panel scrolls here and flashes the
   // entry; an entry older than the loaded page opens a window around it.
@@ -2185,7 +2189,13 @@ export function AgentChat({
   // entry may be thousands of pixels away, and the flash would end mid-scroll.
   const reveal = useCallback(
     (anchor: string, flash: boolean, smooth = flash): boolean => {
-      let el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
+      const selector = `[data-entry="${CSS.escape(anchor)}"]`;
+      let el = scrollRef.current?.querySelector<HTMLElement>(selector);
+      if (!el && rowAccess.current?.has(anchor)) {
+        rowAccess.current.mount(anchor);
+        smooth = false;
+        el = scrollRef.current?.querySelector<HTMLElement>(selector);
+      }
       if (!el) {
         // A member of a folded stack: open the stack, then find the member.
         const stack = scrollRef.current?.querySelector<HTMLElement>(
@@ -2194,12 +2204,17 @@ export function AgentChat({
         if (stack) {
           const ids = (stack.dataset.entries ?? "").split(" ").filter(Boolean);
           flushSync(() => setStackRef.current(ids, true));
-          el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
+          el = scrollRef.current?.querySelector<HTMLElement>(selector);
         }
       }
       if (!el) return false;
-      const container = el.closest("details");
-      if (container) container.open = true;
+      for (
+        let box = el.closest("details");
+        box;
+        box = box.parentElement?.closest("details") ?? null
+      ) {
+        box.open = true;
+      }
       takeView();
       // AGT-435: a smooth jump is ours until it settles: its scroll events
       // load no page midway.
@@ -2215,10 +2230,13 @@ export function AgentChat({
   );
   useEffect(() => {
     if (!scrollReq) return;
-    if (!reveal(scrollReq.anchor, true)) {
-      setTarget({ anchor: scrollReq.anchor, flash: true });
-      setWin({ around: scrollReq.anchor });
-    }
+    const frame = requestAnimationFrame(() => {
+      if (!reveal(scrollReq.anchor, true)) {
+        setTarget({ anchor: scrollReq.anchor, flash: true });
+        setWin({ around: scrollReq.anchor });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, [scrollReq, reveal]);
   // AGT-54: above the end the newest page grows instead of sliding (lib/chatScroll.ts).
   const rawEntries: PublicEntry[] = chatData?.entries ?? [];
@@ -2338,7 +2356,9 @@ export function AgentChat({
     const n = dir === "older" ? shown[0] : shown.at(-1);
     const members = n?.dataset.entries?.split(" ");
     // A folded stack represents its newest row, even when paging backwards.
-    const id = (dir === "older" ? members?.[0] : members?.at(-1)) ?? n?.dataset.entry;
+    const id = rowAccess.current
+      ? (dir === "older" ? rawEntries[0] : rawEntries.at(-1))?.id
+      : ((dir === "older" ? members?.[0] : members?.at(-1)) ?? n?.dataset.entry);
     if (!n || !id) {
       // AGT-434: a page of hidden events still has a server cursor to page from.
       const edge = dir === "older" ? rawEntries[0] : rawEntries.at(-1);
@@ -2529,7 +2549,7 @@ export function AgentChat({
         const r = n.getBoundingClientRect();
         return { id: n.dataset.entry ?? "", top: r.top, bottom: r.bottom };
       });
-      const last = rows[rows.length - 1];
+      const last = rowAccess.current ? undefined : rows[rows.length - 1];
       beforeArrival.current = {
         // A landing that follows the end keeps them there (B-124).
         atBottom: atBottomOnArrival(
@@ -2678,6 +2698,10 @@ export function AgentChat({
     // A guard for a list that only looked stopped: on a touch screen it takes
     // no scroll for this frame, so momentum cannot write over the shift.
     const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    if (rowAccess.current) {
+      ownScrollUntil.current = Date.now() + 150;
+      pageLanding.current = { anchors: k.snap, until: ownScrollUntil.current };
+    }
     if (touch) el.style.overflowY = "hidden";
     const found = pageShift(k.snap, (id) => entryOffset(el, id));
     if (!found)
@@ -2742,6 +2766,23 @@ export function AgentChat({
     el.scrollTop += shift;
     reading.current = measureReading(el);
   }, [lastId, win, keepHeld]);
+  // The virtualizer can move a row without changing the container's total height.
+  const restorePage = useCallback(() => {
+    const page = pageLanding.current;
+    const el = scrollRef.current;
+    if (!page || !el) return false;
+    if (Date.now() >= page.until) {
+      pageLanding.current = null;
+      return false;
+    }
+    const correction = pageShift(page.anchors, (id) => entryOffset(el, id));
+    if (!correction) return false;
+    if (correction.shift) {
+      el.scrollTop += correction.shift;
+      reading.current = measureReading(el);
+    }
+    return true;
+  }, []);
   // Any other change of the content's height while they read further up
   // (B-045): put the reading position back. A ResizeObserver runs after
   // layout and before paint, so the shift is never seen. At the bottom the
@@ -2756,6 +2797,7 @@ export function AgentChat({
         reading.current = measureReading(el);
         return;
       }
+      if (restorePage()) return;
       // A landing that still follows decides instead (B-124, below).
       if (following.current) return;
       const r = reading.current;
@@ -2826,6 +2868,7 @@ export function AgentChat({
     if (!el || !content) return;
     const stop = (e: Event) => {
       if (!scrollsByInput(e.type, e instanceof KeyboardEvent ? e.key : null)) return;
+      pageLanding.current = null;
       // B-137: their own scroll ends the hold of a pressed row.
       pressedRow.current = null;
       if (!following.current) return;
@@ -2925,7 +2968,8 @@ export function AgentChat({
   }, [landOn, keepHeld]);
   useEffect(() => {
     if (win) {
-      takeView();
+      // Loading an edge already took the view. Do not cancel its post-layout correction.
+      if (!pageLanding.current) takeView();
       shown.current = { slug, win: true, lastId };
       return;
     }
@@ -2984,7 +3028,7 @@ export function AgentChat({
           (n) => n.dataset.entry,
         ),
       );
-      const firstNew = arrived.find((e) => shownIds.has(e.id));
+      const firstNew = arrived.find((e) => shownIds.has(e.id) || rowAccess.current?.has(e.id));
       if (firstNew) setNewBelow((cur) => cur ?? firstNew.id);
       return;
     }
@@ -3748,8 +3792,13 @@ export function AgentChat({
     const id = memberAt.get(i);
     items.push(id ? { kind: "member", id, row } : { kind: "other", row });
   });
+  const aliases = new Map<string, string>();
+  for (const entry of entries) {
+    for (const part of entry.parts ?? []) aliases.set(part.id, entry.id);
+  }
   const shownRows: ReactNode[] = groupStacks(items).map((part) => {
     if (part.kind === "row") return part.row;
+    for (const id of part.ids) aliases.set(id, `stack:${part.ids[0]}`);
     const members = part.ids.map((id) => stackMeta.get(id)).filter((m): m is StackMember => !!m);
     // A single opened message that a second one joins keeps the stack open.
     const isOpen = stackOpen(part.ids, stackOpened) || part.ids.some((id) => opened.has(id));
@@ -3825,8 +3874,12 @@ export function AgentChat({
             <div
               ref={scrollRef}
               data-agents-chat-list
+              style={{
+                overscrollBehaviorY: chatData?.hasMore || chatData?.hasNewer ? "none" : undefined,
+              }}
               onScroll={onListScroll}
               onTouchStart={() => {
+                pageLanding.current = null;
                 touching.current = true;
               }}
               className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
@@ -3850,7 +3903,20 @@ export function AgentChat({
                     </button>
                   </div>
                 ) : null}
-                {shownRows}
+                <ChatRows
+                  rows={shownRows}
+                  aliases={aliases}
+                  keep={[
+                    "unread-line",
+                    firstLive?.id,
+                    newBelow ?? undefined,
+                    ...(pageKeep.current?.snap?.map((row) => row.id) ?? []),
+                  ]}
+                  scroll={scrollRef}
+                  measureRead={measureRead}
+                  restorePage={restorePage}
+                  access={rowAccess}
+                />
                 {win && chatData?.hasNewer ? (
                   <div className="mt-2 text-center">
                     <button
