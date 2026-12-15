@@ -3,11 +3,15 @@
 // turn pushes stay off the plugin's threads.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
 import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
+import { visibleParts } from "./oneAnswer.ts";
 import { chatList } from "./ops.ts";
 import { notForUser, pushBody, pushTemplate } from "./push.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
+import { Roles } from "./roles.ts";
+import { Runtime } from "./runtime.ts";
+import { Store } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task } from "./types.ts";
 
@@ -395,4 +399,175 @@ test("AGT-523: a local check on a return stays quiet, then one summary with both
   );
   expect(missing.join(" ")).toContain("Card comment unavailable");
   expect(missing.join(" ")).toContain("Late supporting evidence");
+});
+
+async function dispatch() {
+  const a = await setup();
+  const turn = await userTurn(a.rt.store);
+  const t = a.task({
+    turn: "older",
+    tellTurn: turn,
+    revision: 3,
+    wake: false,
+    where: { mode: "scratch" },
+  });
+  await a.rt.dispatched("s", t.ref);
+  return { ...a, t, turn };
+}
+
+test("reused work stops before or after a desk promise, with one failure per revision", async () => {
+  for (const before of [true, false]) {
+    const a = await dispatch();
+    const say = () => a.deskTurn("desk", "Working on the ledger.");
+    if (!before) await say();
+    await a.result(a.t, "STATUS: failed\nMissing ledger.");
+    if (before) await say();
+    const entries = a.rt.store.view("s");
+    expect(entries.filter((e) => e.kind === "agent")).toHaveLength(before ? 0 : 1);
+    expect(entries.at(-1)).toMatchObject({ kind: "task", event: "failed" });
+    expect(entries.at(-1)?.text).toContain("Missing ledger.");
+    expect(entries.at(-1)?.text).toContain("Retry");
+    expect(a.pushes).toHaveLength(1);
+    a.t.revision++;
+    await a.result(a.t, "STATUS: failed\nNew refusal");
+    expect(
+      a.rt.store.view("s").filter((e) => e.kind === "task" && e.event === "failed"),
+    ).toHaveLength(2);
+    expect(a.pushes).toHaveLength(2);
+    a.rt.dispose();
+  }
+});
+
+test("append rechecks a replaced attempt and retains useful facts and independent progress", async () => {
+  const a = await dispatch();
+  const store = a.rt.store;
+  const other = { ...a.t, ref: "t_second", threadId: "thr_other", title: "Inventory" };
+  store.require("s").tasks.tasks.push(other);
+  await a.rt.dispatched("s", other.ref);
+  const append = store.append.bind(store);
+  store.append = (slug, input) => {
+    if (typeof input === "function") a.t.revision++;
+    return append(slug, input);
+  };
+  await a.deskTurn(
+    "desk",
+    "[[answer]]Total: 42.\n[[progress:t_test01]]Working on ledger.\n[[progress:t_second]]Counting inventory.",
+  );
+  expect(store.view("s").at(-1)?.text).toBe("Total: 42.\n\nCounting inventory.");
+  expect(a.pushes).toHaveLength(0);
+  a.rt.dispose();
+});
+
+test("a late partial answer and the stop survive reload in visible order", async () => {
+  const a = await dispatch();
+  await a.result(a.t, "STATUS: failed\nMissing ledger.");
+  await a.deskTurn(
+    "desk",
+    "[[answer]]Use the monthly export.\n[[progress:t_test01]]Working on ledger.",
+  );
+  const store = new Store(a.rt.store.root);
+  await store.loadAll();
+  const parts = store.view("s").filter((e) => e.kind === "task" || e.kind === "agent");
+  expect(visibleParts(parts).map((p) => p.kind)).toEqual(["agent", "task"]);
+  expect(visibleParts(parts)[0]?.text).toBe("Use the monthly export.");
+  expect(a.pushes).toHaveLength(1);
+  a.rt.dispose();
+});
+
+test("restart before the failure card, after it and after a lost push reply never repeats delivery", async () => {
+  for (const boundary of ["before", "after", "lost"]) {
+    const a = await dispatch();
+    const store = a.rt.store;
+    const append = store.append.bind(store);
+    store.append = async (slug, input) => {
+      if (
+        typeof input !== "function" &&
+        input.kind === "task" &&
+        input.event === "failed" &&
+        boundary !== "lost"
+      ) {
+        if (boundary === "after") await append(slug, input);
+        throw new Error("restart");
+      }
+      return append(slug, input);
+    };
+    if (boundary === "lost") {
+      const call = a.rt.sdk.plugins.callRpc.bind(a.rt.sdk.plugins);
+      Object.assign(a.rt.sdk.plugins, {
+        callRpc: async (input: Parameters<typeof call>[0]) => {
+          const result = await call(input);
+          if (input.method === "notifications.send") throw new Error("lost receipt");
+          return result;
+        },
+      });
+    }
+    await a
+      .result(a.t, "STATUS: failed\nMissing ledger.")
+      .catch((e) => expect(e.message).toBe("restart"));
+    a.rt.dispose();
+    for (let i = 0; i < 2; i++) {
+      const fresh = new Store(store.root);
+      await fresh.loadAll();
+      const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+      await next.reconcile("s", false);
+      expect(fresh.view("s").filter((e) => e.kind === "task" && e.event === "failed")).toHaveLength(
+        1,
+      );
+      expect(a.pushes).toHaveLength(1);
+      next.dispose();
+    }
+  }
+});
+
+test("fallback before, during and after desk publication ends with one result or one stop", async () => {
+  for (const order of ["before", "during", "after"])
+    for (const success of [true, false]) {
+      const a = await dispatch();
+      let sends = 0;
+      Object.assign(a.rt.sdk.threads, {
+        send: async () => {
+          sends++;
+          return { delivery: "sent", messageSequence: 2 };
+        },
+      });
+      const wait = () => {
+        a.t.recovery = {
+          step: "prepared",
+          phase: "continuing",
+          cause: "limit",
+          sendKey: "fallback",
+          since: new Date().toISOString(),
+        };
+        a.t.recoveryNote = "Continuing on backup";
+        a.t.model = "backup";
+      };
+      if (order === "before") wait();
+      if (order === "during") {
+        const append = a.rt.store.append.bind(a.rt.store);
+        a.rt.store.append = (slug, input) => {
+          if (typeof input === "function") wait();
+          return append(slug, input);
+        };
+      }
+      await a.deskTurn("desk", "[[progress:t_test01]]Working on ledger.");
+      if (order === "after") wait();
+      await a.rt.decideLimits("s");
+      await a.rt.decideLimits("s");
+      await a.result(
+        a.t,
+        success ? "STATUS: done\nSaved once." : "STATUS: failed\nMissing ledger.",
+      );
+      const entries = a.rt.store.view("s");
+      expect(entries.filter((e) => e.kind === "agent")).toHaveLength(order === "after" ? 1 : 0);
+      expect(entries.filter((e) => e.kind === "notice").map((e) => e.text)).toEqual([
+        "«Ledger totals»: Waiting for a fallback model.",
+        "«Ledger totals»: Continuing on backup",
+      ]);
+      expect(entries.at(-1)).toMatchObject({ kind: "task", event: success ? "result" : "failed" });
+      expect(a.pushes.map((p) => p.body)).toEqual([
+        success ? "Saved once." : "Didn't work out: “Ledger totals”",
+      ]);
+      expect(sends).toBe(1);
+      a.rt.dispose();
+    }
 });

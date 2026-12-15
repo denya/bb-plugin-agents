@@ -1094,7 +1094,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "BB sidebar section, id (sec_…) or exact name: the worker's thread is shown there instead of hidden. Errors if no such section. Do not ask the worker to move its own thread",
         ),
     }),
-    run: (slug, args) => startTask(rt, slug, args),
+    run: async (slug, args) => {
+      const result = await startTask(rt, slug, args);
+      await rt.dispatched(slug, result.ref);
+      return result;
+    },
   });
   tool({
     name: "agents_propose_continuation",
@@ -1157,7 +1161,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "true: the worker also gets this agent's own browser (the Agent VM place) for browser work on this matter. Refused when the VM is not available or another task holds the browser",
         ),
     }),
-    run: (slug, args) => tellFromDesk(rt, slug, args),
+    run: async (slug, args) => {
+      const result = await tellFromDesk(rt, slug, args);
+      await rt.dispatched(slug, args.ref);
+      return result;
+    },
   });
   tool({
     name: "agents_access_add",

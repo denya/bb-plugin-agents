@@ -208,6 +208,12 @@ export function visibleParts(parts: Part[]) {
         : p.event !== "result" || newest.get(p.task) === p,
     )
     .map((p) => summaries.get(p.id) ?? p);
+  // A late partial desk answer belongs before the unresolved stop it accompanies.
+  const unresolved = (p: Part) =>
+    p.kind === "task" &&
+    p.event === "failed" &&
+    (newest.get(p.task)?.answer?.revision ?? 0) <= (p.answer?.revision ?? 0);
+  current.sort((a, b) => Number(unresolved(a)) - Number(unresolved(b)));
   const owners = new Map<string, Part>();
   const pieces = new Map<Part, string[]>();
   for (const p of current) {

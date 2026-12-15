@@ -143,7 +143,16 @@ import {
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnlyCommand.ts";
-import { quoteCut, quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
+import {
+  attemptId,
+  currentProgress,
+  quoteCut,
+  quoteOf,
+  replyLine,
+  turnOfKeys,
+  turnWork,
+  workOf,
+} from "./reply.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision } from "./reset.ts";
@@ -1343,6 +1352,7 @@ export class Runtime {
     if (!opts.wakeRef && opts.sender.kind === "user")
       extra.push(
         "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
+        "After dispatch use [[silent]] for progress alone, or put each progress update on its own line prefixed [[progress:t_abcdef]] with the exact task ref. Put facts and instructions on separate lines. Prefix a standalone independent reply or question with [[reply]]. Unmarked dispatch replies count as progress.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -1864,6 +1874,16 @@ export class Runtime {
     fd.turnEntryId = id;
     fd.turnPick = pick;
     this.turnActs.set(slug, { entryId: id, acted: false });
+    await this.store.saveAgent(slug);
+  }
+
+  async dispatched(slug: string, ref: string) {
+    const fd = this.store.require(slug).agent.frontDesk;
+    const turn = fd.turnEntryId;
+    const task = this.store.task(slug, ref);
+    if (!turn || !task || this.store.entry(slug, turn)?.kind !== "user") return;
+    if (fd.dispatch?.turn !== turn) fd.dispatch = { turn, attempts: {} };
+    fd.dispatch.attempts[ref] = attemptId(task);
     await this.store.saveAgent(slug);
   }
 
@@ -3399,20 +3419,16 @@ export class Runtime {
         await this.returnShownOpen(slug, wakeKey ?? null);
       } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
-        const directAnswer = /^\s*\[\[answer\]\]\s*/.exec(o.text);
-        const ex = await this.extract(
-          slug,
-          o.text.slice(directAnswer?.[0].length ?? 0),
-          eventKey,
-          null,
-        );
+        const prefix = /^\s*\[\[(answer|reply)\]\]\s*/.exec(o.text);
+        const directAnswer = prefix?.[1] === "answer";
+        const ex = await this.extract(slug, o.text.slice(prefix?.[0].length ?? 0), eventKey, null);
         const split = splitResultDetails(ex.text);
         const mainText = scrub(split.text, this.titleOf(slug), this.noteIdOf(slug));
         const rawDetails = split.details ? cutResult(maskSecrets(split.details)) : undefined;
         const details = rawDetails
           ? scrub(rawDetails, this.titleOf(slug), this.noteIdOf(slug)) || undefined
           : undefined;
-        const text = mainText || details || "";
+        let text = mainText || details || "";
         const keptDetails = mainText ? details : undefined;
         if (text !== "") {
           // A reply to this message continues the work its turn was about.
@@ -3473,18 +3489,33 @@ export class Runtime {
                 },
                 eventKey,
               });
-          } else
-            await this.append(slug, {
-              kind: "agent",
-              ...target,
-              ...(answer ? { answer } : {}),
-              text,
-              ...(reportDetails ? { details: reportDetails } : {}),
-              ...(ex.ids.length ? { vis: ex.ids } : {}),
-              ...(about ? { about } : {}),
-              ...(answers ? { answers } : {}),
-              eventKey,
+          } else {
+            const added = await this.store.append(slug, () => {
+              if (!answers && !root && target.audience === "user" && turnId && !wakeRefOf(turnId)) {
+                const filtered = currentProgress(
+                  split.text,
+                  fd.dispatch,
+                  turnId,
+                  record.tasks.tasks,
+                  !!prefix || !!details || !!ex.ids.length,
+                );
+                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug)) || details || "";
+                if (!text) return null;
+              }
+              return {
+                kind: "agent",
+                ...target,
+                ...(answer ? { answer } : {}),
+                text,
+                ...(reportDetails ? { details: reportDetails } : {}),
+                ...(ex.ids.length ? { vis: ex.ids } : {}),
+                ...(about ? { about } : {}),
+                ...(answers ? { answers } : {}),
+                eventKey,
+              };
             });
+            if (added) this.signal(slug, "agent");
+          }
           said = withoutVis(text);
           // An answer to another agent folds to a peer row: the card keeps the content.
           card = answers ? "full" : this.wakeReplyCard(slug, wakeKey, about, said);
@@ -3496,7 +3527,13 @@ export class Runtime {
           });
           // AGT-406: a late answer to the user's own message (they may have left
           // the chat) is pushed; a quick one is read in the chat.
-          if (!answers && target.audience !== "internal" && !previous) {
+          if (
+            said &&
+            !answers &&
+            target.audience !== "internal" &&
+            !previous &&
+            (!turnId || fd.dispatch?.turn !== turnId || prefix?.[1] === "reply")
+          ) {
             if (root && target.audience === "user") {
               if (this.settings.notifyResults && !isSandbox(slug, record) && !notForUser(said)) {
                 const body = pushBody(scrub(said, this.titleOf(slug)));
@@ -3967,6 +4004,24 @@ export class Runtime {
     return conversationLanguage(own.reverse(), `${this.identityOf(slug)}\n${text}`);
   }
 
+  private prepareFailure(slug: string, task: Task, key: string) {
+    if (
+      task.state !== "failed" ||
+      task.routine ||
+      task.fromRoutine ||
+      internalWork(task, this.store.require(slug)) ||
+      task.failureDelivery?.revision === task.revision
+    )
+      return false;
+    task.failureDelivery = {
+      revision: task.revision,
+      key: `${key}:stop:${task.ref}:${task.revision}`,
+      phase: "pending",
+    };
+    task.finishedAt ??= nowIso();
+    return true;
+  }
+
   async taskEntry(
     slug: string,
     task: Task,
@@ -3986,6 +4041,28 @@ export class Runtime {
       compact?: "pending";
     } = {},
   ): Promise<TaskEntry | null> {
+    if (event === "failed" && this.prepareFailure(slug, task, key))
+      await this.store.saveTasks(slug);
+    const failure =
+      event === "failed" && task.failureDelivery?.revision === task.revision
+        ? task.failureDelivery
+        : undefined;
+    if (failure) {
+      key = failure.key;
+      const language = this.chatLanguage(slug);
+      const next =
+        language === "Russian"
+          ? "Проверьте, что уже сделано, затем нажмите «Повторить»."
+          : language === "Spanish"
+            ? "Comprueba lo que ya se hizo y pulsa Reintentar."
+            : "Check what already ran, then choose Retry.";
+      extra = {
+        ...extra,
+        text: [pushTemplate(language, "failed", task.title), extra.text || task.result?.text, next]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+    }
     // AGT-342 (D-036): a local link in the text opens the app's own origin in this chat,
     // so it becomes the path in backticks and a file link of the entry.
     if (extra.text !== undefined) {
@@ -4046,8 +4123,7 @@ export class Runtime {
     // AGT-406: a failure of the user's work is pushed once, in the chat's
     // language (work another agent asked for goes back to it, not the phone).
     // A routine's run is quiet: its third failure pauses it and that pushes.
-    if (added && event === "failed" && !task.routine && !task.fromRoutine)
-      await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
+    if (failure?.phase === "pending") await this.notify(slug, task, "", "failed");
     if (
       added &&
       END_EVENTS.has(event) &&
@@ -4276,6 +4352,7 @@ export class Runtime {
     // A thread that failed or was interrupted: told to the asking agent unless retried.
     let failedText: string | null = null;
     if (o.status === "completed") {
+      await this.confirmReplacement(slug, task);
       task.workingModel = {
         provider: task.provider,
         model: task.model,
@@ -4639,6 +4716,7 @@ export class Runtime {
       if (await this.recoverFailed(slug, task, o)) {
         if (task.threadId === threadId) task.eventCursor = Math.max(task.eventCursor, o.seq);
         await this.store.saveTasks(slug);
+        if (task.recovery?.phase === "deciding") await this.waitForFallback(slug, task);
         return;
       }
       failWorker(task);
@@ -4839,6 +4917,7 @@ export class Runtime {
   /** Runs the effects of a taskLife transition, all in one place (B-164). */
   async runEffects(slug: string, task: Task, fx: Effects, key: string): Promise<void> {
     this.pruneTasks(slug);
+    if (fx.card?.event === "failed") this.prepareFailure(slug, task, key);
     await this.store.saveTasks(slug);
     if (fx.card) await this.taskEntry(slug, task, fx.card.event, key, { text: fx.card.text });
     if (fx.wake && (task.state === "failed" || task.state === "stopped"))
@@ -5146,11 +5225,14 @@ export class Runtime {
         continue;
       }
       const r = task.recovery;
-      if (r?.sendKey && r.step !== "switch") {
-        await this.continueSwitch(slug, task);
+      if (r?.sendKey && task.state === "running") {
+        if (r.step === "switch")
+          await this.switchNotice(slug, task, task.recoveryNote ?? task.model);
+        else await this.continueSwitch(slug, task);
         continue;
       }
       if (r?.phase !== "deciding" || task.state !== "running" || !task.threadId) continue;
+      await this.waitForFallback(slug, task);
       if (
         r.cause !== "auth" &&
         task.creditRevision !== task.revision &&
@@ -5250,12 +5332,12 @@ export class Runtime {
     const threadId = task.threadId;
     if (!r?.sendKey || !threadId || task.state !== "running") return;
     if (r.step === "prepared") {
-      await this.switchNotice(slug, task, task.recoveryNote ?? task.model);
+      await this.waitForFallback(slug, task);
       if (this.disposed) return;
       r.step = "sending";
       await this.store.saveTasks(slug);
       try {
-        await this.sdk.threads.send({
+        const sent = await this.sdk.threads.send({
           threadId,
           mode: "queue-if-active",
           model: task.model,
@@ -5277,6 +5359,7 @@ export class Runtime {
             },
           ],
         });
+        if (sent.delivery === "queued") return;
       } catch (err) {
         this.bb.log.warn(`fallback send unconfirmed: ${errMessage(err)}`);
         return;
@@ -5287,8 +5370,8 @@ export class Runtime {
       if (!rows || !queue) return;
       const matches = (input: unknown) =>
         Array.isArray(input) && correlationKeysOf(input).includes(r.sendKey ?? "");
+      if (queue.some((q) => matches(q.content))) return;
       if (
-        !queue.some((q) => matches(q.content)) &&
         !rows.some(
           (row) =>
             row.type === "client/turn/requested" &&
@@ -5311,6 +5394,7 @@ export class Runtime {
     } else return;
     r.step = "switch";
     await this.store.saveTasks(slug);
+    await this.switchNotice(slug, task, task.recoveryNote ?? task.model);
     this.signal(slug, "task");
   }
 
@@ -5327,14 +5411,46 @@ export class Runtime {
     }
     return true;
   }
+  private waitKey(task: Task) {
+    return `${task.ref}:${task.revision}:deciding:${task.eventCursor}`;
+  }
+
+  private async waitForFallback(slug: string, task: Task) {
+    if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
+    const eventKey = this.waitKey(task);
+    if (this.store.hasKey(slug, eventKey)) return;
+    const language = this.chatLanguage(slug);
+    const text =
+      language === "Russian"
+        ? "Жду резервную модель."
+        : language === "Spanish"
+          ? "Esperando un modelo alternativo."
+          : "Waiting for a fallback model.";
+    await this.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: `«${scrub(task.title)}»: ${text}`,
+      eventKey,
+    });
+  }
+
   private switchKey(task: Task) {
     return `${task.ref}:${task.revision}:switch:${task.attempts?.length}`;
   }
   private async switchNotice(slug: string, task: Task, note: string) {
+    if (this.store.hasKey(slug, this.switchKey(task))) return;
+    const language = this.chatLanguage(slug);
+    const model = scrub(task.modelLabel || task.model);
+    const progress =
+      language === "Russian"
+        ? `Продолжаю на модели ${model}.`
+        : language === "Spanish"
+          ? `Continúo con el modelo ${model}.`
+          : scrub(note);
     await this.append(slug, {
       kind: "notice",
       level: "info",
-      text: `«${task.title}»: ${note}`,
+      text: `«${scrub(task.title)}»: ${progress}`,
       eventKey: this.switchKey(task),
     });
   }
@@ -5655,7 +5771,7 @@ export class Runtime {
     });
     await this.store.saveTasks(slug);
     await this.store.appendLog(slug, `«${task.title}»: ${opts.note} (new thread)`);
-    if (cause === "limit") await this.switchNotice(slug, task, opts.note);
+
     if (this.disposed) return true;
     const err = await this.spawnWorker(slug, task, true);
     task.recovery = null;
@@ -6191,6 +6307,9 @@ export class Runtime {
         : language === "Spanish"
           ? `«${title}» está pendiente. ${auth ? "La sesión caducó y no hay alternativa disponible." : "No hay modelos disponibles."} Continuaré automáticamente cuando haya acceso.`
           : `“${title}” is pending. ${auth ? "Sign-in expired and no fallback is available." : "No model is available."} I’ll resume automatically when access returns.`;
+    const waiting = this.store.view(slug).find((e) => e.eventKey === this.waitKey(task));
+    if (waiting?.kind === "notice" && !waiting.settled)
+      await this.store.patch(slug, waiting.id, { settled: true });
     const added = await this.appendEntry(slug, { kind: "notice", level: "info", text, eventKey });
     // A waiting alert must not consume the eventual answer's push key.
     if (added) await this.notify(slug, task, text, "waiting", { key: `${slug}:${eventKey}` });
@@ -6209,6 +6328,30 @@ export class Runtime {
     kind: "result" | "review" | "needs_you" | "failed" | "waiting",
     opts: { key?: string; template?: PushTemplate } = {},
   ): Promise<void> {
+    if (kind === "failed" && task.failureDelivery?.revision === task.revision) {
+      const delivery = task.failureDelivery;
+      if (delivery.phase !== "pending") return;
+      // The push service has no idempotency token. Never retry an ambiguous send.
+      delivery.phase = "claimed";
+      await this.store.saveTasks(slug);
+      if (
+        !this.settings.notifyResults ||
+        internalWork(task, this.store.require(slug)) ||
+        isSandbox(slug, this.store.get(slug))
+      )
+        return;
+      if (
+        await this.sendPush(
+          slug,
+          null,
+          pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
+        )
+      ) {
+        delivery.phase = "sent";
+        await this.store.saveTasks(slug);
+      }
+      return;
+    }
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
     // B-144: a result of work another agent asked for goes back to that agent
     // (the exchange return), not to the user's phone. A question the user must
@@ -6243,11 +6386,14 @@ export class Runtime {
   }
 
   /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
-  private async sendPush(slug: string, key: string, body: string): Promise<boolean> {
+  private async sendPush(slug: string, key: string | null, body: string): Promise<boolean> {
     const record = this.store.require(slug);
-    const state = await loadPushState(this);
-    if (!state.keys.claim(key)) return false;
-    await savePushState(this);
+    // Failures have a durable per-revision claim on the task itself.
+    if (key !== null) {
+      const state = await loadPushState(this);
+      if (!state.keys.claim(key)) return false;
+      await savePushState(this);
+    }
     const title = scrub(record.agent.name).slice(0, 80);
     const threadId = record.agent.frontDesk.threadId ?? undefined;
     const send = (withThread: boolean) =>
@@ -6262,7 +6408,7 @@ export class Runtime {
       return true;
     } catch (err) {
       // A desk thread BB no longer knows must not cost the push itself.
-      if (threadId) {
+      if (threadId && key !== null) {
         try {
           await send(false);
           return true;
@@ -6487,8 +6633,10 @@ export class Runtime {
         turnId: null,
         ...(permanent ? { permanent } : {}),
       });
+      const failureKey = `${task.ref}:${task.revision}:plan-failed`;
+      this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
+      await this.taskEntry(slug, task, "failed", failureKey, {
         text: plan,
       });
       await this.startFailedFor(slug, task, fromQueue, `could not start: ${plan}`);
@@ -6607,8 +6755,10 @@ export class Runtime {
         turnId: null,
         ...(permanent ? { permanent } : {}),
       });
+      const failureKey = `${task.ref}:${task.revision}:spawn-failed`;
+      this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
+      await this.taskEntry(slug, task, "failed", failureKey, {
         text: "could not start",
       });
       await this.startFailedFor(slug, task, fromQueue, "could not start");
@@ -6991,6 +7141,17 @@ export class Runtime {
     return !!task && homeMode(task.where);
   }
 
+  private async confirmReplacement(slug: string, task: Task) {
+    const attempt = task.attempts?.at(-1);
+    if (
+      attempt?.revision === task.revision &&
+      attempt.cause === "limit" &&
+      attempt.step === "restart" &&
+      task.recoveryNote
+    )
+      await this.switchNotice(slug, task, task.recoveryNote);
+  }
+
   async attachWorker(slug: string, task: Task, threadId: string): Promise<void> {
     if (task.spawnTicket) this.roles.dropTicket(task.spawnTicket);
     task.threadId = threadId;
@@ -7016,6 +7177,7 @@ export class Runtime {
         this.bb.log.warn(`show matter thread ${threadId}: ${errMessage(err)}`),
       );
     await this.store.saveTasks(slug);
+    if (task.state === "running") await this.confirmReplacement(slug, task);
     // The card for a task that started directly was written by the start tool.
     this.signal(slug, "task");
   }
@@ -7081,8 +7243,13 @@ export class Runtime {
         return;
       }
       if (task.creditRevision === task.revision && task.state === "failed") return;
+      if (task.recovery?.step === "sending") {
+        await this.continueSwitch(info.slug, task);
+        return;
+      }
       if (task.state === "starting") {
         markRunning(task);
+        await this.confirmReplacement(info.slug, task);
       } else if (task.state === "done") {
         // AGT-503: the provider wakes a finished worker on its own (a
         // background task it started has ended). Only new input reopens it.
@@ -8040,6 +8207,15 @@ export class Runtime {
       (i) => requestLive(i) && Date.now() > i.due + 10 * 60_000,
     ).length;
     if (overdue) notes.push(`${overdue} request(s) to other agents are past their deadline`);
+    for (const task of record.tasks.tasks) {
+      const delivery = task.failureDelivery;
+      if (
+        task.state === "failed" &&
+        delivery?.revision === task.revision &&
+        delivery.phase === "pending"
+      )
+        await this.taskEntry(slug, task, "failed", delivery.key, { text: task.result?.text });
+    }
     // 4. Tasks starting without a thread.
     for (const task of record.tasks.tasks) {
       if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
@@ -8052,8 +8228,10 @@ export class Runtime {
       } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
         this.roles.dropTicket(task.spawnTicket);
         startFailed(task, { status: "failed", text: "could not start", turnId: null });
+        const failureKey = `${task.ref}:${task.revision}:not-started`;
+        this.prepareFailure(slug, task, failureKey);
         await this.store.saveTasks(slug);
-        await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
+        await this.taskEntry(slug, task, "failed", failureKey, {
           text: "could not start",
         });
         await returnForEnded(this, slug, task, "could not start");

@@ -45,6 +45,7 @@ export interface FrontDesk {
   /** The user entry (or wake key) whose turn runs now, and its pick. */
   turnEntryId: string | null;
   turnPick: ModelPick | null;
+  dispatch?: { turn: string; attempts: Record<string, string> };
   /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
   /** Actual model and durable dispatch intent for this entry or wake. */
@@ -589,6 +590,7 @@ export interface Task {
    */
   attempts?: Attempt[];
   /** B-146: a recovery in progress; its late events are expected, not an end. */
+  failureDelivery?: { revision: number; key: string; phase: "pending" | "claimed" | "sent" };
   recovery?: Recovery | null;
   creditRevision?: number;
   priorWork?: string;

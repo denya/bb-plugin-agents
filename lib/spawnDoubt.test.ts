@@ -412,7 +412,9 @@ test("a task left starting by a spawn of unknown outcome is settled by the sched
   const card = store
     .view("s")
     .find((e): e is TaskEntry => e.kind === "task" && e.task === task.ref && e.event === "failed");
-  expect(card?.text).toBe("could not start");
+  expect(card?.text).toBe(
+    "Didn't work out: “Work”\n\ncould not start\n\nCheck what already ran, then choose Retry.",
+  );
 });
 
 test("a task whose thread appears by its ticket is attached by the scheduled reconcile", async () => {

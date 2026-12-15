@@ -161,15 +161,18 @@ async function setup(
 
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 const outcome = async (rt: Runtime, task: Task, o: Partial<TurnOutcome>, decide = true) => {
-  await (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(rt, "s", task, {
-    turnId: "u1",
-    status: "failed",
-    text: "",
-    error: null,
-    seq: 5,
-    ...o,
+  // Match the live event queue: the zero-delay decision must wait for the outcome write.
+  await rt.store.run("s", async () => {
+    await (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(rt, "s", task, {
+      turnId: "u1",
+      status: "failed",
+      text: "",
+      error: null,
+      seq: 5,
+      ...o,
+    });
+    if (decide) await rt.decideLimits("s");
   });
-  if (decide) await rt.decideLimits("s");
 };
 const cards = (rt: Runtime) =>
   rt.store.view("s").filter((e: ChatEntry) => e.kind === "task") as Array<
@@ -1197,4 +1200,48 @@ test("14:00 sign-in failure fences cached usage across reload and resumes once a
   expect(restored.recovery?.step).toBe("switch");
   expect(calls.send).toHaveLength(1);
   next.dispose();
+});
+
+test("queued fallback waits for confirmation, then reports only one continuation", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  task.model = "claude-fable-5-2";
+  rt.settings.fallbackChain = "claude-code/claude-fable-5-2,claude-code/claude-opus-5-5";
+  Object.assign(rt.sdk.threads, {
+    send: async (a: Record<string, unknown>) => {
+      calls.send.push(a);
+      return { delivery: "queued" };
+    },
+  });
+  await outcome(rt, task, { error: "You've hit your Fable limit", errorCategory: "rate-limit" });
+  const notices = () =>
+    rt.store
+      .view("s")
+      .filter((e) => e.kind === "notice")
+      .map((e) => e.text);
+  expect(notices()).toHaveLength(1);
+  expect(notices()[0]).toContain("Waiting");
+  Object.assign(rt.sdk.threads.queuedMessages, {
+    list: async () => [{ content: calls.send[0]?.input }],
+  });
+  await rt.decideLimits("s");
+  expect(notices()).toHaveLength(1);
+  Object.assign(rt.sdk.threads.queuedMessages, { list: async () => [] });
+  Object.assign(rt.sdk.threads.events, {
+    list: async () => [
+      { seq: 6, type: "client/turn/requested", data: { input: calls.send[0]?.input } },
+    ],
+  });
+  await rt.decideLimits("s");
+  await rt.decideLimits("s");
+  expect(calls.send).toHaveLength(1);
+  expect(notices()).toHaveLength(2);
+  expect(notices()[1]).toContain("runs on");
+  await outcome(rt, task, {
+    turnId: "u2",
+    seq: 7,
+    status: "completed",
+    text: "STATUS: done\nSaved once.",
+  });
+  expect(cards(rt).map((e) => e.event)).toEqual(["result"]);
+  rt.dispose();
 });
