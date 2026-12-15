@@ -80,6 +80,7 @@
     "@get-bb/plugin-sdk": "0.6.157",
     "@radix-ui/react-slot": "^1.5.0",
     "cron-parser": "^5.5.0",
+    "eld": "2.1.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {

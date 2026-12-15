@@ -296,3 +296,38 @@ test("the rejected Spanish draft is checked against the owner choice, never the 
   expect(sends).toHaveLength(1);
   rt.dispose();
 });
+
+test("the full sentence outweighs shared words and accents in names", async () => {
+  const { draftProblem } = await import("./language.ts");
+  for (const [language, samples] of [
+    [
+      "Spanish",
+      [
+        "Has llegado tarde.",
+        "Has acertado.",
+        "Me interesa.",
+        "Me parece estupendo.",
+        "Allí nos veremos.",
+        "Te espero.",
+      ],
+    ],
+    [
+      "English",
+      [
+        "Meet outside Café Central.",
+        "Same café as last time.",
+        "Understood.",
+        "Friday is fine.",
+        "That sounds good.",
+        "See you on Monday.",
+      ],
+    ],
+  ] as const) {
+    for (const body of samples) {
+      expect(draftProblem(body, language)).toBeNull();
+      expect(draftProblem(body, language === "English" ? "Spanish" : "English")).toBeTruthy();
+    }
+    for (const ambiguous of ["Has.", "Me.", "Café.", "Has qzx.", "Qzx café qzx."])
+      expect(draftProblem(ambiguous, language)).toBeTruthy();
+  }
+});

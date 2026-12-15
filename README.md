@@ -128,6 +128,10 @@ A demo with made-up agents: [demo/README.md](demo/README.md).
 
 The plugin code is MIT. See [LICENSE](LICENSE).
 
+English and Spanish reply checks run locally using the small character
+n-gram model from [ELD](https://github.com/nitotm/efficient-language-detector-js)
+by Nito T.M. (copyright 2023, 2025), under [Apache 2.0](docs/ELD-LICENSE.txt).
+
 The separate Russian verb data in `lib/ruFirstPerson.json` is adapted from
 [OpenCorpora](https://opencorpora.org/) contributors, dictionary revision 394551
 via [Az.js 0.2.3](https://www.npmjs.com/package/az/v/0.2.3), under
