@@ -67,7 +67,14 @@ test("AGT-454: beta.sh installs only pushed main that holds everything installed
     mkdirSync(bin);
     writeFileSync(
       join(bin, "bb"),
-      `#!/bin/sh\nif [ "$1 $2" = "plugin list" ]; then printf 'agents@1.0.0  running\\n  source: path:%s\\n' "$FAKE_SOURCE"; else echo "$*" >> "${log}"; fi\n`,
+      `#!/bin/sh
+if [ "$1 $2" = "plugin list" ]; then
+  [ "$3" = "--json" ] && [ -n "$FAKE_SOURCE" ] || exit 1
+  printf '{"plugins":[{"id":"agents","source":"path:%s","statusDetail":"warning\\\\nsecond line"}]}\\n' "$FAKE_SOURCE"
+else
+  echo "$*" >> "${log}"
+fi
+`,
       { mode: 0o755 },
     );
     run(root, "git", "init", "-q", "--bare", "-b", "main", origin);
@@ -91,9 +98,11 @@ test("AGT-454: beta.sh installs only pushed main that holds everything installed
     expect(missing.code).toBe(1);
     expect(missing.err).toContain("Running tray (AGT-438)");
     // 4. An installed path without git cannot be compared.
-    const plain = join(root, "plain");
+    const plain = join(root, "plain build");
     mkdirSync(plain);
     expect(beta(plain).err).toContain("no git history");
+    // 5. A failed lookup must not silently skip the check.
+    expect(beta("").err).toContain("cannot list installed plugins");
     expect(existsSync(log)).toBe(false);
     // 6. Main holds everything installed: the beta is built and installed.
     run(main, "git", "pull", "-q", "--no-rebase", installed, "HEAD");

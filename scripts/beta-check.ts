@@ -49,9 +49,16 @@ function commits(dir: string, since: string): Commit[] {
 }
 
 function installedSource(): string | null {
-  const r = spawnSync("bb", ["plugin", "list"], { encoding: "utf8" });
-  const m = /^agents@\S+[^\n]*\n\s+source: path:(\S+)/m.exec(r.stdout ?? "");
-  return m?.[1] ?? null;
+  // Multiline status details can separate the plugin header from its source in human output.
+  const r = spawnSync("bb", ["plugin", "list", "--json"], { encoding: "utf8", maxBuffer: 1 << 24 });
+  if (r.status !== 0) throw new Error("beta-check: cannot list installed plugins");
+  const { plugins } = JSON.parse(r.stdout);
+  const installed = plugins.find((p: { id: string }) => p.id === "agents");
+  if (!installed) return null;
+  const { source } = installed;
+  if (typeof source !== "string" || !source || source === "path:")
+    throw new Error("beta-check: cannot identify the installed Agents source");
+  return source.startsWith("path:") ? source.slice("path:".length) : null;
 }
 
 if (import.meta.main) {
