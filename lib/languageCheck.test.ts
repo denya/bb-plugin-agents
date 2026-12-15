@@ -214,6 +214,8 @@ test("the rejected Spanish draft is checked against the owner choice, never the 
     expect(sink).toHaveLength(before + 8);
   }
   task.draftLanguage = "English";
+  expect(replyLanguage("Отпиши им. Входящее: Me me me, me me me, me me me.")).toBeNull();
+  expect(replyLanguage("Отпиши им. Входящее: Me parece muy bien, gracias.")).toBe("Spanish");
   expect(draftProblem("Thanks!", "English")).toBeNull();
   expect(draftProblem("Gracias.", "Spanish")).toBeNull();
   await save(mixed);
@@ -223,6 +225,62 @@ test("the rejected Spanish draft is checked against the owner choice, never the 
   await save(fixed);
   expect(sink.at(-1)).toBe(fixed);
   expect(sink).not.toContain(mixed);
+  // Run the same review sample through both language checks.
+  const short = {
+    English: [
+      "See you then.",
+      "Count me in.",
+      "See you Friday.",
+      "Looking forward to it.",
+      "See you soon.",
+      "See you at ten.",
+      "Deal.",
+      "Friday suits us.",
+      "Absolutely.",
+      "Sounds great.",
+      "Noted.",
+      "See you tomorrow.",
+    ],
+    Spanish: [
+      "Me apunto.",
+      "Me parece bien.",
+      "Me viene bien.",
+      "Allí estaremos.",
+      "Estupendo.",
+      "Genial.",
+      "Nos vemos.",
+      "Cuenta conmigo.",
+      "Hasta pronto.",
+      "Confirmo asistencia.",
+      "Claro.",
+      "Sin problema.",
+    ],
+  };
+  for (const language of ["English", "Spanish"] as const) {
+    task.draftLanguage = language;
+    const english = language === "English";
+    const wrap = (body: string) =>
+      `${english ? "Hello," : "Hola,"}\n\n${body}\n\n${english ? "Best regards" : "Un saludo"}\n-- \r\nStudio Azul\r\n> ${english ? "Nos parece perfecto el viernes" : "Friday sounds perfect"}`;
+    const before = sink.length;
+    for (const body of [
+      ...short[english ? "Spanish" : "English"],
+      "Me.",
+      "Me qzx.",
+      "ME me me.",
+      ...(english
+        ? ["Me viene fenomenal.", "Me gusta.", "Me encaja."]
+        : ["Me too.", "Let me know."]),
+    ]) {
+      await save(wrap(body));
+    }
+    expect(sink).toHaveLength(before);
+    for (const body of short[language]) await save(wrap(body));
+    expect(sink.slice(before)).toEqual(short[language].map(wrap));
+  }
+  task.draftLanguage = "English";
+  const accepted = sink.length;
+  await save("Hello,\nMe viene fenomenal.\nBest regards");
+  expect(sink).toHaveLength(accepted);
   await deliver(rejected.draft, 1);
   expect(task.result).toBeNull();
   expect(sends).toHaveLength(1);

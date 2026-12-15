@@ -270,6 +270,11 @@ export function openingRequest(text: string) {
     : null;
 }
 
+// “Me” is a pronoun in both languages. Only its context can identify a reply.
+function englishReplyEvidence(text: string) {
+  return text.match(ENGLISH_WORDS)?.filter((word) => word.toLowerCase() !== "me").length ?? 0;
+}
+
 export type DraftLanguage = "English" | "Spanish";
 
 // Only accept a list of instructions if every clause belongs to the request.
@@ -321,7 +326,7 @@ export function replyLanguage(text: string): DraftLanguage | null {
     .trim();
   if (body.length < 20 || /\p{Script=Cyrillic}/u.test(body)) return null;
   const es = (body.match(SPANISH_WORDS)?.length ?? 0) + (/[¿¡]/.test(body) ? 2 : 0);
-  const en = body.match(ENGLISH_WORDS)?.length ?? 0;
+  const en = englishReplyEvidence(body);
   if (Math.max(es, en) < 2 || Math.min(es, en) > 0) return null;
   return es ? "Spanish" : "English";
 }
@@ -350,14 +355,14 @@ function draftPartLanguage(part: string): DraftLanguage | null {
   if (/\p{Script=Cyrillic}/u.test(part)) return null;
   // Short replies often contain none of the chat detector's anchor words.
   const en =
-    (part.match(ENGLISH_WORDS)?.length ?? 0) +
+    englishReplyEvidence(part) +
     (part.match(
-      /\b(?:yes|sure|agreed|confirmed|perfect|great|works|sounds|regards|good|for|us|it|dear|sincerely|wishes|fine|absolutely)\b/gi,
+      /\b(?:yes|sure|agreed|confirmed|perfect|great|works|sounds|regards|good|for|us|it|dear|sincerely|wishes|fine|absolutely|noted|deal|count|too|let|first)\b/gi,
     )?.length ?? 0);
   const es =
     (part.match(SPANISH_WORDS)?.length ?? 0) +
     (part.match(
-      /\b(?:de|el|la|nos|os|es|acuerdo|perfecto|confirmado|saludos?|confirmamos|atentamente|cordialmente|buenas|claro|vale)\b/gi,
+      /\b(?:de|el|la|nos|os|es|acuerdo|perfecto|confirmado|saludos?|confirmamos|atentamente|cordialmente|buenas|claro|conmigo|contigo|hasta|confirmo|estupendo|genial|apunto|parece|viene|gusta|encaja)\b/gi,
     )?.length ?? 0) +
     (/[áéíóúñ¿¡]/iu.test(part) ? 1 : 0);
   return en === es ? null : en > es ? "English" : "Spanish";
