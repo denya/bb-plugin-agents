@@ -3,6 +3,7 @@
 // turn pushes stay off the plugin's threads.
 
 import { expect, test } from "bun:test";
+import { dispatchContent } from "./dispatchContent.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
 import { visibleParts } from "./oneAnswer.ts";
@@ -596,18 +597,43 @@ test("fallback before, during and after desk publication ends with one result or
 
 test("an unmarked stale acknowledgement never inherits authority from DETAILS or hides facts", async () => {
   for (const withDetails of [true, false]) {
-    for (const [body, fact] of [
-      ["Собираю корзину.", ""],
-      ["Собираю корзину. Магазин открыт до 21:00.", "Магазин открыт до 21:00."],
-      ["Самовывоз доступен.\nСобираю корзину.", "Самовывоз доступен."],
-      ["[[progress:t_test01]]Собираю корзину.", ""],
-      ["[[progress:t_test01]]Собираю корзину.\nФото не требуется.", "Фото не требуется."],
-      ["Total: 42. Working on the ledger.", "Total: 42."],
-      ["Выберите другой день.", "Выберите другой день."],
+    for (const [body, fact, labels] of [
+      ["Заказ уже собираю", "", ["status"]],
+      ["Вижу два оплаченных заказа", "Вижу два оплаченных заказа", ["content"]],
+      [
+        "Заказ уже собираю. Вижу два оплаченных заказа.",
+        "Вижу два оплаченных заказа.",
+        ["status", "content"],
+      ],
+      [
+        "Вижу два оплаченных заказа. Заказ уже собираю.",
+        "Вижу два оплаченных заказа.",
+        ["content", "status"],
+      ],
+      ["Собираю корзину.", "", ["status"]],
+      [
+        "Собираю корзину. Магазин открыт до 21:00.",
+        "Магазин открыт до 21:00.",
+        ["status", "content"],
+      ],
+      ["Самовывоз доступен.\nСобираю корзину.", "Самовывоз доступен.", ["content", "status"]],
+      ["[[progress:t_test01]]Собираю корзину.", "", null],
+      ["[[progress:t_test01]]Собираю корзину.\nФото не требуется.", "Фото не требуется.", null],
+      ["[[answer]]Вижу два оплаченных заказа", "Вижу два оплаченных заказа", null],
+      ["Total: 42. Working on the ledger.", "Total: 42.", ["content", "status"]],
+      ["Выберите другой день.", "Выберите другой день.", ["content"]],
     ] as const) {
       const a = await dispatch();
+      const prompts: string[] = [];
+      a.rt.dispatchChecker = (rt, text) =>
+        dispatchContent(rt, text, async (_, prompt) => {
+          prompts.push(prompt);
+          return { text: JSON.stringify(labels), model: "fixture", ms: 0 };
+        });
       await a.result(a.t, "STATUS: failed\nMissing ledger.");
       await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
+      expect(prompts).toHaveLength(labels ? 1 : 0);
+      expect(prompts.join("")).not.toContain("Reference 37");
       const fresh = new Store(a.rt.store.root);
       await fresh.loadAll();
       const parts = fresh.view("s").filter((e) => e.kind === "task" || e.kind === "agent");
@@ -626,5 +652,59 @@ test("an unmarked stale acknowledgement never inherits authority from DETAILS or
       expect(a.pushes).toHaveLength(1);
       a.rt.dispose();
     }
+  }
+});
+
+test("an unreadable source decision cannot invent content or replace a stop", async () => {
+  for (const response of ["not JSON", '["content","status"]', '["invented"]']) {
+    const a = await dispatch();
+    a.rt.dispatchChecker = (rt, text) =>
+      dispatchContent(rt, text, async () => ({ text: response, model: "fixture", ms: 0 }));
+    await a.result(a.t, "STATUS: failed\nMissing ledger.");
+    await a.deskTurn("desk", "Unclassified original.");
+    expect(a.rt.store.view("s").at(-1)).toMatchObject({
+      kind: "task",
+      event: "failed",
+      details: "Earlier desk message (status unverified):\nUnclassified original.",
+    });
+    expect(a.pushes).toHaveLength(1);
+    a.rt.dispose();
+  }
+});
+
+test("BB without a receiver key: crash after invocation but before submitted can repeat only the notification", async () => {
+  const a = await dispatch();
+  const store = a.rt.store;
+  const save = store.saveTasks.bind(store);
+  store.saveTasks = async (slug) => {
+    if (a.t.failureDelivery?.phase === "submitted") throw new Error("crash after invocation");
+    await save(slug);
+  };
+  let actions = 0;
+  Object.assign(a.rt.sdk.threads, {
+    send: async () => {
+      actions++;
+    },
+    spawn: async () => {
+      actions++;
+    },
+  });
+  await expect(a.result(a.t, "STATUS: failed\nMissing ledger.")).rejects.toThrow(
+    "crash after invocation",
+  );
+  expect(a.pushes).toHaveLength(1);
+  const key = a.t.failureDelivery!.key;
+  a.rt.dispose();
+  for (let i = 0; i < 2; i++) {
+    const fresh = new Store(store.root);
+    await fresh.loadAll();
+    const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+    await next.reconcile("s", false);
+    expect(fresh.task("s", a.t.ref)?.failureDelivery).toMatchObject({ phase: "sent", key });
+    expect(fresh.view("s").filter((e) => e.eventKey === key)).toHaveLength(1);
+    expect(a.pushes).toHaveLength(2);
+    expect(a.pushes[0]).toEqual(a.pushes[1]);
+    expect(actions).toBe(0);
+    next.dispose();
   }
 });

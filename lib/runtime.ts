@@ -58,6 +58,7 @@ import {
   threadQuestionChecker,
 } from "./delegate.ts";
 import { DESK_START_MS, deadSession, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
+import { dispatchContent } from "./dispatchContent.ts";
 import {
   ask,
   askerOfTurn,
@@ -753,6 +754,8 @@ export class Runtime {
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
   resultChecker: ResultChecker = threadResultChecker;
+  dispatchChecker = dispatchContent;
+  private readonly checkingDispatch = new Map<string, Promise<string | null>>();
   // AGT-369: install a classifier only once BB can enforce no tools and no writes.
   classify?: Classify;
   /** AGT-471 (D-090): whether the user's own words answer a question; tests put a fake here. */
@@ -1352,7 +1355,7 @@ export class Runtime {
     if (!opts.wakeRef && opts.sender.kind === "user")
       extra.push(
         "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
-        "After dispatch use [[silent]] for progress alone, or put each progress update on its own line prefixed [[progress:t_abcdef]] with the exact task ref. Put facts and instructions on separate lines. Prefix a standalone independent reply or question with [[reply]]. Never mix an unmarked promise with facts or technical details.",
+        "After dispatch the plugin shows worker status from the actual attempt. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -3508,30 +3511,46 @@ export class Runtime {
                 eventKey,
               });
           } else {
-            const added = await this.store.append(slug, () => {
+            const dispatch = fd.dispatch;
+            let checked: string | null | undefined;
+            let needsCheck = false;
+            const publish = (): NewEntry | null => {
               let link = answer;
               if (!answers && !root && target.audience === "user" && turnId && !wakeRefOf(turnId)) {
                 const filtered = currentProgress(
                   split.text,
-                  fd.dispatch,
+                  dispatch,
                   turnId,
                   record.tasks.tasks,
                   !!prefix,
                 );
-                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug));
+                if (filtered === null && checked === undefined) {
+                  needsCheck = true;
+                  return null;
+                }
+                text = scrub(filtered ?? checked ?? "", this.titleOf(slug), this.noteIdOf(slug));
                 const stop =
-                  !prefix && fd.dispatch?.turn === turnId
-                    ? this.dispatchStop(slug, fd.dispatch.attempts)
+                  !prefix && dispatch?.turn === turnId
+                    ? this.dispatchStop(slug, dispatch.attempts)
                     : undefined;
-                if (stop && !text && details)
+                const extra =
+                  checked === null
+                    ? [
+                        `Earlier desk message (status unverified):\n${maskSecrets(mainText)}`,
+                        details,
+                      ]
+                        .filter(Boolean)
+                        .join("\n\n")
+                    : details;
+                if (stop && !text && extra)
                   return {
                     kind: "patch",
                     target: stop.id,
-                    set: { details: [stop.details, details].filter(Boolean).join("\n\n") },
+                    set: { details: [stop.details, extra].filter(Boolean).join("\n\n") },
                     eventKey,
                   };
                 if (stop?.answer) link = { root: stop.answer.root };
-                if (!mainText && !text && fd.dispatch?.turn !== turnId) text = details ?? "";
+                if (!mainText && !text && dispatch?.turn !== turnId) text = details ?? "";
                 if (!text) return null;
               }
               return {
@@ -3545,8 +3564,26 @@ export class Runtime {
                 ...(answers ? { answers } : {}),
                 eventKey,
               };
-            });
-            if (added) this.signal(slug, "agent");
+            };
+            let added = await this.store.append(slug, publish);
+            if (needsCheck && !this.store.hasKey(slug, eventKey)) {
+              let pending = this.checkingDispatch.get(eventKey);
+              if (!pending) {
+                pending = this.dispatchChecker(this, maskSecrets(mainText)).catch(() => null);
+                this.checkingDispatch.set(eventKey, pending);
+              }
+              checked = await this.store.outside(slug, () => pending);
+              this.checkingDispatch.delete(eventKey);
+              if (
+                this.disposed ||
+                this.store.get(slug) !== record ||
+                fd.threadId !== threadId ||
+                fd.eventCursor >= o.seq
+              )
+                return;
+              added = await this.store.append(slug, publish);
+            }
+            if (added) this.signal(slug, added.kind);
           }
           said = withoutVis(text);
           // An answer to another agent folds to a peer row: the card keeps the content.
@@ -6435,7 +6472,8 @@ export class Runtime {
         outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
       });
     if (typeof key !== "string") {
-      // Before invocation a restart must retry. After invocation even a lost receipt may mean delivery.
+      // BB cannot accept key.key. A crash before submitted is durable can replay the RPC.
+      // Moving the write above send would silently lose notifications before invocation.
       const receipt = send(true).then(
         () => true,
         (err) => {
