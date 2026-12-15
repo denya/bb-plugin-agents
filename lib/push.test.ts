@@ -708,3 +708,206 @@ test("BB without a receiver key: crash after invocation but before submitted can
     next.dispose();
   }
 });
+
+test("keyed stops survive queue rollback, lost replies and crashes across two restarts", async () => {
+  for (const boundary of ["before", "rollback", "lost", "invalid", "after", "timeout"]) {
+    const a = await dispatch();
+    const store = a.rt.store;
+    const { Database } = await import("bun:sqlite");
+    const open = () => new Database(`${store.root}/receiver.sqlite`);
+    let db = open();
+    db.run(
+      "CREATE TABLE queue(sender TEXT, k TEXT, payload TEXT, done INTEGER DEFAULT 0, UNIQUE(sender,k))",
+    );
+    const accept = (sender: string, input: Push & { idempotencyKey: string }, rollback = false) =>
+      db.transaction(() => {
+        db.run("INSERT OR IGNORE INTO queue(sender,k,payload) VALUES(?,?,?)", [
+          sender,
+          input.idempotencyKey,
+          JSON.stringify(input),
+        ]);
+        if (rollback) throw new Error("rollback");
+        const row = db
+          .query("SELECT rowid AS id FROM queue WHERE sender=? AND k=?")
+          .get(sender, input.idempotencyKey) as { id: number };
+        return { ok: true, receiptId: String(row.id), idempotencyKey: input.idempotencyKey };
+      })();
+    let first = true;
+    let actions = 0;
+    let channels = 0;
+    const drain = () => {
+      channels += db.run("UPDATE queue SET done=1 WHERE done=0").changes;
+    };
+    const calls: (Push & { idempotencyKey: string })[] = [];
+    const call = a.rt.sdk.plugins.callRpc.bind(a.rt.sdk.plugins);
+    Object.assign(a.rt.sdk.plugins, {
+      callRpc: async (args: Parameters<typeof call>[0]) => {
+        if (args.method === "notifications.capabilities") return { idempotencyKey: true };
+        if (args.method !== "notifications.send") return call(args);
+        const input = args.input as Push & { idempotencyKey: string };
+        calls.push(input);
+        const disk = new Store(store.root);
+        await disk.loadAll();
+        expect(disk.task("s", a.t.ref)?.failureDelivery?.payload).toEqual(input);
+        if (first && boundary === "before") throw new Error("before");
+        const receipt = accept("agents", input, first && boundary === "rollback");
+        drain();
+        if (first && boundary === "lost") throw new Error("lost");
+        if (first && boundary === "timeout") throw new DOMException("timeout", "TimeoutError");
+        if (first && boundary === "invalid") return { ...receipt, idempotencyKey: "wrong" };
+        return receipt;
+      },
+    });
+    Object.assign(a.rt.sdk.threads, {
+      send: async () => {
+        actions++;
+      },
+      spawn: async () => {
+        actions++;
+      },
+    });
+    const save = store.saveTasks.bind(store);
+    store.saveTasks = async (slug) => {
+      if (boundary === "after" && a.t.failureDelivery?.phase === "sent") throw new Error("crash");
+      await save(slug);
+    };
+    const result = a.result(a.t, "STATUS: failed\nMissing ledger.");
+    if (boundary === "after") await expect(result).rejects.toThrow("crash");
+    else await result;
+    first = false;
+    a.rt.dispose();
+    for (let i = 0; i < 2; i++) {
+      db.close();
+      db = open();
+      const fresh = new Store(store.root);
+      await fresh.loadAll();
+      const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+      fresh.require("s").agent.name = "Renamed";
+      await next.reconcile("s", false);
+      expect(fresh.task("s", a.t.ref)?.failureDelivery).toMatchObject({
+        phase: "sent",
+        receiptId: "1",
+      });
+      expect(fresh.view("s").filter((e) => e.kind === "task" && e.event === "failed")).toHaveLength(
+        1,
+      );
+      expect(calls).toEqual([calls[0]!, calls[0]!]);
+      expect(channels).toBe(1);
+      expect(actions).toBe(0);
+      next.dispose();
+    }
+    const input = calls[0]!;
+    const concurrent = await Promise.all(
+      ["a", "b"].map(async (body) => accept("agents", { ...input, body })),
+    );
+    expect(concurrent.map((r) => r.receiptId)).toEqual(["1", "1"]);
+    expect(db.query("SELECT payload FROM queue").get()).toEqual({ payload: JSON.stringify(input) });
+    expect(accept("another", input).receiptId).toBe("2");
+    drain();
+    expect(channels).toBe(2);
+    db.close();
+  }
+});
+
+test("legacy stops never replay on upgrade, the next stop uses a distinct key", async () => {
+  for (const outcome of ["lost", "received", "crash"]) {
+    const a = await dispatch();
+    let upgraded = false;
+    const call = a.rt.sdk.plugins.callRpc.bind(a.rt.sdk.plugins);
+    Object.assign(a.rt.sdk.plugins, {
+      callRpc: async (args: Parameters<typeof call>[0]) => {
+        if (upgraded && args.method === "notifications.capabilities")
+          return { idempotencyKey: true };
+        const response = await call(args);
+        if (args.method === "notifications.send") {
+          if (upgraded)
+            return {
+              ok: true,
+              receiptId: "new",
+              idempotencyKey: (args.input as { idempotencyKey: string }).idempotencyKey,
+            };
+          if (outcome === "lost") throw new Error("lost");
+        }
+        return response;
+      },
+    });
+    if (outcome === "crash") {
+      const save = a.rt.store.saveTasks.bind(a.rt.store);
+      a.rt.store.saveTasks = async (slug) => {
+        if (a.t.failureDelivery?.phase === "submitted") throw new Error("crash");
+        await save(slug);
+      };
+      await expect(a.result(a.t, "STATUS: failed\nFirst failure.")).rejects.toThrow("crash");
+      a.rt.dispose();
+      upgraded = true;
+      for (let restart = 0; restart < 2; restart++) {
+        const fresh = new Store(a.rt.store.root);
+        await fresh.loadAll();
+        const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+        await next.reconcile("s", false);
+        expect(a.pushes).toHaveLength(1);
+        expect(fresh.task("s", a.t.ref)?.failureDelivery?.phase).toBe("skipped");
+        next.dispose();
+      }
+      continue;
+    }
+    await a.result(a.t, "STATUS: failed\nFirst failure.");
+    const old = a.t.failureDelivery!.key;
+    expect(a.pushes[0]).not.toHaveProperty("idempotencyKey");
+    upgraded = true;
+    await a.rt.reconcile("s", false);
+    expect(a.pushes).toHaveLength(1);
+    a.t.revision++;
+    await a.result(a.t, "STATUS: failed\nSecond failure.");
+    expect(a.pushes).toHaveLength(2);
+    expect(a.t.failureDelivery!.key).not.toBe(old);
+    expect(a.pushes[1]).toHaveProperty("idempotencyKey", a.t.failureDelivery!.key);
+    a.rt.dispose();
+  }
+});
+
+test("concurrent recovery never downgrades a keyed stop or drops it on the next revision", async () => {
+  const a = await dispatch();
+  const receipts = new Map<string, string>();
+  let supported = true;
+  let lose = true;
+  const call = a.rt.sdk.plugins.callRpc.bind(a.rt.sdk.plugins);
+  const keys: string[] = [];
+  Object.assign(a.rt.sdk.plugins, {
+    callRpc: async (args: Parameters<typeof call>[0]) => {
+      if (args.method === "notifications.capabilities") return { idempotencyKey: supported };
+      if (args.method !== "notifications.send") return call(args);
+      const { idempotencyKey } = args.input as { idempotencyKey: string };
+      keys.push(idempotencyKey);
+      await Bun.sleep(1);
+      if (!receipts.has(idempotencyKey)) receipts.set(idempotencyKey, String(receipts.size + 1));
+      if (lose) throw new Error("lost reply");
+      return { ok: true, idempotencyKey, receiptId: receipts.get(idempotencyKey) };
+    },
+  });
+  await a.result(a.t, "STATUS: failed\nFirst failure.");
+  const first = a.t.failureDelivery!.key;
+  supported = false;
+  await a.rt.reconcile("s", false);
+  expect(keys).toEqual([first]);
+  supported = true;
+  lose = false;
+  a.t.revision++;
+  await a.result(a.t, "STATUS: failed\nSecond failure.");
+  const second = a.t.failureDelivery!.key;
+  expect(first).not.toBe(second);
+  a.rt.dispose();
+  const recover = async () => {
+    const store = new Store(a.rt.store.root);
+    await store.loadAll();
+    return new Runtime(a.rt.bb, store, new Roles(), a.rt.settings);
+  };
+  const clients = await Promise.all([recover(), recover()]);
+  await Promise.all(clients.map((rt) => rt.reconcile("s", false)));
+  for (const rt of clients) {
+    expect(rt.store.require("s").tasks.priorStops).toEqual([]);
+    rt.dispose();
+  }
+  expect(keys).toEqual([first, second, first, first]);
+  expect(receipts.size).toBe(2);
+});

@@ -4082,9 +4082,23 @@ export class Runtime {
       task.failureDelivery?.revision === task.revision
     )
       return false;
+    const record = this.store.require(slug);
+    const previous = task.failureDelivery;
+    if (previous?.phase === "pending" && previous.payload && previous.mode !== "legacy") {
+      record.tasks.priorStops ??= [];
+      record.tasks.priorStops.push(previous);
+    }
+    const idempotencyKey = `${key}:stop:${task.ref}:${task.revision}`;
+    const threadId = record.agent.frontDesk.threadId;
     task.failureDelivery = {
       revision: task.revision,
-      key: `${key}:stop:${task.ref}:${task.revision}`,
+      key: idempotencyKey,
+      payload: {
+        title: scrub(record.agent.name).slice(0, 80),
+        body: pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
+        ...(threadId ? { threadId } : {}),
+        idempotencyKey,
+      },
       phase: "pending",
     };
     task.finishedAt ??= nowIso();
@@ -6450,6 +6464,8 @@ export class Runtime {
     if (body) await this.sendPush(slug, key, body);
   }
 
+  private readonly sendingStops = new WeakSet<NonNullable<Task["failureDelivery"]>>();
+
   /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
   private async sendPush(
     slug: string,
@@ -6472,21 +6488,69 @@ export class Runtime {
         outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
       });
     if (typeof key !== "string") {
-      // BB cannot accept key.key. A crash before submitted is durable can replay the RPC.
-      // Moving the write above send would silently lose notifications before invocation.
-      const receipt = send(true).then(
-        () => true,
-        (err) => {
-          this.bb.log.info(`push unconfirmed: ${errMessage(err)}`);
-          return false;
-        },
-      );
-      key.phase = "submitted";
-      await this.store.saveTasks(slug);
-      if (!(await receipt)) return false;
-      key.phase = "sent";
-      await this.store.saveTasks(slug);
-      return true;
+      if (key.phase !== "pending" || this.sendingStops.has(key)) return false;
+      this.sendingStops.add(key);
+      try {
+        const capabilities = await this.sdk.plugins
+          .callRpc({
+            pluginId: "push-notifications",
+            method: "notifications.capabilities",
+            input: {},
+            signal: AbortSignal.timeout(5000),
+            outputSchema: z.object({ idempotencyKey: z.boolean() }),
+          })
+          .catch(() => null);
+        if (this.disposed) return false;
+        if (capabilities?.idempotencyKey === true) {
+          // An unkeyed attempt may already have reached the old BB.
+          if (key.mode === "legacy" || !key.payload) {
+            key.phase = "skipped";
+            await this.store.saveTasks(slug);
+            return false;
+          }
+          key.mode = "keyed";
+          await this.store.saveTasks(slug);
+          if (this.disposed) return false;
+          const schema = z.object({
+            ok: z.literal(true),
+            idempotencyKey: z.literal(key.key),
+            receiptId: z.string().min(1),
+          });
+          const reply = await this.sdk.plugins
+            .callRpc({
+              pluginId: "push-notifications",
+              method: "notifications.send",
+              input: key.payload,
+              signal: AbortSignal.timeout(15000),
+              outputSchema: schema,
+            })
+            .catch(() => null);
+          const receipt = schema.safeParse(reply);
+          if (!receipt.success) return false;
+          key.receiptId = receipt.data.receiptId;
+        } else {
+          // Never downgrade an uncertain keyed request to a second, unkeyed send.
+          if (key.mode === "keyed") return false;
+          key.mode = "legacy";
+          await this.store.saveTasks(slug);
+          if (this.disposed) return false;
+          const receipt = send(true).then(
+            () => true,
+            (err) => {
+              this.bb.log.info(`push unconfirmed: ${errMessage(err)}`);
+              return false;
+            },
+          );
+          key.phase = "submitted";
+          await this.store.saveTasks(slug);
+          if (!(await receipt)) return false;
+        }
+        key.phase = "sent";
+        await this.store.saveTasks(slug);
+        return true;
+      } finally {
+        this.sendingStops.delete(key);
+      }
     }
     try {
       await send(true);
@@ -6578,7 +6642,8 @@ export class Runtime {
       ...newest(done.filter((t) => !t.routine)).slice(0, 20),
       ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
     ]);
-    const kept = (t: Task) => !finished(t) || keep.has(t) || !!t.matter;
+    const kept = (t: Task) =>
+      t.failureDelivery?.phase === "pending" || !finished(t) || keep.has(t) || !!t.matter;
     const pruned = record.tasks.tasks.filter((t) => !kept(t));
     record.tasks.tasks = record.tasks.tasks.filter(kept);
     // B-113 (AGT-102): the worker thread of pruned work goes to the archive, so
@@ -8292,14 +8357,35 @@ export class Runtime {
       (i) => requestLive(i) && Date.now() > i.due + 10 * 60_000,
     ).length;
     if (overdue) notes.push(`${overdue} request(s) to other agents are past their deadline`);
+    const prior = record.tasks.priorStops;
+    if (prior?.length) {
+      for (const stop of prior)
+        if (
+          stop.phase === "pending" &&
+          stop.payload &&
+          this.settings.notifyResults &&
+          !isSandbox(slug, record)
+        )
+          await this.sendPush(slug, stop, stop.payload.body);
+      if (prior.some((stop) => stop.phase !== "pending")) {
+        record.tasks.priorStops = prior.filter((stop) => stop.phase === "pending");
+        await this.store.saveTasks(slug);
+      }
+    }
     for (const task of record.tasks.tasks) {
       const delivery = task.failureDelivery;
-      if (
-        task.state === "failed" &&
-        delivery?.revision === task.revision &&
-        delivery.phase === "pending"
-      )
-        await this.taskEntry(slug, task, "failed", delivery.key, { text: task.result?.text });
+      if (delivery?.phase !== "pending") continue;
+      if (task.state === "failed" && delivery.revision === task.revision) {
+        if (this.store.hasKey(slug, delivery.key)) await this.notify(slug, task, "", "failed");
+        else await this.taskEntry(slug, task, "failed", delivery.key, { text: task.result?.text });
+      } else if (
+        delivery.mode !== "legacy" &&
+        delivery.payload &&
+        this.settings.notifyResults &&
+        !isSandbox(slug, record)
+      ) {
+        await this.sendPush(slug, delivery, delivery.payload.body);
+      }
     }
     // 4. Tasks starting without a thread.
     for (const task of record.tasks.tasks) {

@@ -589,11 +589,14 @@ export interface Task {
    * a model switch), saved before the SDK call. The caps count these.
    */
   attempts?: Attempt[];
-  /** Only a pending stop has not yet invoked the notification service. */
+  /** A keyed stop remains pending until BB confirms durable acceptance. */
   failureDelivery?: {
     revision: number;
     key: string;
     phase: "pending" | "submitted" | "sent" | "skipped";
+    payload?: { title: string; body: string; threadId?: string; idempotencyKey: string };
+    mode?: "legacy" | "keyed";
+    receiptId?: string;
   };
   /** B-146: a recovery in progress; its late events are expected, not an end. */
   recovery?: Recovery | null;
@@ -665,6 +668,7 @@ export interface Recovery {
 }
 
 export interface TasksJson {
+  priorStops?: NonNullable<Task["failureDelivery"]>[];
   schema: 1;
   tasks: Task[];
 }
