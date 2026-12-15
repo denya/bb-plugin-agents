@@ -139,7 +139,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-546: checker outage with and without a previously published fact.
 // AGT-546: 20 restored utterances, with and without details, independent of the model.
 // AGT-545: phrase-level English/Spanish evidence and ambiguous tokens.
-const TEST_CEILING = 1982;
+// AGT-546: field provenance across restart, unmarked observations and passive status verdicts.
+const TEST_CEILING = 1985;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -35,6 +35,9 @@ export function currentProgress(
       ? running(task.title)
       : "";
   };
+  const refs = Object.keys(attempts);
+  const separated = refs.length > 0 && refs.every((ref) => dispatch?.separated?.includes(ref));
+  if (separated && !substantive) return refs.map(status).filter(Boolean).join("\n");
   const lines = raw.split("\n");
   const marker = /^\s*\[\[progress:(t_[a-z0-9]+)\]\]\s*/;
   if (lines.some((line) => marker.test(line)))
@@ -45,7 +48,6 @@ export function currentProgress(
       })
       .join("\n")
       .trim();
-  const refs = Object.keys(attempts);
   if (substantive || !refs.length) return raw;
   if (facts === undefined) return null;
   return facts || refs.map(status).filter(Boolean).join("\n");

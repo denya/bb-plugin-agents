@@ -511,6 +511,94 @@ test("a restored stopped attempt keeps facts verbatim and cannot announce progre
     }
 });
 
+test("restored facts survive changes of subject, voice and word order without a verifier", async () => {
+  for (const withDetails of [false, true])
+    for (const [fact, body, separate] of [
+      ["", "Корзина будет собрана через пять минут.", false],
+      ["", "Уже в процессе, скоро всё будет готово.", false],
+      ["", "Начинаю оформление заказа.", false],
+      ["", "Пошёл собирать корзину.", false],
+      ["Заказ оплачен.", "Заказ оплачен. Курьер будет вызван через минуту.", false],
+      ["Заказ оплачен", "Заказ оплачен и сейчас соберу корзину.", false],
+      ["Заказ оплачен", "Заказ оплачен — сейчас соберу корзину.", false],
+      ["Чек получен.", "Чек получен. Уже занимаюсь заказом.", false],
+      ["Сумма к оплате — 45 евро.", "Сумма к оплате — 45 евро. Сейчас оформлю заказ.", false],
+      [
+        "По счёту вижу оплату 45 евро.",
+        "По счёту вижу оплату 45 евро. Сейчас оформлю заказ.",
+        false,
+      ],
+      ["Подтверждаю получение оплаты.", "Подтверждаю получение оплаты.", false],
+      ["В выписке вижу два списания.", "В выписке вижу два списания.", false],
+      ["Оплачено 50%.", "Сейчас оформлю заказ.", true],
+    ] as const) {
+      const a = await dispatch();
+      if (separate) await a.rt.dispatched("s", a.t.ref, fact);
+      await a.result(a.t, "STATUS: failed\nMissing ledger.");
+      await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
+      a.rt.dispose();
+      const store = new Store(a.rt.store.root);
+      await store.loadAll();
+      const next = new Runtime(a.rt.bb, store, new Roles(), a.rt.settings);
+      const last = chatList(next, { slug: "s", limit: 10 }).entries.at(-1)!;
+      const visible = last.parts ? visibleParts(last.parts) : [last];
+      expect(visible.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
+        fact ? [fact] : [],
+      );
+      expect(visible.at(-1)).toMatchObject({ kind: "task", event: "failed" });
+      expect(a.pushes).toHaveLength(1);
+      next.dispose();
+    }
+});
+
+test("separate dispatch fields survive restart and never classify or echo desk status", async () => {
+  for (const running of [true, false])
+    for (const finding of [
+      null,
+      "В выписке вижу два списания.",
+      "Курьер будет вызван через минуту — так указано в квитанции.",
+    ]) {
+      const a = await dispatch();
+      await a.rt.dispatched("s", a.t.ref, finding);
+      await a.rt.store.saveTasks("s");
+      if (!running) await a.result(a.t, "STATUS: failed\nMissing ledger.");
+      a.rt.dispose();
+      const store = new Store(a.rt.store.root);
+      await store.loadAll();
+      const roles = new Roles();
+      roles.set("thr_fd", { slug: "s", role: "front-desk", ref: null });
+      const next = new Runtime(a.rt.bb, store, roles, a.rt.settings);
+      let checks = 0;
+      next.dispatchChecker = async () => {
+        checks++;
+        return "must not appear";
+      };
+      const process = next.processThread.bind(next);
+      a.rt.processThread = process;
+      await a.deskTurn("desk", "Unmarked text in any language.\nDETAILS:\nReference 37");
+      await process("s", "thr_fd");
+      expect(checks).toBe(0);
+      const entries = store.view("s");
+      expect(entries.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual([
+        ...(finding ? [finding] : []),
+        ...(running ? ["Ledger totals · in progress"] : []),
+      ]);
+      if (!running) expect(entries.at(-1)).toMatchObject({ kind: "task", event: "failed" });
+      next.dispose();
+    }
+});
+
+test("a status verdict can remove a passive promise without checking its verb", async () => {
+  const a = await dispatch();
+  const result = await dispatchContent(a.rt, "Phase X → Beta", async () => ({
+    text: '{"omit":[1]}',
+    model: "fixture",
+    ms: 0,
+  }));
+  expect(result).toBe("Phase X");
+  a.rt.dispose();
+});
+
 test("a late partial answer and the stop survive reload in visible order", async () => {
   const a = await dispatch();
   await a.result(a.t, "STATUS: failed\nMissing ledger.");

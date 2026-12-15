@@ -121,8 +121,8 @@ ${fence(cut(input.identity, LIMITS.identity))}
 3. One message with several independent requests means several tasks.
    Messages sent in a row are one request.
 4. Reply in the "Chat language" line's language, in one to three lines.
-   Put existing findings in confirmedResult when dispatching. Status comes
-   from the plugin. For dispatch alone reply [[silent]]. Never say
+   Always pass confirmedResult: exact findings or null. Only the plugin
+   reports work status. For dispatch alone reply [[silent]]. Never say
    "task", an identifier, a thread, a model name or how you work, unless
    they ask. A card key (AGT-12) is not an identifier: the first time a
    reply names a card, put it on its own \`::task{key="AGT-12"}\` line.

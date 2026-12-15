@@ -45,7 +45,7 @@ export interface FrontDesk {
   /** The user entry (or wake key) whose turn runs now, and its pick. */
   turnEntryId: string | null;
   turnPick: ModelPick | null;
-  dispatch?: { turn: string; attempts: Record<string, string> };
+  dispatch?: { turn: string; attempts: Record<string, string>; separated?: string[] };
   /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
   /** Actual model and durable dispatch intent for this entry or wake. */

@@ -987,9 +987,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     .trim()
     .min(1)
     .max(4000)
-    .optional()
+    .nullable()
+    .default(null)
     .describe(
-      "Already established facts for the user, shown separately from the work being dispatched. No status, promises, routing, technical details or instructions for the worker. Do not repeat in the reply.",
+      "Pass null if no result is established. Otherwise give already established facts for the user, shown separately from the work being dispatched. No status, promises, routing, technical details or instructions for the worker. Do not repeat in the reply.",
     );
 
   tool({

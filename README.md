@@ -124,6 +124,17 @@ Settings, commands and files: [docs/REFERENCE.md](docs/REFERENCE.md).
 The rules the plugin follows: [docs/PRINCIPLES.md](docs/PRINCIPLES.md).
 A demo with made-up agents: [demo/README.md](demo/README.md).
 
+## Dispatch replies
+
+Dispatch status comes from the current attempt. The desk sends established facts
+separately in `confirmedResult` (null when there are none). A new dispatch
+never uses free-form text to establish its status. A separate direct answer
+or question uses `[[answer]]` or `[[reply]]`. Old, unmarked
+replies have a local fallback trained on synthetic messages. It estimates which
+clauses report activity, without a network request. This is less reliable than
+using the separate fields. See `scripts/train-dispatch.py` for the training
+procedure and `lib/dispatchWeights.json` for the corpus fingerprint and weights.
+
 ## License
 
 The plugin code is MIT. See [LICENSE](LICENSE).
@@ -131,14 +142,6 @@ The plugin code is MIT. See [LICENSE](LICENSE).
 English and Spanish reply checks run locally using the small character
 n-gram model from [ELD](https://github.com/nitotm/efficient-language-detector-js)
 by Nito T.M. (copyright 2023, 2025), under [Apache 2.0](docs/ELD-LICENSE.txt).
-
-The separate Russian verb data in `lib/ruFirstPerson.json` is adapted from
-[OpenCorpora](https://opencorpora.org/) contributors, dictionary revision 394551
-via [Az.js 0.2.3](https://www.npmjs.com/package/az/v/0.2.3), under
-[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
-`scripts/ru-first-person.mjs` selects first-person forms, removes noun
-homographs, folds ё into е and compresses the list. No dictionary service is required.
-
 
 ## Tests
 

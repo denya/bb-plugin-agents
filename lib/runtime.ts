@@ -1363,7 +1363,7 @@ export class Runtime {
     if (!opts.wakeRef && opts.sender.kind === "user")
       extra.push(
         "Keep one answer per request. Links, explanation and corrections for the same job: tell the task with sameAnswer:true. If a second task is needed, set answerOf to the first ref, even across turns. For a wider check that fully includes it, set coversAnswer:true and require all findings and limitations in the wider report. Separate requests in one turn: independentAnswer:true. Prefix only a substantive partial answer alongside dispatched work with [[answer]], never progress or questions.",
-        "Before dispatch put already verified findings in confirmedResult on agents_task_start or agents_task_tell. Do not repeat them. The plugin shows them separately and supplies the actual worker status. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
+        "Always pass confirmedResult on agents_task_start and agents_task_tell: copy verified findings verbatim, or pass null when there are none. Do not repeat them. Plain dispatch prose is discarded. The plugin shows them separately and supplies the actual worker status. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
       );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
@@ -1888,7 +1888,7 @@ export class Runtime {
     await this.store.saveAgent(slug);
   }
 
-  async dispatched(slug: string, ref: string, confirmedResult?: string) {
+  async dispatched(slug: string, ref: string, confirmedResult?: string | null) {
     const fd = this.store.require(slug).agent.frontDesk;
     const turn = fd.turnEntryId;
     const task = this.store.task(slug, ref);
@@ -1896,6 +1896,11 @@ export class Runtime {
     if (!turn || !task || !user || user.kind !== "user") return;
     if (fd.dispatch?.turn !== turn) fd.dispatch = { turn, attempts: {} };
     fd.dispatch.attempts[ref] = attemptId(task);
+    // Current tools always supply a result or null. Older dispatches mixed the two sources.
+    const separated = new Set(fd.dispatch.separated);
+    if (confirmedResult === undefined) separated.delete(ref);
+    else separated.add(ref);
+    fd.dispatch.separated = [...separated];
     await this.store.saveAgent(slug);
     if (
       !confirmedResult ||
