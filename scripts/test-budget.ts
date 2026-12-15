@@ -141,7 +141,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-545: phrase-level English/Spanish evidence and ambiguous tokens.
 // AGT-546: field provenance across restart, unmarked observations and passive status verdicts.
 // AGT-546: both event orders across START/TELL, silent/progress and checker availability.
-const TEST_CEILING = 1986;
+// AGT-549: two recovered beta.12 regressions for host account identity and retry after closed preflight.
+const TEST_CEILING = 1988;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
