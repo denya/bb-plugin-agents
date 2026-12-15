@@ -86,7 +86,14 @@ import { lastStep, type StepRow, stepLines } from "./handover.ts";
 import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
-import { chatLabels, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
+import {
+  chatLabels,
+  conversationLanguage,
+  draftProblem,
+  draftResult,
+  expectedLanguage,
+  wrongScript,
+} from "./language.ts";
 import {
   bookLimit,
   classifyFailure,
@@ -4532,17 +4539,36 @@ export class Runtime {
           ? taken.blocked
           : null;
       const env = blocked ? blockedEnvelope(plain, blocked, expectedLanguage(task)) : plain;
-      if (
-        !quiet &&
-        (env.status === "done" || env.status === null) &&
-        task.languageRetried !== task.revision &&
-        wrongScript(env.text, expectedLanguage(task)) &&
-        (await this.askAgainInLanguage(slug, task, expectedLanguage(task) as string))
-      ) {
-        // Not published: the worker writes it again once (plan step 4).
-        task.eventCursor = Math.max(task.eventCursor, o.seq);
-        await this.store.saveTasks(slug);
-        return;
+      if (!quiet && (env.status === "done" || env.status === null)) {
+        const reply = task.draftLanguage ? (draftResult(o.text) ?? draftResult(env.text)) : null;
+        const problem =
+          reply && task.draftLanguage ? draftProblem(reply.draft, task.draftLanguage) : null;
+        const language = expectedLanguage(task);
+        const wrongReport = wrongScript(reply?.report ?? env.text, language);
+        const correction =
+          problem ??
+          (reply && wrongReport
+            ? `Keep the draft unchanged and rewrite only the report in ${language}.`
+            : null);
+        if (
+          (problem || wrongReport) &&
+          task.languageRetried !== task.revision &&
+          (await this.askAgainInLanguage(slug, task, language, correction))
+        ) {
+          task.eventCursor = Math.max(task.eventCursor, o.seq);
+          await this.store.saveTasks(slug);
+          return;
+        }
+        if (correction) {
+          env.status = "failed";
+          env.text =
+            language === "Russian"
+              ? "Не удалось подтвердить язык черновика. Результат отклонён."
+              : correction;
+          env.files = [];
+          delete env.details;
+          delete env.sources;
+        }
       }
       if (quiet && task.routine) {
         task.routine.quiet = task.routine.report !== "always";
@@ -6332,7 +6358,12 @@ export class Runtime {
    * One automatic follow-up when a result came in the wrong script: the same
    * answer again in the task's language. False when it could not be sent.
    */
-  private async askAgainInLanguage(_slug: string, task: Task, language: string): Promise<boolean> {
+  private async askAgainInLanguage(
+    _slug: string,
+    task: Task,
+    language: string | null,
+    problem: string | null,
+  ): Promise<boolean> {
     if (!task.threadId) return false;
     task.languageRetried = task.revision;
     try {
@@ -6344,7 +6375,9 @@ export class Runtime {
         input: [
           {
             type: "text",
-            text: `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
+            text: problem
+              ? `${problem} Correct the indicated field in memory, preserve signatures and quotes and return the same JSON with a ${language ?? "separate"} report. Do not write, send or repeat any action.`
+              : `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
             mentions: [],
           },
         ],

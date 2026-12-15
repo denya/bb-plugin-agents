@@ -66,6 +66,7 @@ import {
   languageOf,
   REPLY_CHECK_HEADER,
   replyCheck,
+  replyLanguage,
 } from "./language.ts";
 import {
   findMatter,
@@ -1217,6 +1218,7 @@ export async function startTask(
     model: choice.model,
     modelLabel: choice.label,
     modelSource: choice.source,
+    ...(reply ? { draftLanguage: replyLanguage(sourceText) } : {}),
     ...(choice.source === "explicit"
       ? {
           workerModelPin: {
@@ -1952,6 +1954,13 @@ async function tellTaskInner(
   const followup = {
     hash: tellHash,
     instruction,
+    ...(reply && ctx.userSource
+      ? {
+          draftLanguage:
+            replyLanguage(ctx.userSource.text) ??
+            (correspondence(ctx.userSource.text) ? null : task.draftLanguage),
+        }
+      : {}),
     earlier: pendingHashes,
     attachments: args.attachments ?? [],
   };
@@ -2313,6 +2322,7 @@ function rememberInstruction(task: Task, text: string) {
 function rememberFollowup(task: Task, followup: NonNullable<PendingTell["followup"]>) {
   if (followup.attachments?.length)
     task.attachments = [...new Set([...task.attachments, ...followup.attachments])];
+  if (followup.draftLanguage !== undefined) task.draftLanguage = followup.draftLanguage;
   rememberInstruction(task, followup.instruction);
   task.lastTellHash = followup.hash;
   task.lastTellEarlierHashes = followup.earlier;
@@ -3735,6 +3745,10 @@ async function startSuccessor(
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
+  if (reply && ctx.userSource)
+    task.draftLanguage =
+      replyLanguage(ctx.userSource.text) ??
+      (correspondence(ctx.userSource.text) ? null : (task.draftLanguage ?? null));
   if (boardCard) task.boardCard = boardCard;
   if (place) task.computer = { place: place.place };
   else delete task.computer;

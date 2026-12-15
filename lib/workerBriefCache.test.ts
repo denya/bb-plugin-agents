@@ -226,7 +226,7 @@ test("the owner sets the language of greeting, body and closing, leaving quotes 
     "Flag a foreign greeting or sign-off",
   );
   for (const instruction of ["Ответь на английском.", "Reply in Spanish.", "Contesta en inglés."]) {
-    expect(replyCheck(instruction)).toBe(REPLY_CHECK);
+    expect(replyCheck(instruction)).toContain("Write the entire new reply in");
     expect(replyCheck(`Прочитай письмо.\n> ${instruction}\n${incoming}`)).not.toContain(
       instruction,
     );

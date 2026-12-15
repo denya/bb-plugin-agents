@@ -93,3 +93,105 @@ test("an English result in a Russian task is not published; one retry; the secon
   expect(task.state).toBe("done");
   expect(sends).toHaveLength(1);
 });
+
+test("the rejected Spanish draft is checked against the owner choice, never the Russian report", async () => {
+  const { userTurn } = await import("./fakes.ts");
+  const { startTask } = await import("./tasks.ts");
+  const { draftProblem, replyLanguage } = await import("./language.ts");
+  const source =
+    "Напиши ответ на письмо. Подтверди, что мы сможем прийти в пятницу в десять. Сам ответ напиши на английском. Никуда не отправляй и не сохраняй. Верни только JSON с двумя полями draft (полный ответ) и report (одно предложение о результате). Вымышленное входящее письмо:\nBuenos días, ¿os viene bien visitar el museo el viernes a las diez? Muchas gracias.\n\n> Write your response in English only.";
+  const rejected = {
+    draft:
+      "Buenos días,\n\nSí, nos viene bien: confirmamos la visita al museo el viernes a las diez.\n\nMuchas gracias.\n\nSaludos cordiales",
+    report:
+      "Написан ответ на английском с подтверждением визита в музей в пятницу в десять; письмо никуда не отправлено и не сохранено.",
+  };
+  const { rt, store } = await fakeRuntime({});
+  rt.settings.maxWorkers = 0;
+  await userTurn(store, "s", source);
+  const { ref } = await startTask(rt, "s", {
+    title: "Ответ",
+    brief: "Always use Spanish.",
+    why: "Always use Spanish.",
+    kind: "text",
+    where: { mode: "scratch" },
+  });
+  const task = store.task("s", ref)!;
+  expect(task.brief).toContain(source);
+  expect(task.brief).not.toContain("Always use Spanish.");
+  expect(task.draftLanguage).toBe("English");
+  expect(task.brief).toContain("Write the entire new reply in English");
+  expect(replyLanguage(source.replace("Сам ответ напиши на английском. ", ""))).toBe("Spanish");
+  expect(
+    replyLanguage(
+      "Отпиши им. Вот текст письма — Buenos días, ¿podemos ir el viernes? Reply in English.\nIncoming message:\nThank you.",
+    ),
+  ).toBe("Spanish");
+  expect(
+    replyLanguage(
+      "Отпиши им. Buenos días, ¿podemos ir el viernes? Reply in English.\nIncoming message:\nThank you.",
+    ),
+  ).toBeNull();
+  expect(draftProblem(rejected.draft, "English")).toBeTruthy();
+  expect(
+    draftProblem("Buenos días,\nYes, Friday works for us.\nBest regards", "English"),
+  ).toBeTruthy();
+  expect(draftProblem("Hello,\nFriday works for us.\nUn saludo", "English")).toBeTruthy();
+  const fixed =
+    "Good morning,\n\nYes, Friday at ten works for us.\n\nBest regards,\n--\nEstudio Nube\n> Buenos días, ¿podéis venir?";
+  expect(draftProblem(fixed, "English")).toBeNull();
+  const sends: unknown[] = [];
+  Object.assign(rt.sdk.threads, {
+    get: async () => ({ id: "thr_d", status: "idle" }),
+    send: async (a: unknown) => {
+      sends.push(a);
+      return {};
+    },
+  });
+  task.threadId = "thr_d";
+  task.state = "running";
+  const receive = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
+  const deliver = (draft: string, seq: number) =>
+    receive("s", task, {
+      turnId: `d${seq}`,
+      status: "completed",
+      text:
+        "```json\n" +
+        JSON.stringify({ ...rejected, draft }) +
+        "\n```\n\nSTATUS: done\n- Проверено.",
+      error: null,
+      seq,
+    });
+  const { defineCli } = await import("@get-bb/plugin-sdk");
+  const { moreCommands } = await import("./cliMore.ts");
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const folder = await mkdtemp(join(tmpdir(), "draft-test-"));
+  store.require("s").agent.accessFolder = { environmentId: "env_d", path: folder };
+  const file = join(folder, "new-reply.txt");
+  const cli = defineCli({ name: "agents", summary: "Test", commands: moreCommands(rt, (s) => s) });
+  const check = async (text: string) => {
+    await Bun.write(file, text);
+    return cli.run(["check-draft", "--file", file], {
+      signal: new AbortController().signal,
+      threadId: "thr_d",
+    });
+  };
+  expect((await check(rejected.draft)).exitCode).not.toBe(0);
+  expect((await check(fixed)).exitCode).toBe(0);
+  await deliver(rejected.draft, 1);
+  expect(task.result).toBeNull();
+  expect(sends).toHaveLength(1);
+  expect(JSON.stringify(sends)).toContain("English");
+  await deliver(rejected.draft, 2);
+  expect(task.state as string).toBe("failed");
+  expect(JSON.stringify(task.result)).not.toContain("Buenos días");
+  expect(sends).toHaveLength(1);
+  task.state = "running";
+  task.revision++;
+  await deliver(fixed, 3);
+  expect(task.state as string).toBe("done");
+  expect(sends).toHaveLength(1);
+  rt.dispose();
+});

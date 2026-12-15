@@ -569,6 +569,8 @@ export interface Task {
   lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
+  /** Expected language of newly composed correspondence, independent of the report. */
+  draftLanguage?: "English" | "Spanish" | null;
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
   languageRetried?: number;
   revision: number;
@@ -1691,7 +1693,13 @@ export interface PendingTell {
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;
   modelOverride?: { provider?: string; model?: string; reasoning?: string };
-  followup?: { hash: string; instruction: string; earlier?: string[]; attachments?: string[] };
+  followup?: {
+    hash: string;
+    instruction: string;
+    draftLanguage?: Task["draftLanguage"];
+    earlier?: string[];
+    attachments?: string[];
+  };
   /** Authority captured from the originating turn while the old one still runs. */
   instruction?: {
     turn: string | null;
