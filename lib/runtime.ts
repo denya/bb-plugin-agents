@@ -762,7 +762,7 @@ export class Runtime {
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
   resultChecker: ResultChecker = threadResultChecker;
-  dispatchChecker = dispatchContent;
+  dispatchChecker: (rt: Runtime, text: string) => Promise<string | null> = dispatchContent;
   private readonly checkingDispatch = new Map<string, Promise<string | null>>();
   // AGT-369: install a classifier only once BB can enforce no tools and no writes.
   classify?: Classify;
@@ -3563,8 +3563,17 @@ export class Runtime {
                   !prefix && dispatch?.turn === turnId
                     ? this.dispatchStop(slug, dispatch.attempts)
                     : undefined;
-                // A failed check cannot turn an old promise into a quote. Confirmed
-                // findings were published separately at dispatch.
+                // The same finding may have been published before dispatch. Keep
+                // technical details on the stop instead of an empty duplicate.
+                if (
+                  stop &&
+                  text &&
+                  this.store.hasKey(
+                    slug,
+                    `confirmed:${turnId}:${stop.answer?.root ?? turnId}:${textKey(text)}`,
+                  )
+                )
+                  text = "";
                 if (stop && !text && details)
                   return {
                     kind: "patch",
@@ -3592,7 +3601,10 @@ export class Runtime {
             if (needsCheck && !this.store.hasKey(slug, eventKey)) {
               let pending = this.checkingDispatch.get(eventKey);
               if (!pending) {
-                pending = this.dispatchChecker(this, maskSecrets(mainText)).catch(() => null);
+                const safe = maskSecrets(mainText);
+                pending = this.dispatchChecker(this, safe)
+                  .catch(() => null)
+                  .then((result) => result ?? dispatchContent(this, safe));
                 this.checkingDispatch.set(eventKey, pending);
               }
               checked = await this.store.outside(slug, () => pending);

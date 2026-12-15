@@ -1,37 +1,69 @@
 // Only for a stale dispatch reply whose producer supplied no source markers.
-// The checker selects original units. It cannot write chat text or set task status.
+// Facts and agreement are local. A caller may supply a checker for ambiguous progress.
 import type { Runtime } from "./runtime.ts";
-import { dataFence, runPrompt } from "./verify.ts";
+import { dataFence, type runPrompt } from "./verify.ts";
 
-// A promised check can refer to an already completed event. Only offer a
-// source-derived singular noun/participle pair for confirmation, never free text.
+// Genitive -а is ambiguous (masculine or neuter). Do not remove an ending
+// unless the head noun and its agreement are known.
+const heads = new Map([
+  ["заказа", "Заказ"],
+  ["договора", "Договор"],
+  ["документа", "Документ"],
+  ["счёта", "Счёт"],
+  ["счета", "Счет"],
+  ["платежа", "Платёж"],
+  ["ответа", "Ответ"],
+  ["заявки", "Заявка"],
+  ["заявке", "Заявка"],
+  ["оплаты", "Оплата"],
+  ["доставки", "Доставка"],
+  ["письма", "Письмо"],
+  ["места", "Место"],
+  ["дела", "Дело"],
+  ["заявления", "Заявление"],
+  ["уведомления", "Уведомление"],
+  ["подтверждения", "Подтверждение"],
+  ["бронирования", "Бронирование"],
+  ["брони", "Бронь"],
+  ["номера", "Номер"],
+]);
+
+// Only an embedded state needs a standalone grammatical form. Never rewrite
+// an ordinary statement, or infer completion from a question or condition.
 function impliedState(text: string) {
-  if (/(?:^|\s)(?:не|нет|если|ли)\s|[?\d]/iu.test(text)) return;
-  const pair = /(?<!\p{L})([а-яё]+(?:[аяеё]нн|[яиу]т))(ой|ого)\s+([а-яё]+)([ае])(?!\p{L})/iu.exec(
-    text,
-  );
-  if (!pair) return;
-  const [, verb, ending, noun, suffix] = pair;
-  const feminine = ending === "ой";
-  if (suffix !== (feminine ? "е" : "а") || verb!.startsWith("не")) return;
-  const tail = feminine ? "а" : "";
-  const state = verb!.replace(/нн$/, "н").replace(/ён$/, feminine ? "ен" : "ён");
-  const candidate = `${noun}${tail} ${state}${tail}`;
-  return { phrase: pair[0], candidate };
+  if (/(?:^|\s)(?:не|нет|если|ли|без)\s|[?]/iu.test(text)) return "";
+  const pair =
+    /(?<!\p{L})([а-яё]+(?:[аяеё]нн|[яиу]т))(ой|ого)\s+(?:(\p{L}+(?:но|то|ло|ски|остью|ее)|наполовину|на\s+\d+(?:[.,]\d+)?%)\s+)?(\p{L}+)(?!\p{L})/iu.exec(
+      text,
+    );
+  if (!pair || pair[1]!.startsWith("не")) return "";
+  const [, verb, ending, after, noun] = pair;
+  const head = heads.get(noun!.toLowerCase());
+  const before = text
+    .slice(0, pair.index)
+    .trim()
+    .match(/(?:^|\s)([а-яё]+(?:но|то|ло|ски|остью|ее)|наполовину|на\s+\d+(?:[.,]\d+)?%)$/iu)?.[1];
+  const trailing = text
+    .slice(pair.index + pair[0].length)
+    .match(/^\s+(на\s+\d+(?:[.,]\d+)?%|наполовину)(?!\p{L})/iu)?.[1];
+  if (!head || (ending === "ой") !== /[аь]$/.test(head))
+    return [before, pair[0], trailing].filter(Boolean).join(" ");
+  const tail = ending === "ой" ? "а" : /[ое]$/.test(head) ? "о" : "";
+  const state = verb!.replace(/нн$/, "н").replace(/ён$/, tail ? "ен" : "ён");
+  const modifiers = [before, after, trailing]
+    .filter((s): s is string => !!s)
+    .map((s) => (s.toLowerCase() === "наполовину" ? "частично" : s));
+  return [
+    head,
+    ...modifiers.filter((m) => !m.endsWith("%")),
+    state + tail,
+    ...modifiers.filter((m) => m.endsWith("%")),
+  ].join(" ");
 }
 
-function dispatchPrompt(units: string[], implied: ReturnType<typeof impliedState>) {
+function dispatchPrompt(units: string[]) {
   const fence = dataFence();
   const fragments = units.map((text, index) => ({ index, text: text.trim() }));
-  if (implied)
-    return [
-      "Use no tools. Extract any pre-existing fact expressed by the highlighted noun phrase. It describes the object even if the speaker is about to check something else about it. Reject conditions, negation, guesses or unestablished states.",
-      'Return exactly {"confirmed":true,"omit":[0]} if the candidate is entailed by the highlighted phrase in context. Set confirmed to false if contradicted, hypothetical or uncertain. Omit only indices of fragments describing the assistant’s own ongoing or future work. Keep external observations, data and completed results. No explanations.',
-      fence.intro,
-      fence.open,
-      JSON.stringify({ fragments, ...implied }),
-      fence.close,
-    ].join("\n");
   return [
     "Separate two sources in a multilingual response. Use no tools. The assistant's actions are one source. Information about the outside world is another source.",
     "Omit only the assistant's own ongoing and future actions: promises, intentions, work in progress, starting or dispatching work. Word order and grammatical person do not matter.",
@@ -47,10 +79,10 @@ function dispatchPrompt(units: string[], implied: ReturnType<typeof impliedState
 export async function dispatchContent(
   rt: Runtime,
   text: string,
-  check = runPrompt,
-): Promise<string | null> {
+  check?: typeof runPrompt,
+): Promise<string> {
   if (!text.trim()) return "";
-  if (text.length > 6000) return null;
+
   // Split on punctuation and symbols regardless of spacing. Preserve decimal
   // separators, times and other numeric runs; restore separators between facts.
   const quoted = /^(?:«([\s\S]+)»|“([\s\S]+)”|"([\s\S]+)")$/u.exec(text);
@@ -74,39 +106,64 @@ export async function dispatchContent(
       /^[.,:/-]$/.test(match[0])
     )
       continue;
-    const end = match.index + (/^[.!?]+$/.test(match[0]) ? match[0].length : 0);
+    if (/^%$/.test(match[0]) && /\d/.test(text[match.index - 1]!)) continue;
+    const end = match.index + (match[0].match(/^[%.!?]+/)?.[0].length ?? 0);
     if (text.slice(start, end).trim()) parts.push({ start, end });
     start = next;
   }
   if (start < text.length) parts.push({ start, end: text.length });
   const units = parts.map((part) => text.slice(part.start, part.end));
-  const implied = units.length === 1 ? impliedState(text) : undefined;
-  const result = await check(rt, dispatchPrompt(units, implied), "Agents · dispatch reply");
-  if (!("text" in result)) return null;
-  try {
-    const raw = result.text.trim();
-    const decision = JSON.parse(/^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw)?.[1] ?? raw);
-    const omit: unknown = decision?.omit;
-    if (
-      !Array.isArray(omit) ||
-      omit.some((i) => !Number.isInteger(i) || i < 0 || i >= parts.length)
-    )
-      return null;
-    if (implied && decision.confirmed === true)
-      return implied.candidate[0]!.toUpperCase() + implied.candidate.slice(1);
-    if (!omit.length) return text;
-    const hidden = new Set(omit);
-    const kept: string[] = [];
-    for (let i = 0; i < parts.length; i++) {
-      if (hidden.has(i)) continue;
-      const from = i;
-      while (i + 1 < parts.length && !hidden.has(i + 1)) i++;
-      const a = from === 0 ? 0 : parts[from]!.start;
-      const b = i === parts.length - 1 ? text.length : parts[i]!.end;
-      kept.push(text.slice(a, b).trim());
-    }
-    return kept.join("\n");
-  } catch {
-    return null;
+  const suggestions =
+    check && text.length <= 6000 ? await suggestedProgress(rt, units, check) : new Set<number>();
+  const hidden = new Set<number>();
+  const kept: string[] = [];
+  for (let i = 0; i < units.length; i++) {
+    const clause = units[i]!.trim();
+    // Structured facts never reach this compatibility path. An optional
+    // external decision can resolve ambiguity, but cannot veto an observation.
+    const action =
+      /(?<!\p{L})[а-яё]{2,}(?:аю|яю|ирую|влю|тлю|олю|рю|[члзвр]ню|ажу|ужу|шу|чу|щу|йду|ерну)(?:сь)?(?!\p{L})/iu.test(
+        clause,
+      ) ||
+      /^(?:[a-z]+ing\s+(?:on|the|your)\s|I(?:['’](?:m|ll)| (?:am|will))\s|(?:estoy|voy a)\s)/iu.test(
+        clause,
+      );
+    const observation = /^(?:(?:я\s+)?(?:вижу|знаю|наблюдаю|понимаю|слышу)|I see)\s/iu.test(clause);
+    const uncertain = /^(?:я|мы|I|we|yo)\s/iu.test(clause);
+    if (!observation && (action || (uncertain && suggestions.has(i)))) hidden.add(i);
   }
+  if (!hidden.size) return text;
+  for (let i = 0; i < parts.length; i++) {
+    if (hidden.has(i)) {
+      const state = impliedState(units[i]!.trim());
+      if (state) kept.push(state);
+      continue;
+    }
+    const from = i;
+    while (i + 1 < parts.length && !hidden.has(i + 1)) i++;
+    const a = from === 0 ? 0 : parts[from]!.start;
+    const b = i === parts.length - 1 ? text.length : parts[i]!.end;
+    kept.push(text.slice(a, b).trim());
+  }
+  return kept.join("\n");
+}
+
+async function suggestedProgress(rt: Runtime, units: string[], check: typeof runPrompt) {
+  try {
+    const result = await check(rt, dispatchPrompt(units), "Agents · dispatch reply");
+    if ("text" in result) {
+      const raw = result.text.trim();
+      const omit: unknown = JSON.parse(
+        /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw)?.[1] ?? raw,
+      )?.omit;
+      if (
+        Array.isArray(omit) &&
+        omit.every((i) => Number.isInteger(i) && i >= 0 && i < units.length)
+      )
+        return new Set<number>(omit);
+    }
+  } catch {
+    // The local interpretation does not require the checker.
+  }
+  return new Set<number>();
 }

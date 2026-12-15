@@ -602,6 +602,22 @@ test("fallback before, during and after desk publication ends with one result or
 test("an unmarked stale acknowledgement never inherits authority from DETAILS or hides facts", async () => {
   for (const withDetails of [true, false]) {
     for (const [body, fact, omit, confirmed] of [
+      ["Проверю статус частично оплаченного заказа.", "Заказ частично оплачен", [0]],
+      ["Проверю статус предварительно одобренной заявки.", "Заявка предварительно одобрена", [0]],
+      ["Проверю статус оплаченного наполовину заказа.", "Заказ частично оплачен", [0]],
+      ["Проверю статус полученного письма.", "Письмо получено", [0]],
+      ["Проверю статус забронированного места.", "Место забронировано", [0]],
+      ["Заявка принята и сейчас проверю её статус.", "Заявка принята", [1]],
+      ["Заказ оплачен на 50% — проверю статус.", "Заказ оплачен на 50%", [1]],
+      ["Проверю статус оплаченного на 35,5% заказа.", "Заказ оплачен на 35,5%", [0]],
+      [
+        "Проверю статус частично оплаченного заказа. Срок завтра.",
+        "Заказ частично оплачен\nСрок завтра.",
+        [0],
+      ],
+      ["Меню доступно.", "Меню доступно.", []],
+      ["Заявка на следующую неделю принята.", "Заявка на следующую неделю принята.", []],
+      ["Заявка принята", "Заявка принята", [0]],
       ["По принятой заявке сейчас проверю статус.", "Заявка принята", [0], true],
       ["Проверю статус уже оплаченного заказа.", "Заказ оплачен", [0], true],
       ["Заявка принята,сейчас проверю её статус.", "Заявка принята", [1]],
@@ -657,6 +673,7 @@ test("an unmarked stale acknowledgement never inherits authority from DETAILS or
       ["Молоко и хлеб куплены, проверю доставку.", "Молоко и хлеб куплены", [2]],
     ] as const) {
       const a = await dispatch();
+      if (omit) expect(await dispatchContent(a.rt, body)).toBe(fact);
       const prompts: string[] = [];
       a.rt.dispatchChecker = (rt, text) =>
         dispatchContent(rt, text, async (_, prompt) => {
@@ -704,6 +721,37 @@ test("malformed checks never republish a stale promise as a quote or hide an ind
     expect(visible.at(-1)).toMatchObject({ kind: "task", event: "failed" });
     expect(a.pushes).toHaveLength(1);
     a.rt.dispose();
+  }
+});
+
+test("without a checker, keep each fact once and put details on the existing stop", async () => {
+  for (const mode of ["throw", "invalid", "error", "missing", "local"]) {
+    for (const prepublished of [true, false]) {
+      const a = await dispatch();
+      if (prepublished) await a.rt.dispatched("s", a.t.ref, "Заявка принята");
+      if (mode === "missing") a.rt.dispatchChecker = async () => null;
+      else if (mode !== "local")
+        a.rt.dispatchChecker = (rt, text) =>
+          dispatchContent(rt, text, async () => {
+            if (mode === "throw") throw new Error("offline");
+            return mode === "invalid"
+              ? { text: "invalid", model: "fixture", ms: 0 }
+              : { outage: "offline", model: "fixture", ms: 0 };
+          });
+      await a.result(a.t, "STATUS: failed\nMissing ledger.");
+      await a.deskTurn(
+        "desk",
+        "Заявка принята — сейчас проверю её статус\n\nDETAILS:\nReference 37",
+      );
+      const fresh = new Store(a.rt.store.root);
+      await fresh.loadAll();
+      const parts = fresh.view("s").filter((e) => e.kind === "agent" || e.kind === "task");
+      expect(visibleParts(parts).map((p) => p.kind)).toEqual(["agent", "task"]);
+      expect(visibleParts(parts)[0]?.text).toBe("Заявка принята");
+      expect(parts.some((p) => p.details === "Reference 37")).toBe(true);
+      expect(a.pushes).toHaveLength(1);
+      a.rt.dispose();
+    }
   }
 });
 

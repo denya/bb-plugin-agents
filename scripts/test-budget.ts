@@ -136,7 +136,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-545: inline and ambiguous correspondence through START and TELL.
 // AGT-548: recover after a transient capability failure without restarting.
 // AGT-545: rejected draft replay before publication.
-const TEST_CEILING = 1979;
+// AGT-546: checker outage with and without a previously published fact.
+const TEST_CEILING = 1980;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
