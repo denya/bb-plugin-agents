@@ -19,6 +19,8 @@ import { blockedEnvelope, blockedKey, takeBlocked } from "./blocked.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
+import { observe, resource, timed } from "./caseQuota.ts";
+import { caseProblem, mayResume, outstanding } from "./caseSteps.ts";
 import {
   type ChainStep,
   chainAfterRun,
@@ -4293,7 +4295,40 @@ export class Runtime {
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
       // B-191: a probe run whose every message other work already told is quiet too.
       // AGT-211: so is any routine run whose every listed message was already told.
+      const missing =
+        task.routine &&
+        (parsed.status === "nothing" ||
+          parsed.status === "done" ||
+          parsed.status === null ||
+          !!task.routine.covered)
+          ? caseProblem(this, slug, task)
+          : null;
+      if (missing) {
+        const pending = outstanding(this, slug, task);
+        if (pending.length && task.threadId === threadId && !task.stoppedByPlugin) {
+          const due = Math.min(...pending.map((p) => p.due ?? Date.now() + 300000));
+          task.recovery = {
+            phase: "waiting",
+            step: "park",
+            cause: "case-step",
+            since: nowIso(),
+            until: new Date(Math.max(Date.now() + 20000, due)).toISOString(),
+          };
+          task.recoveryNote = missing;
+          task.eventCursor = Math.max(task.eventCursor, o.seq);
+          await this.store.saveTasks(slug);
+          this.signal(slug, "task");
+          return;
+        }
+        parsed.status = "failed";
+        parsed.text = `Не завершено / Incomplete: ${missing}`;
+        parsed.files = [];
+        delete parsed.details;
+        delete parsed.sources;
+      }
       const covered =
+        !missing &&
+        parsed.status !== "failed" &&
         !!task.routine &&
         (probeRunCovered(this, slug, task) ||
           (parsed.status === "done" &&
@@ -5368,6 +5403,38 @@ export class Runtime {
     const r = task.recovery;
     if (r?.step !== "park" || task.state !== "running" || !r.until) return;
     if (now < Date.parse(r.until)) return;
+    if (r.cause === "case-step") {
+      if (!task.threadId || !mayResume(this, slug, task)) return;
+      const pending = outstanding(this, slug, task);
+      if (pending.length && pending.every((p) => p.route === "thread")) return;
+      const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
+      if (
+        thread?.status !== "idle" ||
+        thread.queuedMessageCount > 0 ||
+        thread.archivedAt ||
+        thread.deletedAt
+      )
+        return;
+      const account = task.hostId
+        ? await timed(resource(this, task.hostId, task.provider)).catch(() => null)
+        : null;
+      const reading = account ? await observe(this, account, task.model) : null;
+      if (
+        !reading?.q ||
+        reading.q.blocked ||
+        reading.q.until <= Date.now() ||
+        !mayResume(this, slug, task)
+      )
+        return;
+      task.recovery = null;
+      task.recoveryNote = null;
+      await this.store.saveTasks(slug);
+      await this.sendToWorker(
+        task,
+        `Resume only these incomplete steps: ${JSON.stringify(pending.filter((p) => p.route === "local"))}. If none remain, report the confirmed result. Never restart ingest or repeat filing. Reconcile any prior write, owner reply or reaction first. Use the case-step operation and current receipts.`,
+      );
+      return;
+    }
     task.recovery = null;
     task.recoveryNote = "went on after the limit reset";
     await this.store.saveTasks(slug);

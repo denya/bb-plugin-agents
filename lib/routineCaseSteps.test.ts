@@ -1,0 +1,345 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { saveCaseFact } from "./caseDelivery.ts";
+import { transaction } from "./caseJournal.ts";
+import { caseProblem, caseStep } from "./caseSteps.ts";
+import { fakeRuntime } from "./fakes.ts";
+import { sha256 } from "./ids.ts";
+import { scopeHashOf } from "./routines.ts";
+import { Runtime } from "./runtime.ts";
+import type { Routine, Task } from "./types.ts";
+import type { runPrompt } from "./verify.ts";
+
+afterEach(() => setSystemTime());
+const account = "archive-a";
+const evidence = "Question and verified supporting facts";
+const approved = {
+  caseKey: "sample-01",
+  source: account,
+  event: "10|1",
+  version: "0",
+  text: "[Case update] test",
+  section: "sec",
+  project: "test",
+  thread: null,
+  local: true,
+};
+const ids = ["claude-code", "antigravity-plus", "codex"];
+const models = ["claude-fable-5-2", "gemini-4-neon", "gpt-6.3-astra"];
+async function setup(blocked = 2) {
+  const calls: string[] = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        providerId: "codex",
+        environmentId: "env",
+        projectId: "test",
+        sectionId: "sec",
+        visibility: "visible",
+        status: "idle",
+      }),
+      defaultExecutionOptions: async () => ({
+        model: models[2],
+        permissionMode: "auto",
+        reasoningLevel: "medium",
+      }),
+      spawn: async () => {
+        throw new Error("no real executor in fixtures");
+      },
+    },
+    {
+      environments: { get: async () => ({ hostId: "host_1", status: "ready" }) },
+      threadSections: { list: async () => [{ id: "sec", name: "Cases" }] },
+      providers: {
+        list: async () =>
+          ids.map((id) => ({
+            id,
+            available: true,
+            capabilities: { permissionModes: ["auto", "accept-edits"] },
+          })),
+        models: async () => ({ models: models.map((model) => ({ model, id: model })) }),
+      },
+      plugins: {
+        experimental_discoverRpc: async () => ids.map((pluginId) => ({ pluginId })),
+        callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) =>
+          method.endsWith("listResources")
+            ? {
+                resources: [
+                  {
+                    id: "res",
+                    providerId: pluginId,
+                    scope: { kind: "host", hostId: "host_1" },
+                    accountKey: "acct",
+                  },
+                ],
+              }
+            : {
+                observedAt: Date.now(),
+                usage: {
+                  status: "ok",
+                  windows: [
+                    {
+                      id: "week",
+                      usedPercent: ids.indexOf(pluginId) < blocked ? 100 : 10,
+                      resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                    },
+                  ],
+                },
+              },
+      },
+    },
+  );
+  rt.settings.fallbackChain = ids.map((p, i) => `${p}/${models[i]}`).join(",");
+  const r = {
+    id: "routine",
+    rev: 1,
+    action: { brief: "[Case update] «Cases»" },
+    trigger: {},
+    paused: null,
+    authorised: [],
+  } as unknown as Routine;
+  r.scopeHash = scopeHashOf(r);
+  store.require("s").routines.routines.push(r);
+  const t = {
+    ref: "t_abcdef",
+    revision: 1,
+    threadId: "worker",
+    state: "running",
+    title: "Routine",
+    provider: "codex",
+    model: models[2],
+    where: { mode: "scratch" },
+    routine: { id: r.id, rev: 1, run: "run", report: "when-something" },
+    eventCursor: 0,
+    authorised: [],
+    sources: [],
+    attachments: [],
+    brief: "case",
+    createdAt: new Date().toISOString(),
+  } as unknown as Task;
+  store.require("s").tasks.tasks.push(t);
+  rt.roles.set("worker", { slug: "s", role: "worker", ref: t.ref });
+  const register = async (step = "draft", input = evidence, event = approved.event) => {
+    const out = await saveCaseFact(rt, "s", t, {
+      ...approved,
+      event,
+      steps: [{ step, input: sha256(input), preferred: "claude-code/claude-fable-5-2" }],
+    });
+    return out.steps![0]!;
+  };
+  const runner: typeof runPrompt = async (_rt, prompt, _title, pick) => {
+    calls.push(pick!.model);
+    return {
+      text: JSON.stringify({
+        input: prompt.match(/"input":"([a-f0-9]+)"/)?.[1],
+        status: "complete",
+        result: "reviewed all inputs",
+      }),
+      executor: "reviewer",
+      model: pick!.model,
+      ms: 2,
+    };
+  };
+  const act = (data: unknown, run = runner, runtime = rt) =>
+    caseStep(runtime, "worker", t, data, run);
+  return { rt, t, register, act, calls, runner };
+}
+const live = (n: number, slot = "") => ({
+  account,
+  chat: "10",
+  observed: Date.now() - 100 + n,
+  slot,
+  journal: sha256("journal"),
+  current: true,
+  answered: false,
+  reacted: false,
+});
+const plan = { decision: "write", before: "", expected: "Verified draft" };
+test("four arrivals over three runs: owner answers supersede pending drafts, including 19 minutes before the report", async () => {
+  const w = await setup();
+  for (const [i, time] of ["11:25:05", "11:29:35", "12:02:55"].entries()) {
+    setSystemTime(new Date(`2026-12-15T${time}+01:00`));
+    w.t.routine!.run = `run${i}`;
+    for (const event of i === 0 ? ["10|1", "10|2"] : [`10|${i + 2}`]) {
+      const id = await w.register("draft", evidence, event);
+      const answeredAt = Date.parse(`2026-12-15T${["11:25:00", "11:29:00", "11:43:55"][i]}+01:00`);
+      const out = await w.act({
+        id,
+        phase: "prepare",
+        live: { ...live(1), answered: answeredAt < Date.now() },
+        evidence,
+      });
+      expect(out).toMatchObject({ state: "confirmed", receipt: { kind: "answered" } });
+    }
+    expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+  }
+  expect(w.calls).toEqual([]);
+});
+test("no permanent thread: blocked writers skipped, verified Astra draft survives restart and repeated event", async () => {
+  const w = await setup();
+  const id = await w.register();
+  expect(await w.act({ id, phase: "prepare", live: live(1), evidence })).toMatchObject({
+    state: "prepare-here",
+    model: "codex/gpt-6.3-astra",
+  });
+  expect(await w.act({ id, phase: "write", live: live(2), plan })).toMatchObject({
+    state: "write",
+  });
+  expect(caseProblem(w.rt, "s", w.t)).toContain("read-back");
+  const restarted = new Runtime(w.rt.bb, w.rt.store, w.rt.roles, w.rt.settings);
+  expect(
+    await w.act({ id, phase: "readback", live: live(3, "wrong") }, w.runner, restarted),
+  ).toMatchObject({ state: "reconcile" });
+  await expect(
+    w.act({ id, phase: "readback", live: { ...live(4, plan.expected), account: "other" } }),
+  ).rejects.toThrow("original account");
+  expect(
+    await w.act({ id, phase: "readback", live: live(5, plan.expected) }, w.runner, restarted),
+  ).toMatchObject({ state: "confirmed", receipt: { kind: "saved" } });
+  expect(await w.register()).toBe(id);
+  expect(await w.act({ id, phase: "prepare", live: live(6), evidence })).toMatchObject({
+    state: "confirmed",
+  });
+  expect(w.calls).toEqual([]);
+  expect(caseProblem(restarted, "s", w.t)).toBeNull();
+});
+test("answer, reaction, slot and journal races cannot authorize a write", async () => {
+  for (const delta of [
+    { answered: true },
+    { reacted: true },
+    { slot: "owner edit" },
+    { journal: sha256("changed") },
+  ]) {
+    const w = await setup();
+    const id = await w.register();
+    await w.act({ id, phase: "prepare", live: live(1), evidence });
+    const result = await w.act({ id, phase: "write", plan, live: { ...live(2), ...delta } });
+    expect(result.state).toBe(
+      "answered" in delta || "reacted" in delta ? "confirmed" : "reconcile",
+    );
+  }
+});
+test("independent versioned receipt for eight originals, one executor and no repeat on replay", async () => {
+  const w = await setup();
+  const inputs = Array.from({ length: 8 }, (_, i) => sha256(String(i))).join("\n");
+  const id = await w.register("validate", inputs);
+  const cmd = { id, phase: "run", evidence: inputs };
+  await Promise.all([w.act(cmd), w.act(cmd)]);
+  expect(w.calls).toEqual([models[2]!]);
+  expect(await w.act(cmd)).toMatchObject({
+    state: "confirmed",
+    receipt: { kind: "checked", executor: "reviewer" },
+  });
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+  await w.register("validate", `${inputs}changed`);
+  expect(caseProblem(w.rt, "s", w.t)).toContain("validate");
+});
+test("a denial after admission only moves the nested step, no quota or self-validation stays pending", async () => {
+  const w = await setup(0);
+  const id = await w.register("extract");
+  const run: typeof runPrompt = async (...args) =>
+    args[3]?.provider === "claude-code"
+      ? {
+          outage: "limit",
+          limit: { kind: "limit", scope: "account", resetsAtMs: null },
+          ms: 1,
+          model: "first",
+        }
+      : w.runner(...args);
+  expect(await w.act({ id, phase: "run", evidence }, run)).toMatchObject({ state: "confirmed" });
+  expect(w.calls).toEqual([models[1]!]);
+  const offline = await setup(3);
+  expect(
+    await offline.act({ id: await offline.register("validate"), phase: "run", evidence }),
+  ).toMatchObject({ state: "pending", due: expect.any(Number) });
+  const self = await setup();
+  const sid = await self.register("validate");
+  await self.act({ id: sid, phase: "run", evidence }, async () => ({
+    executor: "worker",
+    model: "self",
+    ms: 1,
+    text: JSON.stringify({ input: sha256(evidence), result: "ok", status: "complete" }),
+  }));
+  expect(caseProblem(self.rt, "s", self.t)).toBeTruthy();
+  expect(transaction(self.rt.store.root, (j) => j.steps?.[sid]?.receipt)).toBeUndefined();
+});
+test("done and quiet are rejected without the mandatory step, and local and routed paths exclude each other", async () => {
+  for (const status of ["done", "nothing"]) {
+    const w = await setup();
+    await w.register();
+    await expect(
+      saveCaseFact(w.rt, "s", w.t, { ...approved, thread: "thr_target", local: false }),
+    ).rejects.toThrow("different delivery path");
+    const scope = { kind: "turn", turnId: "turn" };
+    Object.assign(w.rt.sdk.threads.events, {
+      list: async () => [
+        { scope, type: "turn/started", seq: 1 },
+        {
+          scope,
+          type: "item/completed",
+          seq: 2,
+          data: { item: { type: "agentMessage", text: `STATUS: ${status}\nAll done` } },
+        },
+        { scope, type: "turn/completed", seq: 3, data: { status: "completed" } },
+      ],
+    });
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).not.toBe("done");
+    expect(w.t.routine?.quiet).not.toBe(true);
+  }
+});
+
+test("bound case thread alone runs the registered step and a queued turn is not proof", async () => {
+  const w = await setup();
+  const { driveCase } = await import("./caseDelivery.ts");
+  const { keyFor } = await import("./caseJournal.ts");
+  const key = keyFor("test", "sample-01");
+  const rows: unknown[] = [];
+  Object.assign(w.rt.sdk.threads.events, { list: async () => rows });
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ input }: { input: unknown[] }) => {
+      const scope = { kind: "turn", turnId: "routed" };
+      rows.push(
+        {
+          seq: 1,
+          type: "client/turn/requested",
+          data: { originPluginId: "agents", input, requestId: "req" },
+        },
+        { seq: 2, type: "turn/started", scope },
+        {
+          seq: 3,
+          type: "item/completed",
+          scope,
+          data: { item: { type: "agentMessage", text: "Done" } },
+        },
+        { seq: 4, type: "turn/completed", scope, data: { status: "completed" } },
+      );
+      return { delivery: "queued", queuedMessage: { id: "q" } };
+    },
+  });
+  await saveCaseFact(w.rt, "s", w.t, {
+    ...approved,
+    local: false,
+    thread: "thr_target",
+    steps: [{ step: "validate", evidence, input: sha256(evidence) }],
+  });
+  const snapshot = () => transaction(w.rt.store.root, (j) => j.cases[key]!);
+  const id = snapshot().pending[0]!.steps![0]!;
+  await driveCase(w.rt, key);
+  expect(snapshot().flight?.phase).toBe("queued");
+  expect(caseProblem(w.rt, "s", w.t)).toBeTruthy();
+  await expect(w.act({ id, phase: "run", evidence })).rejects.toThrow();
+  const result = await caseStep(w.rt, "thr_target", undefined, { id, phase: "run" }, w.runner);
+  expect(result.state).toBe("confirmed");
+  await driveCase(w.rt, key);
+  expect(snapshot().done).toHaveLength(1);
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+});
+test("strict model and a mismatched input cannot start an alternative executor", async () => {
+  const w = await setup(3);
+  w.t.strictModel = true;
+  const id = await w.register("validate");
+  await expect(w.act({ id, phase: "run", evidence: "changed" })).rejects.toThrow();
+  expect((await w.act({ id, phase: "run", evidence })).state).toBe("pending");
+  expect(w.calls).toHaveLength(0);
+});

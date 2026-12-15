@@ -17,6 +17,7 @@ import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { BRIEF_FILE_MAX_BYTES, readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { commentOnCard } from "./cardComment.ts";
 import { saveCaseFact } from "./caseDelivery.ts";
+import { caseStep } from "./caseSteps.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
@@ -1875,6 +1876,28 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    "routine case-step": cliCommand({
+      summary: "Check or execute one registered case step and return its receipt",
+      options: {
+        file: {
+          type: "string",
+          required: true,
+          description: "Step JSON in the calling thread workspace",
+        },
+        json,
+      },
+      run: async ({ options }, ctx) => {
+        if (!ctx.threadId)
+          throw new PluginCliError("A case worker or its bound thread is required.", {
+            code: "forbidden",
+          });
+        const data = JSON.parse(
+          await readCliFile(rt, ctx.threadId, options.file, SPEC_FILE_MAX_BYTES, { scoped: true }),
+        );
+        const result = await caseStep(rt, ctx.threadId, workerTaskOf(rt, ctx.threadId)?.task, data);
+        return out(options.json, result, result.state);
       },
     }),
     "routine case-deliver": cliCommand({

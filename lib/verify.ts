@@ -10,6 +10,7 @@
 
 import { randomBytes } from "node:crypto";
 import { newTaskRef } from "./ids.ts";
+import { classifyFailure } from "./limits.ts";
 import { spawnModeFor } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -36,7 +37,12 @@ export type Verdict = { ok: true } | { ok: false; reason: string };
 
 export type VerifyOutcome =
   | { verdict: Verdict; model: string; ms: number }
-  | { outage: string; model: string; ms: number; noModel?: true };
+  | {
+      outage: string;
+      model: string;
+      ms: number;
+      noModel?: true;
+    };
 
 const cut = (s: string, n: number) => {
   const a = [...s.trim()];
@@ -143,8 +149,14 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
 }
 
 export type PromptOutcome =
-  | { text: string; model: string; ms: number }
-  | { outage: string; model: string; ms: number; noModel?: true }
+  | { text: string; model: string; ms: number; executor?: string }
+  | {
+      outage: string;
+      model: string;
+      ms: number;
+      noModel?: true;
+      limit?: ReturnType<typeof classifyFailure>;
+    }
   | { tool: string; model: string; ms: number };
 
 /** Run the existing verifier in a fresh hidden thread and return its raw answer. */
@@ -152,11 +164,20 @@ export async function runPrompt(
   rt: Runtime,
   prompt: string,
   title: string,
+  pick?: { provider: string; model: string; reasoning: string; ticket: string },
 ): Promise<PromptOutcome> {
   // AGT-260: a checker model may not have been resolved at plugin start.
-  if (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim())
+  if (!pick && (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim()))
     await rt.refreshDesk().catch(() => undefined);
-  const s = rt.settings;
+  const s = pick
+    ? {
+        ...rt.settings,
+        verifierProvider: pick.provider,
+        verifierModel: pick.model,
+        verifierReasoning: pick.reasoning,
+        verifierServiceTier: "",
+      }
+    : rt.settings;
   if (!s.verifierProvider.trim() || !s.verifierModel.trim())
     return { outage: "no check model is available yet", model: "none", ms: 0, noModel: true };
   const model = `${s.verifierProvider}/${s.verifierModel}`;
@@ -178,6 +199,8 @@ export async function runPrompt(
       return { outage: "no personal project", model, ms: ms() };
     // The check only reads its prompt; the provider's own mode follows accept-edits.
     const fit = await spawnModeFor(rt, s.verifierProvider, s.verifierModel, "accept-edits");
+    if (pick && ("error" in fit || fit.permissionMode !== "accept-edits"))
+      return { outage: "no isolated execution mode", model, ms: ms() };
     const thread = await rt.sdk.threads.spawn({
       projectId: rt.personalProjectId,
       environment: {
@@ -195,7 +218,7 @@ export async function runPrompt(
         : {}),
       visibility: "hidden",
       title,
-      pluginMetadata: { role: "verifier" },
+      pluginMetadata: { role: "verifier", ...(pick ? { ticket: pick.ticket } : {}) },
       input: [{ type: "text", text: prompt, mentions: [] }],
     });
     threadId = thread.id;
@@ -217,8 +240,10 @@ export async function runPrompt(
       }
       const done = reduceTurns(rows)[0];
       if (!done) continue;
-      if (done.status === "completed") return { text: done.text, model, ms: ms() };
+      if (done.status === "completed")
+        return { text: done.text, model, ms: ms(), ...(pick ? { executor: thread.id } : {}) };
       return {
+        ...(pick ? { limit: classifyFailure(done) } : {}),
         outage: `the check's turn ${done.status}${done.error ? `: ${cut(scrub(done.error), 80)}` : ""}`,
         model,
         ms: ms(),
@@ -227,7 +252,12 @@ export async function runPrompt(
     return { outage: `no answer in ${timeoutSec} s`, model, ms: ms() };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { outage: cut(scrub(msg), 120) || "it could not start", model, ms: ms() };
+    return {
+      outage: cut(scrub(msg), 120) || "it could not start",
+      model,
+      ms: ms(),
+      ...(pick ? { limit: classifyFailure({ error: msg }) } : {}),
+    };
   } finally {
     checksInUse -= 1;
     if (threadId) {

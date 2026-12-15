@@ -59,7 +59,7 @@ export async function readCliFile(
   threadId: string | undefined,
   file: string,
   maxBytes: number,
-  opts: { home?: string } = {},
+  opts: { home?: string; scoped?: boolean } = {},
 ): Promise<string> {
   const refuse = (why: string, code = "refused") =>
     new PluginCliError(`Not read: ${file}: ${why}`, { code });
@@ -68,7 +68,7 @@ export async function readCliFile(
   if (!isAbsolute(file))
     throw new PluginCliError(`Give the file as an absolute path: ${file}`, { code: "usage" });
   const real = await canonical(file);
-  if (threadId && pluginThread(rt, threadId)) {
+  if (threadId && (opts.scoped || pluginThread(rt, threadId))) {
     const roots = await threadRoots(rt, threadId, opts.home ?? homedir());
     const store = await canonical(rt.store.root);
     const inside = (root: string) => !!real && (real === root || real.startsWith(`${root}/`));

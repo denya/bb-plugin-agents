@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type CaseState, keyFor, transaction } from "./caseJournal.ts";
 import { creditLimit } from "./credits.ts";
 import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
@@ -178,4 +179,74 @@ export function denial(rows: EventRowLike[], now: number) {
     return { until, observed, scope: cls.scope };
   }
   return null;
+}
+
+export async function timed<T>(call: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export async function observe(rt: Runtime, res: Resource, model: string) {
+  const root = rt.store.root;
+  const k = keyFor(res.account, model);
+  const now = Date.now();
+  const found = transaction(root, (j) => {
+    const q = j.cache[k];
+    const after = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
+    if (after > now) return { reset: after };
+    if (q && q.until > now && q.observed >= after && q.observed <= now) return { q };
+    if ((j.refresh[res.account] ?? 0) > now) return null;
+    j.refresh[res.account] = now + 5000;
+    return { expected: q?.windows ?? [], after };
+  });
+  if (!found?.expected) return found;
+  const q = await timed(readQuota(rt, res, model, found.expected, found.after)).catch(() => null);
+  return transaction(root, (j) => {
+    if (j.refresh[res.account] !== now + 5000) return null;
+    if (!q) return null;
+    delete j.refresh[res.account];
+    j.cache[k] = q;
+    if (q.blocked) {
+      const scope = q.accountBlocked ? res.account : k;
+      if ((j.book[scope]?.until ?? 0) < q.until)
+        j.book[scope] = { until: q.until, observed: q.observed, source: q.source };
+    }
+    return { q };
+  });
+}
+
+export async function caseCandidate(
+  rt: Runtime,
+  host: string,
+  mode: CaseState["mode"],
+  providers: Awaited<ReturnType<Runtime["sdk"]["providers"]["list"]>>,
+  link: import("./fallback.ts").Link,
+) {
+  const provider = providers.find((p) => p.id === link.provider && p.available);
+  if (!provider?.capabilities.permissionModes?.includes(mode)) return null;
+  const cat = await rt.sdk.providers
+    .models({ providerId: link.provider, hostId: host, preferCached: true })
+    .catch(() => null);
+  if (!cat || cat.modelLoadError) return null;
+  const choice = cat.models.find((m) =>
+    link.model ? m.model === link.model || m.id === link.model : m.isDefault,
+  );
+  if (!choice) return null;
+  const model = choice.model;
+  const reasoning = link.reasoning ?? rt.settings.defaultWorkerReasoning;
+  if (
+    reasoning &&
+    choice.supportedReasoningEfforts?.length &&
+    !choice.supportedReasoningEfforts.some((x) => x.reasoningEffort === reasoning)
+  )
+    return null;
+  return { model, reasoning };
 }

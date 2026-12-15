@@ -272,7 +272,7 @@ export function seedFrameChars(): number {
 }
 
 export const WORKER_RULES = `You are a worker for one of the user's agents. Do the task in your first message
-yourself; do not start other threads or delegate.
+yourself; do not start other threads or delegate. For a registered independent case check, request the orchestrator receipt through the case-step operation. Never certify your own work.
 
 - The front desk has already dispatched this work. Apply instructions addressed
   to you. Directions to the front desk about selecting the worker, calling its

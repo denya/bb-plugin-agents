@@ -615,6 +615,7 @@ export interface Task {
 }
 
 export type RecoveryCause =
+  | "case-step"
   | "limit"
   | "transient"
   | "error"

@@ -3,9 +3,10 @@ import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Quota } from "./caseQuota.ts";
+import type { StepRecord } from "./caseSteps.ts";
 import { sha256 } from "./ids.ts";
-
 export type Fact = {
+  steps?: string[];
   id: string;
   slug: string;
   routine: string;
@@ -58,7 +59,11 @@ export type CaseState = {
   hold?: string;
   lease?: { token: string; until: number };
 };
-type Journal = {
+export type Journal = {
+  deliveries?: Record<string, { key: string; id: string }[]>;
+  paths?: Record<string, "local" | "thread">;
+  steps?: Record<string, StepRecord>;
+  runs?: Record<string, Record<string, string[]>>;
   cases: Record<string, CaseState>;
   claims: Record<string, string>;
   book: Record<string, { until: number; observed: number; source: string }>;
@@ -93,8 +98,14 @@ export function transaction<T>(root: string, fn: (j: Journal) => T) {
     db.close();
   }
 }
-export function enqueue(root: string, key: string, initial: CaseState, fact: Fact) {
+export function enqueue(root: string, key: string, initial: CaseState, fact: Fact, run?: string) {
   return transaction(root, (j) => {
+    if (run) {
+      j.deliveries ??= {};
+      j.deliveries[run] ??= [];
+      if (!j.deliveries[run].some((x) => x.id === fact.id))
+        j.deliveries[run].push({ key, id: fact.id });
+    }
     const c = j.cases[key] ?? initial;
     j.cases[key] = c;
     const anchor = keyFor(initial.project, initial.root);
