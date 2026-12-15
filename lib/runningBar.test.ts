@@ -68,6 +68,13 @@ test("AGT-438 v2 / AGT-528: a work's state never prints its command and drops re
   // No command text in the chat's work lines, one layout at every width.
   const chat = await Bun.file(new URL("../ui/Chat.tsx", import.meta.url)).text();
   const panel = await Bun.file(new URL("../ui/BackgroundPanel.tsx", import.meta.url)).text();
+  // AGT-549: one clock for live labels, outside the history and composer.
+  const parent = chat.slice(chat.indexOf("export function AgentChat("));
+  expect(parent).not.toMatch(/\buseNow\(|\buse(?:Context)?\(ChatActivity\)/);
+  expect(parent).toContain("<ActivityClock ");
+  expect(chat.match(/\buseNow\(/g)).toHaveLength(1);
+  expect(chat.match(/method: "tasks\.live"/g)).toHaveLength(1);
+  expect(chat).toContain("Math.floor(now / 30_000)");
   for (const src of [chat, panel]) {
     expect(src).not.toMatch(/activity\??\.label/);
     expect(src).not.toMatch(/activity\??\.detail/);

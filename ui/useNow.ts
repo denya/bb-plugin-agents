@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useSyncExternalStore } from "react";
 
 function subscribeVisibility(change: () => void) {
   document.addEventListener("visibilitychange", change);
@@ -14,11 +14,12 @@ export function useDocumentVisible(): boolean {
 }
 
 export function useNow(ms: number, active = true): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [, tick] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (!active) return;
-    const id = setInterval(() => setNow(Date.now()), ms);
+    const id = setInterval(tick, ms);
     return () => clearInterval(id);
   }, [ms, active]);
-  return now;
+  // Read the current time on resume, even if the deadline passed while hidden.
+  return Date.now();
 }

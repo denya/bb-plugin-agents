@@ -17,6 +17,7 @@ import {
   createContext,
   type ReactNode,
   type TouchEvent,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -1153,13 +1154,80 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
   );
 }
 
+// Only live labels subscribe to the clock. The history and composer stay the same children.
+const ChatActivity = createContext<{
+  now: number;
+  statuses: Readonly<Record<string, { activity?: LiveStatus }>>;
+}>({ now: 0, statuses: {} });
+
+function ActivityClock({
+  slug,
+  running,
+  pendingAt,
+  children,
+}: {
+  slug: string;
+  running: readonly RunningItem[];
+  pendingAt: string | undefined;
+  children: ReactNode;
+}) {
+  const pollRefs = running
+    .filter((item) => item.state === "running" && item.threadId)
+    .slice(0, 10)
+    .map((item) => item.ref);
+  const visible = useDocumentVisible();
+  const waitingToStart = pendingAt && Date.now() - Date.parse(pendingAt) < 120_000;
+  const now = useNow(1000, visible && (running.length > 0 || !!waitingToStart));
+  const liveWork = useRpcQuery({
+    contract: rpcContract,
+    method: "tasks.live",
+    input: { slug, refs: pollRefs, at: Math.floor(now / 30_000), statusOnly: true },
+    enabled: visible && pollRefs.length > 0,
+  });
+  const lastLiveWork = useRef<typeof liveWork.data>(undefined);
+  if (liveWork.data) lastLiveWork.current = liveWork.data;
+  const liveStatuses = liveWork.data ?? lastLiveWork.current ?? {};
+  return (
+    <ChatActivity.Provider value={{ now, statuses: liveStatuses }}>
+      {children}
+    </ChatActivity.Provider>
+  );
+}
+
+function DeskLine({
+  name,
+  working,
+  pending,
+  firstSend,
+  justSent,
+}: {
+  name: string;
+  working: boolean;
+  pending: { at: string; first: boolean } | null | undefined;
+  firstSend: boolean;
+  justSent: boolean;
+}) {
+  const age = pending ? Math.max(0, use(ChatActivity).now - Date.parse(pending.at)) : null;
+  const label = deskStatusLabel({
+    name,
+    working,
+    age,
+    first: pending?.first || (justSent && firstSend),
+    justSent,
+  });
+  return label ? (
+    <p className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1.5 text-xs text-muted-foreground md:px-6">
+      <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
+      <span>{label}</span>
+    </p>
+  ) : null;
+}
+
 // ----- status line ---------------------------------------------------------------
 
 function StatusLine({
   entry,
   task,
-  now,
-  activity,
   live,
   onStop,
   onRetry,
@@ -1169,8 +1237,6 @@ function StatusLine({
 }: {
   entry: TaskEntry;
   task: TaskView | undefined;
-  now: number;
-  activity: LiveStatus | undefined;
   /** A needs_you line the task still waits on (lib/waiting.ts needsCardLive). */
   live: boolean;
   /** Resolves to the task's state after the call, or null when the call failed. */
@@ -1185,6 +1251,8 @@ function StatusLine({
   const settled = entry.event === "needs_you" && !live;
   const settledLabel = task?.needsDismissed ? "dismissed" : "answered";
   const running = entry.event === "started" || entry.event === "queued";
+  const clock = running ? use(ChatActivity) : null;
+  const activity = clock?.statuses[entry.task]?.activity;
   const routed = entry.link ?? null;
   // A stop can take up to 20 s: the control says so until the task's state
   // changes or the call fails (H5).
@@ -1204,7 +1272,7 @@ function StatusLine({
             ? "needs you: an approval in the thread"
             : "needs you: a question in the thread"
         : entry.event === "started"
-          ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, now)}` : ""}`
+          ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, clock?.now)}` : ""}`
           : entry.event === "stopped"
             ? "stopped"
             : w === "busy"
@@ -1266,7 +1334,7 @@ function StatusLine({
     const state = workStateLine(
       entry.event === "queued" ? "queued" : task?.state,
       activity?.phase,
-      task?.startedAt ? elapsed(task.startedAt, now) : "",
+      task?.startedAt ? elapsed(task.startedAt, clock?.now) : "",
     );
     const queued = task?.queued?.count ? queuedLabel(task.queued.count) : "";
     return (
@@ -1377,15 +1445,11 @@ function RunningBar({
   items,
   onOpen,
   onResize,
-  statuses,
-  now,
 }: {
   items: readonly RunningItem[];
   onOpen: (i: RunningItem) => void;
   /** The tray is about to change its height (the chat keeps its place). */
   onResize?: () => void;
-  statuses: Readonly<Record<string, { activity?: LiveStatus }>>;
-  now: number;
 }) {
   const [expanded, setExpanded] = useState(false);
   const stacked = items.length > 1;
@@ -1402,6 +1466,7 @@ function RunningBar({
   if (items.length === 0) return null;
   const [first, ...others] = items;
   if (!first) return null;
+  const { statuses, now } = use(ChatActivity);
   const summary = stackSummary(items);
   const toggle = (next: boolean) => {
     onResize?.();
@@ -2169,37 +2234,11 @@ export function AgentChat({
   );
   const running = useMemo(() => runningItems(tasks.data?.tasks), [tasks.data]);
   const [justSentDesk, setJustSentDesk] = useState(0);
-  const pollRefs = running
-    .filter((item) => item.state === "running" && item.threadId)
-    .slice(0, 10)
-    .map((item) => item.ref);
-  const visible = useDocumentVisible();
-  const pendingDesk = chatData?.deskPending;
-  const waitingToStart = pendingDesk && Date.now() - Date.parse(pendingDesk.at) < 120_000;
-  const now = useNow(1000, visible && (running.length > 0 || justSentDesk > 0 || !!waitingToStart));
-  const liveWork = useRpcQuery({
-    contract: rpcContract,
-    method: "tasks.live",
-    input: { slug, refs: pollRefs, at: Math.floor(now / 30_000), statusOnly: true },
-    enabled: visible && pollRefs.length > 0,
-  });
-  const lastLiveWork = useRef<typeof liveWork.data>(undefined);
-  if (liveWork.data) lastLiveWork.current = liveWork.data;
-  const liveStatuses = liveWork.data ?? lastLiveWork.current ?? {};
   useEffect(() => {
     if (!justSentDesk) return;
     const timer = setTimeout(() => setJustSentDesk(0), 2_000);
     return () => clearTimeout(timer);
   }, [justSentDesk]);
-  const pendingAge = pendingDesk ? Math.max(0, now - Date.parse(pendingDesk.at)) : null;
-  const firstSend = pendingDesk?.first || (!!justSentDesk && entries.length === 0);
-  const deskLine = deskStatusLabel({
-    name: agentName,
-    working: chatData?.working ?? false,
-    age: pendingAge,
-    first: firstSend,
-    justSent: justSentDesk > 0,
-  });
   const lastId = entries[entries.length - 1]?.id;
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
@@ -3657,8 +3696,6 @@ export function AgentChat({
             key={e.id}
             entry={e}
             task={task}
-            now={now}
-            activity={liveStatuses[e.task]?.activity}
             live={live}
             onStop={async () => {
               let after: string | null = null;
@@ -3753,7 +3790,7 @@ export function AgentChat({
     focusStar(slug, `e:${entryId}`);
     panel.openTab({ tab: AGENT_TAB });
   };
-  return (
+  const content = (
     <ShowStar.Provider value={showStar}>
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-clip">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
@@ -3879,16 +3916,15 @@ export function AgentChat({
               </div>
             ) : null}
           </div>
-          {deskLine ? (
-            <p className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1.5 text-xs text-muted-foreground md:px-6">
-              <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
-              <span>{deskLine}</span>
-            </p>
-          ) : null}
+          <DeskLine
+            name={agentName}
+            working={chatData?.working ?? false}
+            pending={chatData?.deskPending}
+            firstSend={entries.length === 0}
+            justSent={justSentDesk > 0}
+          />
           <RunningBar
             items={running}
-            statuses={liveStatuses}
-            now={now}
             onResize={keepEndOnTray}
             onOpen={(i) => open(i.ref, i.title, i.threadId)}
           />
@@ -3976,5 +4012,10 @@ export function AgentChat({
         ) : null}
       </div>
     </ShowStar.Provider>
+  );
+  return (
+    <ActivityClock slug={slug} running={running} pendingAt={chatData?.deskPending?.at}>
+      {content}
+    </ActivityClock>
   );
 }
