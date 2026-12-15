@@ -1775,3 +1775,23 @@ test("only an approved source event from the current case worker enters the jour
   expect(await saveCaseFact(w.rt, "s", t, data)).toEqual({ state: "saved" });
   expect(w.caseSpawns()).toBe(0);
 });
+
+test("a fresh probe decision can replace a closed account preflight failure once", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const check = w.rt.avoidBookedModel.bind(w.rt);
+  w.rt.avoidBookedModel = async () =>
+    "Astra has no confirmed available account. No eligible fallback is available.";
+  await w.say(2, T0 + MINUTE, "Record a fictional transfer.");
+  const task = w.runs()[0]!;
+  expect(task.state).toBe("failed");
+  expect(task.threadId).toBeNull();
+  task.state = "closed";
+  w.rt.avoidBookedModel = check;
+  await w.tg.touch(T0 + 19 * MINUTE);
+  await sweepProbes(w.rt, T0 + 20 * MINUTE);
+  expect(w.briefs).toHaveLength(1);
+  await sweepProbes(w.rt, T0 + 40 * MINUTE);
+  expect(w.briefs).toHaveLength(1);
+});

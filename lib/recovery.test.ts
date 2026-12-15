@@ -1247,3 +1247,44 @@ test("queued fallback waits for confirmation, then reports only one continuation
   expect(cards(rt).map((e) => e.event)).toEqual(["result"]);
   rt.dispose();
 });
+
+test("worker resolves a host account from getResource and rejects changed identity", async () => {
+  const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
+  rt.settings.fallbackChain = task.provider + "/" + task.model;
+  let changed = false;
+  Object.assign(rt.sdk, {
+    plugins: {
+      experimental_discoverRpc: async () => [{ pluginId: "provider-" + task.provider }],
+      callRpc: async ({ method, input }: { method: string; input: { refresh?: boolean } }) =>
+        method.endsWith("listResources")
+          ? {
+              resources: [
+                {
+                  id: "host",
+                  providerId: task.provider,
+                  accountKey: null,
+                  scope: { hostId: "host_1", kind: "host" },
+                },
+              ],
+            }
+          : {
+              accountKey: changed && !input.refresh ? "other" : "current",
+              observedAt: Date.now(),
+              usage: {
+                status: "ok",
+                windows: [
+                  {
+                    id: "week",
+                    usedPercent: 44,
+                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                  },
+                ],
+              },
+            },
+    },
+  });
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  changed = true;
+  expect(await rt.avoidBookedModel(task)).toContain("no confirmed available account");
+  rt.dispose();
+});

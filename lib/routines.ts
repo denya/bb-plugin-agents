@@ -1517,7 +1517,28 @@ export async function fireRoutine(
       "Use Run in the Routines panel for a manual run. Send events through an approved source and signal it with routine poke.",
       "blocked",
     );
-  const existing = file.runs.find((run) => run.slot === slot && run.status !== "skipped");
+  const existing = file.runs.find((run) => {
+    if (run.slot !== slot || run.status === "skipped") return false;
+    // A fresh probe approval may replace a closed task rejected before thread creation.
+    if (
+      opts.cause === "probe" &&
+      run.cause === "probe" &&
+      run.status === "failed" &&
+      run.task &&
+      run.note?.endsWith("has no confirmed available account. No eligible fallback is available.")
+    ) {
+      const prior = rt.store.task(slug, run.task);
+      if (
+        prior?.state === "closed" &&
+        !prior.threadId &&
+        !prior.spawnTicket &&
+        !prior.attempts?.length &&
+        prior.routine?.run === run.id
+      )
+        return false;
+    }
+    return true;
+  });
   const retry =
     opts.cause === "probe" &&
     existing?.status === "failed" &&

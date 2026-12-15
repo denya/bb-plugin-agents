@@ -17,6 +17,7 @@ const resources = z.object({
   ),
 });
 const report = z.object({
+  accountKey: z.string().nullish(),
   observedAt: z.number().nullable(),
   usage: z.object({
     status: z.string(),
@@ -102,12 +103,25 @@ export async function resource(rt: Runtime, hostId: string, provider: string) {
     (x) => x.scope.kind === "host" && x.scope.hostId === hostId && x.providerId === provider,
   );
   const res = matches.length === 1 ? matches[0] : null;
-  if (!res?.accountKey) return null;
+  if (!res) return null;
+  // Host inventory can omit the account until the provider reads usage.
+  let key = res.accountKey;
+  if (!key) {
+    const raw = await rt.sdk.plugins.callRpc({
+      pluginId,
+      method: "provider-usage.v1.getResource",
+      input: { resourceId: res.id, refresh: true },
+      outputSchema: report,
+    });
+    key = raw.accountKey ?? raw.usage.accountKey;
+    if (!key || (raw.usage.accountKey && raw.usage.accountKey !== key)) return null;
+  }
   return {
     pluginId,
     resourceId: res.id,
-    account: sha256(JSON.stringify([hostId, provider, res.accountKey])),
-    key: res.accountKey,
+    account: sha256(JSON.stringify([hostId, provider, key])),
+    key,
+    listed: !!res.accountKey,
   };
 }
 export type Resource = NonNullable<Awaited<ReturnType<typeof resource>>>;
@@ -125,7 +139,9 @@ export async function readQuota(
       input: { resourceId: res.resourceId, refresh },
       outputSchema: report,
     });
+    if (raw.accountKey && raw.accountKey !== res.key) return null;
     if (raw.usage.accountKey && raw.usage.accountKey !== res.key) return null;
+    if (!res.listed && !raw.accountKey && !raw.usage.accountKey) return null;
     const q = measurement(raw, res.account, res.pluginId, model, Date.now(), expected);
     if (q && q.observed >= after) return q;
   }
