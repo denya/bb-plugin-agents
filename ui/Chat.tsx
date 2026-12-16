@@ -666,6 +666,9 @@ function splitEntryDetails(entry: PublicEntry & { text: string }): {
   return { text: split.text, ...(details ? { details } : {}) };
 }
 
+/** AGT-556 (D8): a jump opens the details it leads to (AgentChat `reveal`). */
+const OPEN_DETAILS = "agents-open-details";
+
 function TechnicalDetails({
   slug,
   details,
@@ -677,6 +680,15 @@ function TechnicalDetails({
 }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const shown = !!details;
+  useEffect(() => {
+    const el = shown ? toggle.current : null;
+    if (!el) return;
+    const show = () => setOpen(true);
+    el.addEventListener(OPEN_DETAILS, show);
+    return () => el.removeEventListener(OPEN_DETAILS, show);
+  }, [shown]);
   if (!details) return null;
   return (
     <div>
@@ -684,6 +696,7 @@ function TechnicalDetails({
         type="button"
         aria-expanded={open}
         aria-controls={detailsId}
+        ref={toggle}
         data-details-toggle=""
         onClick={() => setOpen((v) => !v)}
         className="mt-1.5 -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)_and_(pointer:coarse)]:-my-2 [@media(hover:none)_and_(pointer:coarse)]:py-2.5 [@media(hover:none)_and_(pointer:coarse)]:min-h-11"
@@ -2250,10 +2263,15 @@ export function AgentChat({
       if (!el) return false;
       const inDetails = !!carrier || carrierAsked.current === asked;
       carrierAsked.current = null;
-      if (inDetails)
-        flushSync(() =>
-          el?.querySelector<HTMLElement>('[data-details-toggle][aria-expanded="false"]')?.click(),
-        );
+      const details = inDetails
+        ? el.querySelector<HTMLElement>('[data-details-toggle][aria-expanded="false"]')
+        : null;
+      if (details) {
+        // Not a click: the list keeps a pressed row where it is.
+        flushSync(() => details.dispatchEvent(new Event(OPEN_DETAILS)));
+        // The row that grows would stop a smooth scroll on its way.
+        smooth = false;
+      }
       for (
         let box = el.closest("details");
         box;
