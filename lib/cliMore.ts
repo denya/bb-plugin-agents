@@ -2012,13 +2012,18 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         ownCasesOnly(ctx.threadId, slug);
-        const result = await bindCase(rt, slug, {
-          caseKey: positionals.caseKey,
-          thread: options.thread,
-          username: options.username,
-        }).catch((err) => {
-          throw new PluginCliError(errMessage(err), { code: "refused" });
-        });
+        // In the agent's queue, like a handover: neither changes the case under the other.
+        const result = await rt.store
+          .run(slug, () =>
+            bindCase(rt, slug, {
+              caseKey: positionals.caseKey,
+              thread: options.thread,
+              username: options.username,
+            }),
+          )
+          .catch((err) => {
+            throw new PluginCliError(errMessage(err), { code: "refused" });
+          });
         return out(
           options.json,
           result,

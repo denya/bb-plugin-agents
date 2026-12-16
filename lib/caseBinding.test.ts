@@ -335,11 +335,15 @@ test("two records of a case that changed project become one: oldest first, nothi
       ...structuredClone(c),
       project: "project2",
       root: "thr_next",
-      pending: [{ ...c.pending[0]!, id: "later", text: "later fact" }],
+      // The waiting event was saved again after the move, under this record's own id.
+      pending: [
+        { ...c.pending[0]!, id: "twin", text: "the same event, another run" },
+        { ...c.pending[0]!, id: "later", text: "later fact", event: "10|900" },
+      ],
       done: [],
     };
     j.roots[keyFor("project2", "thr_next")] = key;
-    j.deliveries!.other = [{ key: k, id: c.pending[0]!.id }];
+    j.deliveries!.other = [{ key, id: "twin" }];
     c.pending[0]!.original = c.pending[0]!.text;
     c.pending[0]!.text = RESUME_TEXT;
     c.lease = { token: "t", until: Date.now() + 60000 };
@@ -357,7 +361,10 @@ test("two records of a case that changed project become one: oldest first, nothi
   expect(count()).toBe(1);
   expect(w.key()).toBe(before.key);
   expect(w.state().pending.map((f) => f.text)).toEqual([before.text, "later fact"]);
-  expect(w.journal((j) => j.deliveries!.other![0]!.key)).toBe(before.key);
+  expect(w.journal((j) => j.deliveries!.other![0])).toEqual({
+    key: before.key,
+    id: w.state().pending[0]!.id,
+  });
   expect(w.journal((j) => Object.values(j.roots))).toEqual([before.key]);
   // The event the old thread already took is known by its old id.
   const again = { ...first, project: undefined, thread: undefined };

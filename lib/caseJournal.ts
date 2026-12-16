@@ -19,6 +19,8 @@ export type Fact = {
   text: string;
   version: string;
   source: string;
+  /** The source event, to know one fact saved in two records of a case. */
+  event?: string;
   /** AGT-563: the fact itself, kept when `text` became a resume request. */
   original?: string;
   /** A turn on it ended early: "elsewhere" once the case moved, so the new thread learns of it. */
@@ -186,12 +188,28 @@ export function joinCase(j: Journal, caseKey: string, slug: string, now = Date.n
       if (f.begun) f.begun = "elsewhere";
     }
   keep.caseKey = caseKey;
-  keep.pending = hits.flatMap(([, c]) => c.pending);
+  // An event saved before the move and again after it waits once.
+  const seen = new Map<string, string>();
+  const twins = new Map<string, string>();
+  keep.pending = hits
+    .flatMap(([, c]) => c.pending)
+    .filter((f) => {
+      const same = [
+        keyFor(f.source, f.version, "text", f.original ?? f.text),
+        ...(f.event ? [keyFor(f.source, f.version, "event", f.event, ...(f.steps ?? []))] : []),
+      ];
+      const first = same.map((x) => seen.get(x)).find(Boolean);
+      for (const x of same) seen.set(x, first ?? f.id);
+      if (first) twins.set(f.id, first);
+      return !first;
+    });
   keep.done = [...new Set(hits.flatMap(([, c]) => c.done))];
   keep.history = [...new Set(hits.flatMap(([, c]) => c.history))];
   keep.aka = [
     ...new Set([...(keep.aka ?? []), ...gone.flatMap(([k, c]) => [k, ...(c.aka ?? [])])]),
   ];
+  for (const list of Object.values(j.deliveries ?? {}))
+    for (const d of list) d.id = twins.get(d.id) ?? d.id;
   for (const [k] of gone) {
     delete j.cases[k];
     for (const [anchor, owner] of Object.entries(j.roots)) if (owner === k) delete j.roots[anchor];

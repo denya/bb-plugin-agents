@@ -277,6 +277,7 @@ function factOf(
     sender: t.threadId!,
     text: a.text,
     source: a.source,
+    event: a.event,
     version: a.version,
   };
 }
