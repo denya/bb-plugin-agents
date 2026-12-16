@@ -127,6 +127,41 @@ function segments(cmd: string): Segment[] {
 const inOrder = (op: string) => /^[;\n]*$/.test(op);
 const onSuccess = (op: string) => /^&&\n*$/.test(op);
 
+/** `eval`, `source`, `.`: text becomes commands of this very shell. */
+const RUNS_TEXT = /\b(eval|source)\b|(^|[;&|\s])\.\s/;
+
+/**
+ * The command without the heredocs given to another program: that program is a child and
+ * cannot set this shell's variables or folder, so `os.environ['TMPDIR']` in a Python text
+ * is no assignment. A text in which the shell expands something, one inside `$( )`, and
+ * every text of a command that runs text in this shell (`eval`, `source`, `.`) stay.
+ */
+function shellText(command: string, parts: Part[]): string {
+  const texts: Heredoc[] = [];
+  const runs = (list: Part[]): boolean =>
+    list.some((p) => {
+      const cmd = base(launched(p.words.map((w) => w.t))[0]);
+      return (
+        /^(eval|source|\.)$/.test(cmd) ||
+        // `export $(cat .env)`: the names it sets are in a text.
+        (/^(export|declare|typeset|local|readonly)$/.test(cmd) && p.inner.length > 0) ||
+        p.inner.some(runs) ||
+        (!!p.group && runs(p.group.parts))
+      );
+    });
+  const collect = (list: Part[]) => {
+    for (const p of list) {
+      texts.push(...p.heredocs.filter((d) => d.at >= 0 && (d.quoted || !/[$`]/.test(d.body))));
+      if (p.group) collect(p.group.parts);
+    }
+  };
+  collect(parts);
+  let out = command;
+  for (const d of texts.sort((a, b) => b.at - a.at))
+    out = out.slice(0, d.at) + out.slice(d.at + d.body.length);
+  return RUNS_TEXT.test(out) || runs(parts) ? command : out;
+}
+
 /**
  * AGT-559: the variables a command sets itself to a plain path (`R=$TMPDIR/replay`),
  * so `rm -rf $R` is read as the path it deletes. Fails closed: a value with anything
@@ -138,13 +173,17 @@ class ShellVars {
   private vars = new Map<string, { value: string; chained: boolean }>();
   private plain: boolean;
   private readonly tmp: boolean;
-  constructor(private readonly command: string) {
-    this.plain = !/\b(eval|source)\b|(^|[;&|\s])\.\s/.test(command);
+  /** `shell`: the command without the texts that cannot set its variables (shellText). */
+  constructor(
+    private readonly command: string,
+    private readonly shell: string = command,
+  ) {
+    this.plain = !RUNS_TEXT.test(shell);
     this.tmp = this.writes("TMPDIR") === 0;
   }
   /** What a subshell or a function sees: its own changes stay inside. */
   copy(): ShellVars {
-    const c = new ShellVars(this.command);
+    const c = new ShellVars(this.command, this.shell);
     c.vars = new Map(this.vars);
     c.plain = this.plain;
     return c;
@@ -155,8 +194,7 @@ class ShellVars {
   }
   /** How often a name stands bare (not read as $NAME or ${NAME). */
   private writes(name: string): number {
-    return [...this.command.matchAll(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)`, "g"))]
-      .length;
+    return [...this.shell.matchAll(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)`, "g"))].length;
   }
   /** Reads one command in order; true when it only sets variables. */
   step(part: Part, cwd: string | null): boolean {
@@ -393,6 +431,7 @@ class BanReader {
     private readonly command: string,
     private readonly depth: number,
     private readonly work: string | null,
+    private readonly shell: string,
   ) {}
 
   private ownDir(p: string | null): boolean {
@@ -400,7 +439,8 @@ class BanReader {
   }
 
   place(cwd: string | null): Place {
-    return { cwd, own: this.ownDir(cwd), vars: new ShellVars(this.command), fn: null };
+    const vars = new ShellVars(this.command, this.shell);
+    return { cwd, own: this.ownDir(cwd), vars, fn: null };
   }
 
   /** `data`: text that is not itself run (a heredoc's body); `piped`: its output is run by a shell. */
@@ -416,7 +456,7 @@ class BanReader {
       const g = part.group;
       if (g?.kind === "function") {
         // Where it is called from is not known once the command changes folders.
-        const moves = /\b(cd|pushd|popd)\b/.test(this.command);
+        const moves = /\b(cd|pushd|popd)\b/.test(this.shell);
         const name = part.words.at(-1)?.t ?? "";
         this.walk(
           g.parts,
@@ -478,7 +518,8 @@ class BanReader {
       : [{ ...whole, text: doc.body }];
     for (const p of pieces) {
       if (p.odd && DELETE_CALL.test(p.text)) this.out.push("destroy");
-      this.walk(p.parts, this.place(null), true);
+      // The text may be run later as a script: what it sets itself counts in it.
+      this.walk(p.parts, { ...this.place(null), vars: new ShellVars(this.command) }, true);
     }
   }
 
@@ -721,7 +762,9 @@ export function commandBans(
   work: string | null = null,
 ): Grant[] {
   if (readOnly(command)) return [];
-  const reader = new BanReader(command, depth, work);
+  const { parts, odd } = parseShell(command);
+  // A command that could not be read keeps every text in it.
+  const reader = new BanReader(command, depth, work, odd ? command : shellText(command, parts));
   // SQL that removes a table's data, wherever it is written.
   if (
     /\b(drop\s+(table|database|schema)|truncate\s+(table\s+)?[\w"`]+|delete\s+from\s+[\w"`]+)/i.test(
@@ -733,7 +776,6 @@ export function commandBans(
   if (MESSAGE_HOST.test(command)) reader.out.push("people");
   // A nested shell too deep to follow is not read as harmless.
   if (depth > 3) return uniq([...reader.out, "destroy"]);
-  const { parts, odd } = parseShell(command);
   // What could not be read and speaks of a delete is one.
   if (odd && DELETE_WORD.test(command)) reader.out.push("destroy");
   reader.walk(parts, reader.place(cwd));

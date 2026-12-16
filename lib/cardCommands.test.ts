@@ -1,4 +1,4 @@
-// AGT-559 (D-134): what an agent may allow on a command card. The three commands in
+// AGT-559 (D-134): what an agent may allow on a command card. The commands in
 // fixtures/cards/ are real ones that reached the user for nothing (16.12), with neutral
 // paths and names and the same structure.
 
@@ -10,12 +10,12 @@ import { cardBlock } from "./questionRoute.ts";
 
 const real = (name: string) =>
   readFileSync(new URL(`./fixtures/cards/${name}.sh`, import.meta.url), "utf8");
-const REAL = ["reads", "patch", "mutations"].map(real);
+const REAL = ["reads", "patch", "mutations", "probe"].map(real);
 const FOREIGN = "rm -rf ~/Documents";
 const bans = (commands: string[]) => commands.map((c) => [c, commandBans(c, null)]);
 const each = (commands: string[], ban: Grant[]) => commands.map((c) => [c, ban]);
 
-test("three real commands name no ban; a delete, a send or a publication put into them does", () => {
+test("real commands name no ban; a delete, a send or a publication put into them does", () => {
   for (const c of REAL) {
     expect([c, commandBans(c, null)]).toEqual([c, []]);
     for (const [step, ban] of [
@@ -94,6 +94,32 @@ test("a delete is found wherever the shell would run it", () => {
   // The work's own copies stay its own, in a function too.
   const own = ["rm -rf /tmp/a/{b,c}", 'S="$TMPDIR/m"\nf() {\n rm -rf "$S/w"\n}\nf'];
   expect(bans(own)).toEqual(each(own, []));
+});
+
+// The live miss of 16.12, 22:03 (fixtures/cards/probe.sh).
+test("a text for another program sets no variable of the command; one that may be run here does", () => {
+  const py = (body: string, end: string) => `P=$TMPDIR/p; python3 - <<'E'\n${body}\nE\n${end}`;
+  const own = [
+    py("os.environ['TMPDIR']; P = 1; eval(x); source = 2", "rm -rf $P"),
+    py("import os\nos.chdir('/srv'); cd = 1", "f() {\n rm -rf $P\n}\nf"),
+    "python3 - <<E\nos.environ['TMPDIR']\nE\nrm -rf $TMPDIR/p",
+  ];
+  expect(bans(own)).toEqual(each(own, []));
+  const foreign = [
+    py("os.environ['TMPDIR']", "rm -rf $P ~/docs"),
+    py("os.environ['TMPDIR']", "TMPDIR=/srv; rm -rf $TMPDIR/docs"),
+    py("os.environ['TMPDIR']", "P=/srv/docs; rm -rf $P"),
+    py("x = 1", "read P < f; rm -rf $P"),
+    "eval \"$(cat <<'E'\nTMPDIR=/srv\nE\n)\"; rm -rf $TMPDIR/docs",
+    "e''val \"$(cat <<'E'\nTMPDIR=/srv\nE\n)\"; rm -rf $TMPDIR/docs",
+    "cat > s <<'E'\nTMPDIR=/srv\nE\n. ./s; rm -rf $TMPDIR/docs",
+    "cat > s <<'E'\nTMPDIR=/srv\nE\nsource s\nrm -rf $TMPDIR/docs",
+    "cat > s <<'E'\\nTMPDIR=/srv\\nE\\nexport $(cat s); rm -rf $TMPDIR/docs",
+    "cat > s.sh <<'E'\nTMPDIR=/srv\nrm -rf $TMPDIR/docs\nE\nbash s.sh",
+    "bash <<'E'\nTMPDIR=/srv\nrm -rf $TMPDIR/docs\nE",
+    "P=$TMPDIR/p; : <<E\n$((P=1))\nE\nrm -rf $P",
+  ];
+  expect(bans(foreign)).toEqual(each(foreign, ["destroy"]));
 });
 
 test("AGT-521 a line of the command is never read as a label of the card", () => {

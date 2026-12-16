@@ -14,6 +14,8 @@ export interface Heredoc {
   body: string;
   /** `<<'EOF'`: the shell expands nothing in the body. */
   quoted: boolean;
+  /** Where the body starts in the text that was parsed (not inside backticks). */
+  at: number;
 }
 
 /** What stands between the operators `before` and `after`: one command, or a group of them. */
@@ -123,7 +125,7 @@ class Reader {
       const w: Word = { t: word.t, lit: word.lit };
       word = null;
       if (target === "here") {
-        const doc: Heredoc = { body: "", quoted: hereQuoted };
+        const doc: Heredoc = { body: "", quoted: hereQuoted, at: -1 };
         cur().heredocs.push(doc);
         this.waiting.push({ doc, end: w.t, dash });
       } else if (target) {
@@ -243,7 +245,7 @@ class Reader {
           while (/[ \t]/.test(s[this.i] ?? "")) this.i++;
           const at = this.i;
           this.skipWord();
-          cur().heredocs.push({ body: plainText(s.slice(at, this.i)), quoted: false });
+          cur().heredocs.push({ body: plainText(s.slice(at, this.i)), quoted: false, at: -1 });
           continue;
         }
         this.i++;
@@ -439,6 +441,7 @@ class Reader {
   private heredocs() {
     const s = this.s;
     for (const w of this.waiting.splice(0)) {
+      w.doc.at = this.i;
       const lines: string[] = [];
       let found = false;
       while (this.i < s.length) {

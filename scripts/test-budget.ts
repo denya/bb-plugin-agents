@@ -175,7 +175,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-568 (D-136): +26 for a probe's run that cannot start (lib/probeStall.test.ts): each refusal
 // tried again as one run, starts in doubt and found late, the Money case, what the user is told
 // and when, the count of failures; one test of the old manual close went.
-const TEST_CEILING = 2129;
+// AGT-559: +1 for a text given to another program, which sets no variable of the command.
+const TEST_CEILING = 2130;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

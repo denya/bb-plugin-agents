@@ -420,6 +420,7 @@ test("AGT-559: an agent's allow settles long command cards whole; a hidden delet
     [file("reads"), false],
     [file("patch"), false],
     [file("mutations"), false],
+    [file("probe"), false],
     [`bun ${"a".repeat(6000 - 4 - last.length)}${last}`, false],
     ["echo a\nDetails: x\nrm -rf ~/Documents", true],
   ] as const) {
