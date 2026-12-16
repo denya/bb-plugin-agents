@@ -26,6 +26,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - **Your list holds only the threads you want.** A second message no longer puts an agent's work thread in BB's list. Write which work gets its own thread in the setting «Which work gets its own thread», or just ask. Such threads go into one sidebar section, and the Threads tab shows or hides each of them (AGT-557).
 - **Readable work threads.** A work thread shows your words, not the instructions around them. Its header says what the work is about, how it ended and whether it waits for you.
 - **Tidy up once.** `bb agents tidy-threads` lists threads that an earlier version showed after a second message. `--apply` hides them, and `--undo` puts them back.
+- **A quiet check is not a failure.** A routine started by a probe that finds nothing new ends quietly. It no longer shows as failed or counts toward the automatic pause. Unfinished checks and uncertain saves still fail (AGT-563).
 
 ## 0.10.6 — 2026-12-16
 
