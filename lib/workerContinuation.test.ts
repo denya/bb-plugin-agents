@@ -97,6 +97,9 @@ async function setup(pinned = false) {
     model: "old",
     modelLabel: "Old",
     modelSource: pinned ? "explicit" : null,
+    ...(pinned
+      ? { workerModelPin: { provider: "claude-code", model: "old", reasoning: "medium" } }
+      : {}),
     reasoning: "medium",
     revision: 1,
     eventCursor: 4,

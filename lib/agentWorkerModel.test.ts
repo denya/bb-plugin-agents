@@ -160,24 +160,92 @@ test("2 (AGT-437): the composer picker writes the worker model; no context reset
   await turnFrom(rt, fromDev);
   await startTask(rt, "sec", judge);
   expect(last(rt)).toMatchObject({ model: "claude-fable-5-2", modelSource: "agent" });
-  // A continuation of the work started before the change stays on its model.
+  // AGT-558 (D-124): earlier work goes on on the agent's current model, also after finished turns.
   if (!before) throw new Error("no task");
-  const again = await workerChoice(rt, "sec", before);
-  expect(again).toMatchObject({ model: "gemini-4-neon", source: "agent" });
+  before.workingModel = NEON;
+  for (let i = 0; i < 2; i++) {
+    const again = await workerChoice(rt, "sec", before);
+    expect(again).toMatchObject({ model: "claude-fable-5-2", reasoning: "high", source: "agent" });
+    before.modelSource = again.source;
+  }
 });
 
-test("2b (AGT-437): work started on the plugin default keeps its model after the first picker choice", async () => {
+test("2b (AGT-558): work started on the plugin default follows the agent's first own model and a changed default", async () => {
   const { rt } = await world({ workerModel: null });
   await turnFrom(rt, { kind: "user" });
   await startTask(rt, "sec", judge);
   const before = last(rt);
   expect(before).toMatchObject({ model: "claude-opus-5-5", modelSource: "default" });
-  await updateAgent(rt, { slug: "sec", workerModel: NEON });
   if (!before) throw new Error("no task");
+  before.workingModel = { provider: "claude-code", model: "claude-opus-5-5", reasoning: "medium" };
+  rt.settings = {
+    ...rt.settings,
+    defaultWorkerProvider: "codex",
+    defaultWorkerModel: "gpt-x",
+    defaultWorkerReasoning: "low",
+  };
   expect(await workerChoice(rt, "sec", before)).toMatchObject({
-    model: "claude-opus-5-5",
+    model: "gpt-x",
+    reasoning: "low",
     source: "default",
   });
+  await updateAgent(rt, { slug: "sec", workerModel: NEON });
+  expect(await workerChoice(rt, "sec", before)).toMatchObject({
+    model: "gemini-4-neon",
+    source: "agent",
+  });
+});
+
+test("2c (AGT-558): a model chosen for the work outlives a changed setting, a second turn and a restart", async () => {
+  const { rt, root } = await world();
+  await turnFrom(rt, { kind: "user" });
+  const fable = { provider: "claude-code", model: "claude-fable-5-2", reasoning: "medium" };
+  await startTask(rt, "sec", { ...judge, ...fable });
+  const t = last(rt);
+  if (!t) throw new Error("no task");
+  t.workingModel = fable;
+  await updateAgent(rt, {
+    slug: "sec",
+    workerModel: { provider: "claude-code", model: "claude-opus-5-5", reasoning: "high" },
+  });
+  const kept = { model: "claude-fable-5-2", reasoning: "medium", source: "explicit" };
+  expect(await workerChoice(rt, "sec", t)).toMatchObject(kept);
+  expect(await workerChoice(rt, "sec", t)).toMatchObject(kept);
+  await rt.store.saveTasks("sec");
+  const again = new Store(root);
+  await again.loadAll();
+  const restored = again.task("sec", t.ref);
+  if (!restored) throw new Error("not saved");
+  expect(await workerChoice(rt, "sec", restored)).toMatchObject(kept);
+  // A seat without a pin, and a desk pick.
+  const seat = { ...t, workerModelPin: undefined, strictModel: true as const };
+  expect((await workerChoice(rt, "sec", seat)).model).toBe("claude-fable-5-2");
+  const pick = { ...fable, label: "Fable" };
+  const picked = { ...t, workerModelPin: undefined, workingModel: undefined, pick };
+  expect(await workerChoice(rt, "sec", picked)).toMatchObject({
+    model: "claude-fable-5-2",
+    source: "pick",
+  });
+});
+
+test("2d (AGT-558): loading corrects an explicit source with no recorded choice, once", async () => {
+  const { rt, store } = await world();
+  await turnFrom(rt, { kind: "user" });
+  await startTask(rt, "sec", judge);
+  await startTask(rt, "sec", { ...judge, title: "Audit 2" });
+  const [relabelled, chosen] = store.require("sec").tasks.tasks;
+  if (!relabelled || !chosen) throw new Error("no tasks");
+  relabelled.modelSource = "explicit";
+  relabelled.workingModel = NEON;
+  chosen.modelSource = "explicit";
+  const opts = { hindsightConfigured: false, frontDeskProvider: "claude-code" };
+  expect(await migrateAgent(store, "sec", 1, opts)).toContain("model source of 2 task(s)");
+  expect(relabelled).toMatchObject({ modelSource: "agent" });
+  expect(relabelled.workerModelPin).toBeUndefined();
+  expect(chosen).toMatchObject({ modelSource: "explicit", workerModelPin: NEON });
+  const before = JSON.stringify(store.require("sec").tasks);
+  expect((await migrateAgent(store, "sec", 1, opts)).join()).not.toContain("model source");
+  expect(JSON.stringify(store.require("sec").tasks)).toBe(before);
 });
 
 test("3: an explicit model in the call beats the agent's worker model", async () => {

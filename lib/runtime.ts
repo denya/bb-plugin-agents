@@ -2965,6 +2965,39 @@ export class Runtime {
       return;
     }
     const provider = typeof thread === "object" ? thread.providerId : null;
+    // AGT-558 (D-124): the agent's model moved to another provider: the result goes
+    // to a new session there, as a message does, once nothing is unconfirmed in the old one.
+    const want = this.deskModel(slug, null);
+    if (
+      typeof thread === "object" &&
+      provider &&
+      want.provider !== provider &&
+      !fd.route?.pending
+    ) {
+      const ready = await this.reconcileDeskBeforeSwitch(slug, thread);
+      task.wakeDelivery = {
+        key,
+        delivery: "pending",
+        queuedMessageId: null,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+        intentSeq: null,
+        held: true,
+        heldAt: task.wakeDelivery?.heldAt ?? nowIso(),
+      };
+      await this.store.saveTasks(slug);
+      if (!ready) {
+        await this.settleResultCard(slug, key, "full");
+        if (!this.timers.has("deskLookup", slug))
+          this.timers.set("deskLookup", slug, 15_000, () =>
+            this.queue(slug, () => this.drainOutbox(slug, false)),
+          );
+        return;
+      }
+      // Pending until the new session starts: a reload in between resumes this wake.
+      fd.route = { key, current: want, tried: [], pending: true };
+    }
     const fallback = fd.route?.pending && fd.route.key === key;
     const desk = fallback && fd.route ? fd.route.current : this.deskModel(slug, null);
     if (fallback && desk.provider !== provider)
@@ -3923,6 +3956,11 @@ export class Runtime {
     }
     if (route.context)
       items.push({ type: "text", visibility: "agent-only", text: route.context, mentions: [] });
+    // No model was tried: the setting changed (AGT-558), no limit was hit.
+    if (!route.tried.length) {
+      if (fd.threadId) route.pending = false;
+      return;
+    }
     await this.append(slug, {
       kind: "notice",
       level: "info",
@@ -5928,7 +5966,7 @@ export class Runtime {
     task.revision += 1;
     await this.respawn(slug, task, "limit", {
       reuseEnv: true,
-      note: wait ?? candidate.recoveryNote ?? "Retrying on the last working model.",
+      note: wait ?? candidate.recoveryNote ?? `Retrying on ${candidate.modelLabel}.`,
       to: {
         provider: candidate.provider,
         model: candidate.model,
