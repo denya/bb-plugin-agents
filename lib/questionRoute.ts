@@ -632,13 +632,16 @@ export async function answerQuestion(
   // D-090: the user's own words answer it (an approval card stays the old way).
   let byUser = false;
   const question = asked()?.needsYou?.text ?? "";
+  // AGT-559: the work's own folder, from its record, so a delete inside it is its own.
+  const waiting = card ? asked() : undefined;
+  const work = waiting ? await rt.workFolderOf(waiting) : null;
   // A deny is always the safe side: no check needed.
   if (!args.pass && !(card && args.decision === "deny")) {
     // The agent's own answer first, as before; a closed (passed) record takes only the user's words.
     if (held.state === "open" && !held.forUser && (card || answer)) {
       const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
       // Code first: a command on the card or in `backticks` (no model call on a hit).
-      const code = card ? cardBans(question) : textBans(question);
+      const code = card ? cardBans(question, work) : textBans(question);
       if (code === null) agentBan = "a step the plugin could not read";
       else {
         const hits = [...new Set([...code, ...textBans(reply)])];
@@ -647,7 +650,7 @@ export async function answerQuestion(
           const r = await itemBan(
             rt,
             held.owner,
-            card ? cardItem(question, reply) : questionItem(question, reply),
+            card ? cardItem(question, reply, work) : questionItem(question, reply),
           );
           if (r.ban) agentBan = r.ban;
           noBan = r.failed;

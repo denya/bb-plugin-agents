@@ -578,6 +578,12 @@ export interface Task {
   placeFrom?: string | null;
   eventCursor: number;
   needsYou: NeedsYou | null;
+  /** AGT-559: the folder this work was told to use, inside its environment's folder (workDirName). */
+  workDir?: string;
+  /** AGT-559: the revision in which a delete by a relative path was sent back for a full one. */
+  fullPathAsked?: number;
+  /** AGT-559: the exact step the user approved by tap for this work: never asked about again. */
+  approvedStep?: string;
   /** AGT-510: blocks the user already answered on this work (blockedKey): never asked again. */
   blockedAnswered?: string[];
   result: TaskResult | null;

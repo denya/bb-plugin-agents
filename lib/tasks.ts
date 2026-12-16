@@ -11,6 +11,7 @@ import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
+import { approvedStepOf } from "./choices.ts";
 import {
   bindPlace,
   cancelBrowserWait,
@@ -576,6 +577,15 @@ function workerHandoffContext(rt: Runtime, slug: string): HandoffContext {
   return { shown: context.shown };
 }
 
+/** AGT-559: the step the user approved by the tap this turn runs on (their own, or a relayed one). */
+function approvedStepField(rt: Runtime, slug: string): Pick<Task, "approvedStep"> {
+  const e = turnEntry(rt, slug);
+  const src =
+    e?.sender.kind === "user" ? { agent: slug, entryId: e.id } : userSourceOfTurn(rt, slug);
+  const step = approvedStepOf(rt, src);
+  return step ? { approvedStep: step } : {};
+}
+
 function requireWorkInstruction(text: string, ctx: HandoffContext) {
   if (!text.trim() && !ctx.userSource?.text.trim())
     throw new Error("Supply a work instruction when this turn has no verified user message.");
@@ -715,6 +725,7 @@ async function briefFooter(
   matterTitle: string | null = null,
   sourceText: string,
   reply: boolean,
+  workDir: string,
 ): Promise<string> {
   const name = rt.store.require(slug).agent.name;
   const owner = rt.settings.ownerName.replace(/[\r\n]/g, " ").trim();
@@ -732,14 +743,14 @@ async function briefFooter(
     lines.push(homeBriefLine(home.path));
   } else if (args.where.mode === "scratch" || args.where.mode === "read") {
     lines.push(
-      `Shared workspace: put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
+      `Shared workspace: put every file you create under ./${workDir}/ and list those paths under FILES:.`,
     );
   }
   if (args.kind === "judge") lines.push(judgeBriefLine(args.where));
   // AGT-331 (D-027): access comes from the agent's access file; a worker never widens it.
   lines.push(
     // AGT-510 (D-103): a block ends as one plain question with buttons, never a service line.
-    "If a block stops a step (the sandbox: a proxy 403, `deny network-outbound <host>`, EPERM on a path; or the automatic check refused an action), you may retry that one call through your harness's own per-call permission. If it stays blocked, do every other part first, then end with STATUS: question: a paragraph starting «Сделано:» (in the result language) with what is done and working, then one plain question: what is not done, why it is needed, «Разрешить?». Add `OPTIONS: Разрешить | Не надо` (in the result language), `ACTION: <the exact step>` and one line `BLOCKED: host <host>`, `BLOCKED: dir <path>` or `BLOCKED: step <the refused action>`. Never write any other access line, never route around the block, never edit a settings file yourself.",
+    "If a block stops a step (the sandbox: a proxy 403, `deny network-outbound <host>`, EPERM on a path; or the automatic check refused an action), you may retry that one call through your harness's own per-call permission. If it stays blocked, do every other part first, then end with STATUS: question: a paragraph starting «Сделано:» (in the result language) with what is done and working, then one plain question: what is not done, why it is needed, «Разрешить?». Add `OPTIONS: Разрешить | Не надо` (in the result language), `ACTION: <the exact step>` and one line `BLOCKED: host <host>`, `BLOCKED: dir <path>` or `BLOCKED: step <the refused action>`. Never write any other access line, never route around the block, never edit a settings file yourself. If the automatic check refuses a step the user already approved (in their message, by tap or as a pre-approved action), do not ask about it again: do every other part, then end with STATUS: failed and one line naming the step that did not work and the check's reason, with no BLOCKED line and no terminal command for the user.",
   );
   if (args.where.mode === "read") {
     lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);
@@ -1177,9 +1188,10 @@ export async function startTask(
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
   const sourceText = ctx.userSource?.text ?? args.brief;
   const reply = replyWork(ctx, args.brief, args.title);
+  const workDir = workDirName();
   const technical = joinWorkBlocks(
     args.chain ? CHAIN_BRIEF_LINE : "",
-    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText, reply),
+    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText, reply, workDir),
     exchange
       ? technicalDelegateOfTurn(rt, slug)
         ? delegateBriefLine(askerName, routed)
@@ -1273,6 +1285,8 @@ export async function startTask(
       : {}),
     wakeDelivery: null,
     brief,
+    workDir,
+    ...approvedStepField(rt, slug),
     lastInstruction: null,
     revision: 1,
     eventCursor: 0,
@@ -2040,6 +2054,7 @@ async function tellTaskInner(
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
     if (args.card) task.boardCard = args.card;
+    Object.assign(task, approvedStepField(rt, slug));
     addStartMark(rt, slug, task);
     if (replaceMatterUse) {
       // B-168 §7: each use of a matter carries only its own grants, turn and asker.
@@ -3725,6 +3740,7 @@ async function startSuccessor(
       : []),
   ].join("\n");
   const reply = replyWork(ctx, args.brief, args.title, task);
+  const workDir = workDirName();
   const { text: brief } = await workHandoff(rt, slug, {
     ref: task.ref,
     ctx,
@@ -3739,12 +3755,16 @@ async function startSuccessor(
       task.matter.title,
       ctx.userSource?.text ?? args.brief,
       reply,
+      workDir,
     ),
     staticBackground: await workerBackground(rt, slug),
     background: `Earlier work (reference):\n${fence(earlier, true)}`,
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
+  task.workDir = workDir;
+  delete task.approvedStep;
+  Object.assign(task, approvedStepField(rt, slug));
   if (reply && ctx.userSource)
     task.draftLanguage =
       replyLanguage(ctx.userSource.text) ??

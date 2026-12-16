@@ -16,7 +16,14 @@ import { approvalSummary, extractApprovalDetail } from "./approvalFormat.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type BanChecker, threadBanChecker } from "./banCheck.ts";
-import { blockedEnvelope, blockedKey, takeBlocked } from "./blocked.ts";
+import { needsFullPath } from "./bans.ts";
+import {
+  blockedEnvelope,
+  blockedKey,
+  refusedAfterYes,
+  refusedEnvelope,
+  takeBlocked,
+} from "./blocked.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
@@ -4587,7 +4594,13 @@ export class Runtime {
         !quiet && taken.blocked && !(task.blockedAnswered ?? []).includes(blockedKey(taken.blocked))
           ? taken.blocked
           : null;
-      const env = blocked ? blockedEnvelope(plain, blocked, expectedLanguage(task)) : plain;
+      // AGT-559: a step the user already allowed (or answered) is never a second question.
+      const refused = quiet ? null : refusedAfterYes(task, taken.blocked);
+      const env = refused
+        ? refusedEnvelope(plain, refused, expectedLanguage(task))
+        : blocked
+          ? blockedEnvelope(plain, blocked, expectedLanguage(task))
+          : plain;
       if (!quiet && (env.status === "done" || env.status === null)) {
         const reply = task.draftLanguage ? (draftResult(o.text) ?? draftResult(env.text)) : null;
         const problem =
@@ -7734,6 +7747,13 @@ export class Runtime {
           subject.kind === "file_change" ||
           (subject.kind === "tool_use" && !/^agents_[a-z_]+$/.test(subject.tool ?? "")))
       ) {
+        const read = fileReadItem(interaction) !== null;
+        // Before the refusal: the desk may ask the user again faster than the note arrives.
+        if (!read)
+          this.deskDeclined.set(
+            info.slug,
+            this.store.require(info.slug).agent.frontDesk.turnEntryId,
+          );
         try {
           await this.sdk.threads.interactions.resolve({
             threadId: thread.id,
@@ -7745,7 +7765,10 @@ export class Runtime {
           await this.sdk.threads
             .stop({ threadId: thread.id })
             .catch((failure) => this.bb.log.warn(`front-desk stop failed: ${errMessage(failure)}`));
+          return;
         }
+        // AGT-559: BB's refusal carries no reason; the desk hears at once whose it is.
+        await this.steerNote(thread.id, read ? DESK_READ_DECLINED : DESK_DECLINED);
         return;
       }
       if (info.role !== "front-desk") {
@@ -7793,6 +7816,7 @@ export class Runtime {
       // on structure only: a provider approval, not a plugin card.
       const technical =
         kind === "approval" && origin?.kind !== "plugin" && !cardTooLong(interaction);
+      if (technical && (await this.askFullPath(info.slug, task, thread.id, interaction))) return;
       const toAgent = technical ? questionTarget(this, info.slug, task) : null;
       // B-165 W5, the front-desk half: the same card of the agent's own work
       // goes to its own front desk (it approves technical steps; the question
@@ -7857,6 +7881,70 @@ export class Runtime {
         await toFrontDesk(this, info.slug, task);
       } else await this.notify(info.slug, task, ask, "needs_you");
     });
+  }
+
+  /** AGT-559: the desk turn whose command the plugin declined, until the desk was told. */
+  private readonly deskDeclined = new Map<string, string | null>();
+
+  /**
+   * AGT-559: the running turn's command was declined by the plugin and the desk now
+   * asks the user something: the explanation, once. A question asked again after it passes.
+   */
+  takeDeskDecline(slug: string): string | null {
+    if (!this.deskDeclined.has(slug)) return null;
+    const turn = this.deskDeclined.get(slug);
+    this.deskDeclined.delete(slug);
+    return turn === this.store.get(slug)?.agent.frontDesk.turnEntryId
+      ? `${DESK_DECLINED} No card was posted. If your question is about something else, ask it again.`
+      : null;
+  }
+
+  /** The plugin's own note into a running turn (after a refusal, which carries no reason). */
+  private async steerNote(threadId: string, text: string): Promise<void> {
+    await this.sdk.threads
+      .send({ threadId, mode: "steer-if-active", input: [{ type: "text", text, mentions: [] }] })
+      .catch((err) => this.bb.log.warn(`refusal note ${threadId}: ${errMessage(err)}`));
+  }
+
+  /** AGT-559: the full path of the folder this work was told to use; null when unknown. */
+  async workFolderOf(task: Task): Promise<string | null> {
+    if (!task.environmentId || !/^work-[\w-]+$/.test(task.workDir ?? "")) return null;
+    const env = await this.sdk.environments
+      .get({ environmentId: task.environmentId })
+      .catch(() => null);
+    return env?.path && isAbsolute(env.path) ? join(env.path, task.workDir as string) : null;
+  }
+
+  /**
+   * AGT-559: a card carries no current folder, so a delete by a relative path cannot be
+   * told from the user's files. It goes back to the worker once, for the full path; the
+   * same again goes the usual way (to the user).
+   */
+  private async askFullPath(
+    slug: string,
+    task: Task,
+    threadId: string,
+    interaction: Interaction,
+  ): Promise<boolean> {
+    if (task.route || task.computer || task.fullPathAsked === task.revision) return false;
+    const s = (interaction.payload as { subject?: { command?: unknown; cwd?: unknown } }).subject;
+    if (typeof s?.command !== "string") return false;
+    const work = await this.workFolderOf(task);
+    if (!needsFullPath(s.command, typeof s.cwd === "string" ? s.cwd : null, work)) return false;
+    task.fullPathAsked = task.revision;
+    await this.store.saveTasks(slug);
+    try {
+      await this.sdk.threads.interactions.resolve({
+        threadId,
+        interactionId: interaction.id,
+        resolution: { decision: "deny" },
+      } as never);
+    } catch (err) {
+      this.bb.log.warn(`full path ${task.ref}: ${errMessage(err)}`);
+      return false;
+    }
+    await this.steerNote(threadId, fullPathNote(work));
+    return true;
   }
 
   /**
@@ -8958,6 +9046,18 @@ function vmCard(i: Interaction): string | null {
   const o = (i as { origin?: { kind?: string; pluginId?: string; rendererId?: string } }).origin;
   return o?.kind === "plugin" && o.pluginId === "vm" ? (o.rendererId ?? null) : null;
 }
+
+/** AGT-559: what a front desk reads after the plugin declined its command. */
+export const DESK_DECLINED =
+  "From the Agents plugin: the plugin itself declined your last command, because a front desk runs no command that needs approval. It is not Claude's permission check and not the user's refusal. Start a task for it now; that is the normal way, not a workaround. The user's yes goes along word for word. Do not ask the user about it again and do not send them to a terminal.";
+
+/** AGT-559: the same for a file the desk may not read. */
+export const DESK_READ_DECLINED =
+  "From the Agents plugin: the plugin itself declined this read, because the file may hold a secret or its full path could not be checked. It is not Claude's permission check and not the user's refusal. Go on without the file; do not send the user to a terminal for it.";
+
+/** AGT-559: what a worker reads when its delete by a relative path came back. */
+export const fullPathNote = (work: string | null): string =>
+  `From the Agents plugin: the plugin sent this command back once; the user did not refuse it. It deletes by a relative path, and the plugin cannot see your current folder. Run it again with the full path of what it deletes.${work ? ` Your own work folder is ${work}.` : ""}`;
 
 /** What the plugin answers a worker's native question with (redirectNativeQuestion). */
 export const NATIVE_QUESTION_REDIRECT =

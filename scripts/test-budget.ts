@@ -143,9 +143,11 @@ import { testPlan } from "./test-area.ts";
 // AGT-546: both event orders across START/TELL, silent/progress and checker availability.
 // AGT-549: two recovered beta.12 regressions for host account identity and retry after closed preflight.
 // AGT-552: seven cover a routine that never stands still over a case (no permanent thread,
+// AGT-559 (D-125): +10 for the user's yes: the declined desk command explained, the tap carried
+// to the worker, a refusal after it, the work folder and shell variables in a delete.
 // a delivery in doubt, a check without evidence, a write in doubt, the end of the wait
 // with and without a resumed turn, a message in an ended run).
-const TEST_CEILING = 1995;
+const TEST_CEILING = 2005;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
