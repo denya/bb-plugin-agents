@@ -13,6 +13,11 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## Unreleased
+
+- **Your yes is enough.** A command you approved goes to a worker at once. An agent no longer asks again or sends you to a terminal because the plugin declined the command in its chat.
+- **Fewer approval cards.** A worker deleting files in its own work folder no longer needs your approval.
+
 ## 0.10.6 — 2026-12-16
 
 - **Questions stay in the chat.** Jump to an unanswered question with the arrow. Navigation controls stay clear of the text, even with the phone keyboard open.

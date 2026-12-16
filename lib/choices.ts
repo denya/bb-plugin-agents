@@ -308,6 +308,9 @@ export async function askChoiceAnywhere(
   slug: string,
   args: z.output<typeof choiceParams>,
 ): Promise<{ id: string; note: string }> {
+  // AGT-559: the plugin declined this turn's command: the desk hears why before it asks the user.
+  const declined = rt.takeDeskDecline(slug);
+  if (declined) throw new Error(declined);
   const at = rt.store.get(slug) ? choiceDeskOf(rt, slug) : slug;
   if (at === slug || args.about) return rt.store.run(slug, () => askChoice(rt, slug, args));
   checkChoiceArgs(args);
@@ -966,6 +969,16 @@ export function tapOf(rt: Runtime, src: { agent: string; entryId: string } | nul
   const e = rt.store.entry(src.agent, src.entryId);
   if (e?.kind !== "user" || e.sender.kind !== "user" || !e.choice) return null;
   return choiceOf(rt, src.agent, e.choice) ?? null;
+}
+
+/** AGT-559: the exact action the tap behind this message approved, if it is a consent. A read. */
+export function approvedStepOf(
+  rt: Runtime,
+  src: { agent: string; entryId: string } | null,
+): string | null {
+  const c = tapOf(rt, src);
+  if (!c?.action || c.state !== "chosen" || !c.chosen) return null;
+  return c.options[c.chosen.option]?.consent ? c.action : null;
 }
 
 /** Records the single use of a consent tap. Outside the queues. */

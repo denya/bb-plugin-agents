@@ -101,6 +101,59 @@ export function blockedAnswer(
   ].join("\n");
 }
 
+const plainStep = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[`«»"'.;]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * AGT-559: the block is about a step the user already allowed by tap for this work
+ * (`approvedStep`), or one they already answered. Null: not asked yet, so it is asked.
+ */
+export function refusedAfterYes(
+  task: { approvedStep?: string; blockedAnswered?: string[] },
+  b: Blocked | undefined,
+): { block: Blocked; approved: boolean } | null {
+  if (!b) return null;
+  const yes = plainStep(task.approvedStep ?? "");
+  const step = plainStep(b.value);
+  if (b.kind === "step" && yes && step && (step.includes(yes) || yes.includes(step)))
+    return { block: b, approved: true };
+  return (task.blockedAnswered ?? []).includes(blockedKey(b))
+    ? { block: b, approved: false }
+    : null;
+}
+
+/** AGT-559: such a block ends the work with one honest line, never with the question again. */
+export function refusedEnvelope<
+  E extends { status: string | null; text: string; options?: string[]; action?: string },
+>(env: E, r: { block: Blocked; approved: boolean }, lang: string | null): E {
+  // An answered block in a finished result stays a plain result (AGT-510).
+  if (env.status !== "question" && !(r.approved && (env.status === "done" || env.status === null)))
+    return env;
+  const what = blockedAction(r.block, lang);
+  const line = r.approved
+    ? RU(lang)
+      ? `Не получилось: ${what}. Автоматическая проверка отклонила этот шаг и после твоего «да».`
+      : `Did not work: ${what}. The automatic check refused this step even after your yes.`
+    : RU(lang)
+      ? `Не получилось: ${what}. Ты уже ответил об этом шаге, второй раз не спрашиваю.`
+      : `Did not work: ${what}. You already answered about this step, so it is not asked again.`;
+  const { options: _o, action: _a, ...rest } = env;
+  // A question repeats the request for a yes: only what was done before it stays.
+  const done = env.status === "question" ? doneParagraph(env.text) : env.text.trim();
+  return { ...rest, status: "failed", text: [line, done].filter(Boolean).join("\n\n") } as E;
+}
+
+/** The «Сделано: …» paragraph of a blocked result. */
+const doneParagraph = (text: string) =>
+  text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .find((p) => /^\**(Сделано|Done|Hecho)/i.test(p)) ?? "";
+
 /**
  * A result that carried a block: a done (or unmarked) result becomes a question
  * with the plugin's own line and buttons; a question keeps its words and gets

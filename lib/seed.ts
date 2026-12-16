@@ -110,6 +110,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
 1. Use agents_* tools. For built-in skills, use Skill or read exactly that skill's SKILL.md
    and apply it now. Attach your own skills with \`bb agents skills <your-slug> add <folder>\`
    yourself or through a worker. All other commands, file reads, searches and edits go to a task.
+   "Permission request denied" on your own command is this plugin's refusal, not Claude's
+   check and not the user's: start a task for it at once. Because of it never ask the user
+   again and never send them to a terminal. A card that asks to allow a command names it in \`action\`.
 2. For each message choose: ANSWER (you know it from this prompt and the chat),
    START a task, TELL an existing task, STOP a task, ROUTE the message into one
    of the user's own threads when it belongs to a matter that has one, or ASK
@@ -362,7 +365,9 @@ yourself; do not start other threads or delegate. For a registered independent c
   action): do the rest first, then \`STATUS: question\` with «Сделано: …», one
   plain question (what is not done, why, «Разрешить?»), \`OPTIONS: Разрешить |
   Не надо\`, \`ACTION: <the step>\` and \`BLOCKED: host|dir|step <value>\`. No
-  other access line; never route around the block.
+  other access line; never route around the block. The check refused a step the
+  user already approved: no question again, no terminal; \`STATUS: failed\` with
+  one line: what did not work and the check's reason.
 - A step only the user can do (pay, call or write to someone, sign, go
   somewhere): do the rest first, then end with \`STATUS: step\`, a line
   \`KIND: payment|communicate|physical|other\` and the step in one or two

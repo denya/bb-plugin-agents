@@ -1761,7 +1761,8 @@ async function routineBriefParts(
   cause: RoutineRun["cause"],
   payload: string | null,
   place: PlaceForTask | null = null,
-): Promise<{ brief: string; lead: string[]; data: string[] }> {
+): Promise<{ brief: string; lead: string[]; data: string[]; workDir: string }> {
+  const workDir = workDirName();
   // AGT-511 (D-108): the agent's context leads, so routines of one agent share a prefix.
   const head = [await routineContext(rt, slug), "", r.action.brief];
   const home = homeMode(r.action.where) ? await homeFolder(rt, slug, slug).catch(() => null) : null;
@@ -1815,7 +1816,7 @@ async function routineBriefParts(
   const workspace = home
     ? []
     : [
-        `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
+        `Your workspace is shared with other work of this agent. Put every file you create under ./${workDir}/ and list those paths under FILES:.`,
       ];
   const readLine =
     r.action.where.mode === "read"
@@ -1854,7 +1855,7 @@ async function routineBriefParts(
     ...browser,
     language,
   ];
-  return { brief, lead, data };
+  return { brief, lead, data, workDir };
 }
 
 /**
@@ -2124,6 +2125,7 @@ async function routineTask(
     ...(place ? { computer: { place: place.place } } : {}),
     wakeDelivery: null,
     brief: parts.brief,
+    workDir: parts.workDir,
     // AGT-511: the first message the same every run; this run's part in a file.
     ...(rt.settings.routineRunFile
       ? {

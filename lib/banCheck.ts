@@ -101,8 +101,8 @@ export function questionItem(question: string, answer: string): string {
 }
 
 /** A worker's approval card and the agent's decision, as one item (surface b). */
-export function cardItem(card: string, answer: string): string {
-  return `An approval card the user's worker raised before a step, and another AI agent's decision on it.\nCard: ${cut(card, 2500)}\nDecision: ${cut(answer, 1500)}`;
+export function cardItem(card: string, answer: string, work: string | null = null): string {
+  return `An approval card the user's worker raised before a step, and another AI agent's decision on it.\n${work ? `The worker's own folder for this work, whose files are its own: ${work}\n` : ""}Card: ${cut(card, 2500)}\nDecision: ${cut(answer, 1500)}`;
 }
 
 /** A proposed change to another agent's work, as one item (surface d). */

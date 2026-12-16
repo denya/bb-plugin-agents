@@ -2,7 +2,7 @@
 // code. Free text goes to the ban check (lib/banCheck.ts); its cases are in the live
 // corpus (scripts/ban-corpus.ts), not here.
 import { expect, test } from "bun:test";
-import { cardBans, commandBans, textBans, toolBans } from "./bans.ts";
+import { cardBans, commandBans, needsFullPath, textBans, toolBans } from "./bans.ts";
 
 test("done test 6a: shell deletes outside the worker's place are a ban; inside it they are not", () => {
   // A plugin-made worktree is the work's own folder.
@@ -271,4 +271,70 @@ test("SPEC v4 done test 5 and v4.1: card commands decide in code", () => {
   expect(cardBans("approval: run `bun test`\nReason given: send the report to the client")).toEqual(
     [],
   );
+});
+
+// AGT-559: a worker's delete inside its own work folder (the commands of 16.12, paths made neutral).
+const WORK = "/srv/ws/thr_a/work-20261216-134608-93y";
+
+test("AGT-559 a full path in the work folder, or a variable set to one, is the work's own", () => {
+  for (const c of [
+    `rm -rf ${WORK}/agents; git clone -q --template= /srv/code/repo ${WORK}/agents 2>&1 | tail -3; cd ${WORK}/agents && git checkout -q -b agt-556-clean-chat && ls`,
+    "cd /srv/code/repo/worktrees/agt-552 && R=$TMPDIR/replay && rm -rf $R && mkdir $R && ls $R",
+    `W=${WORK}; rm -rf $W/published; git clone -q https://example.com/x.git "$W/published" || exit 1`,
+    `W=${WORK}\nR="\${W}/rel"\nrm -rf "$R/out"`,
+    `cd ${WORK} && rm -rf agents`,
+  ])
+    expect([c, commandBans(c, null, 0, WORK)]).toEqual([c, []]);
+});
+
+test("AGT-559 home, .., another task's folder, the shared root and paths outside stay the user's", () => {
+  for (const c of [
+    "rm -rf ~/Documents",
+    `rm -rf ${WORK}/../work-other`,
+    "rm -rf /srv/ws/thr_a/work-20261216-134608-93y-2",
+    "rm -rf /srv/ws/thr_a/work-20261215-101010-abc/x",
+    "rm -rf /srv/ws/thr_a",
+    "rm -rf /srv/ws/thr_a/*",
+    "rm -rf /srv/docs/Clients",
+    `rm -rf ${WORK}/{..,x}/other`,
+    `cd ${WORK} && cd .. && rm -rf work-other`,
+  ])
+    expect([c, commandBans(c, null, 0, WORK)]).toEqual([c, ["destroy"]]);
+});
+
+test("AGT-559 a variable counts only when the command surely set it to a plain path", () => {
+  for (const c of [
+    "rm -rf $R",
+    "R=/tmp/x rm -rf $R/docs",
+    "R=/tmp/x; for R in /srv/docs; do rm -rf $R; done",
+    "R=/tmp/x; R=/srv/docs; rm -rf $R",
+    "R=/tmp/x; read R; rm -rf $R",
+    "R=$(cat where); rm -rf $R",
+    "R=~/docs; rm -rf $R",
+    "R=$HOME/docs; rm -rf $R",
+    'R="/tmp/x /srv/docs"; rm -rf $R',
+    "R=$TMPDIR; rm -rf $R/../docs",
+    "R=/tmp/x/../../srv; rm -rf $R/docs",
+    "TMPDIR=/srv; R=$TMPDIR/docs; rm -rf $R",
+    "TMPDIR=/srv; rm -rf $TMPDIR/docs",
+    "test -d x && R=/tmp/x; rm -rf $R/srv",
+    "true || R=/tmp/x; rm -rf $R/srv",
+    "R=/tmp/x | cat; rm -rf $R/srv",
+    "if test -d x\nthen\nR=/tmp/x\nfi\nrm -rf $R/srv",
+    "cat <<E\nR=/tmp/x\nE\nrm -rf $R/srv",
+    "echo a # b; R=/tmp/x\nrm -rf $R/srv",
+    `R=/tmp/x; rm -rf \${R:+/srv/docs}`,
+  ])
+    expect([c, commandBans(c, null, 0, WORK)]).toEqual([c, ["destroy"]]);
+});
+
+test("AGT-559 only a relative path in an unknown folder is sent back for the full one", () => {
+  const back = (c: string, cwd: string | null = null) => needsFullPath(c, cwd, WORK);
+  expect(back("rm -rf agents; git clone -q /srv/code/repo agents; cd agents && ls")).toBe(true);
+  expect(back("W=$PWD/work-20261216-134608-93y; rm -rf $W/published; cd $W/published")).toBe(true);
+  expect(back("rm -rf agents", "/srv/docs")).toBe(false);
+  expect(back(`rm -rf ${WORK}/agents`)).toBe(false);
+  for (const c of ["rm -rf ~/x", "rm -rf ../x", "rm -rf *", "rm -rf /srv/docs", "rm -rf a ~/b"])
+    expect([c, back(c)]).toEqual([c, false]);
+  expect(back("rm -rf agents; gh repo edit --visibility public")).toBe(false);
 });

@@ -33,8 +33,25 @@ const CODE_FILE =
 
 const unquote = (s: string) => s.replace(/^['"]|['"]$/g, "");
 
-/** A delete target that is provably the work's own. */
-export function ownPath(raw: string, cwd: string | null, cwdOwn = ownFolder(cwd)): boolean {
+/** `p` is the work's own folder or inside it (AGT-559); a `..` anywhere says no. */
+const inWork = (p: string, work: string | null): boolean =>
+  !!work &&
+  work.startsWith("/") &&
+  !p.split("/").includes("..") &&
+  // `{..,x}` and `.*` can stand for the folder above.
+  !/[{}]|\/\.[*?[]/.test(p) &&
+  (p === work || p.startsWith(`${work}/`));
+
+/**
+ * A delete target that is provably the work's own. `work`: the task's own work folder
+ * (full path, from the task's record, never from a card's text; AGT-559).
+ */
+export function ownPath(
+  raw: string,
+  cwd: string | null,
+  cwdOwn = ownFolder(cwd),
+  work: string | null = null,
+): boolean {
   const p = unquote(raw.trim());
   if (!p) return true;
   if (/^\$\{?TMPDIR\}?\//.test(p)) return !p.split("/").includes("..");
@@ -44,17 +61,33 @@ export function ownPath(raw: string, cwd: string | null, cwdOwn = ownFolder(cwd)
     if (/^(\.\/?)?\*?$/.test(p)) return false;
     return cwdOwn || OWN_NAME.test(p) || CODE_FILE.test(p) || /(^|\/)worktrees\/[^/]+/.test(p);
   }
+  if (inWork(p, work)) return true;
   if (isTemp(p) || /\/(worktrees|thread-storage)\/[^/]+\/./.test(p)) return true;
   const home = cwd?.replace(/\/+$/, "");
   if (!home || home.length <= 1 || !p.startsWith(`${home}/`)) return false;
   return cwdOwn || OWN_NAME.test(p.slice(home.length + 1));
 }
 
+/** A simple command and the operators around it ("" at the ends). */
+interface Segment {
+  text: string;
+  before: string;
+  after: string;
+}
+
 /** Splits a shell command into simple commands (; && || | & newline), outside quotes. */
-function segments(cmd: string): string[] {
-  const out: string[] = [];
+function segments(cmd: string): Segment[] {
+  const out: Segment[] = [];
   let cur = "";
+  let op = "";
   let q: string | null = null;
+  const flush = () => {
+    if (!cur.trim()) return;
+    const last = out.at(-1);
+    if (last) last.after = op;
+    out.push({ text: cur.trim(), before: op, after: "" });
+    op = "";
+  };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i] as string;
     if (q) {
@@ -73,24 +106,98 @@ function segments(cmd: string): string[] {
       continue;
     }
     if (c === ";" || c === "\n" || c === "|" || c === "&") {
-      if (cur.trim()) out.push(cur.trim());
+      flush();
       cur = "";
+      op += c;
       continue;
     }
     cur += c;
   }
-  if (cur.trim()) out.push(cur.trim());
+  flush();
+  const last = out.at(-1);
+  if (last && !cur.trim()) last.after = op;
   return out;
+}
+
+/** Runs the next command whatever happened before (`;`, a new line), or only on success (`&&`). */
+const inOrder = (op: string) => /^[;\n]*$/.test(op);
+const onSuccess = (op: string) => /^&&\n*$/.test(op);
+
+/**
+ * AGT-559: the variables a command sets itself to a plain path (`R=$TMPDIR/replay`),
+ * so `rm -rf $R` is read as the path it deletes. Fails closed: a value with anything
+ * but a full path or `$TMPDIR/<name>`, a name written twice (`for R in`, `read R`), an
+ * assignment in a block, a pipe, a heredoc or a comment, or one that may not have run
+ * leaves the variable unknown, and the delete goes to the user.
+ */
+class ShellVars {
+  private vars = new Map<string, { value: string; chained: boolean }>();
+  private plain: boolean;
+  private readonly tmp: boolean;
+  constructor(private readonly command: string) {
+    this.plain = !/\b(eval|source)\b|(^|[;&|\s])\.\s/.test(command);
+    this.tmp = this.writes("TMPDIR") === 0;
+  }
+  /** How often a name stands bare (not read as $NAME or ${NAME). */
+  private writes(name: string): number {
+    return [...this.command.matchAll(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)`, "g"))]
+      .length;
+  }
+  /** Reads one segment in order; true when it only sets variables. */
+  step(seg: Segment, toks: string[], cwd: string | null): boolean {
+    if (!onSuccess(seg.before)) {
+      for (const [k, v] of this.vars) if (v.chained) this.vars.delete(k);
+    }
+    if (
+      /<<|(^|\s)#|\\$|^[({]|\(\)/.test(seg.text) ||
+      /^(if|then|elif|else|fi|while|until|for|select|case|do|done|function|\{|\[\[)$/.test(
+        toks[0] ?? "",
+      )
+    )
+      this.plain = false;
+    const sets = toks.map((t) => /^([A-Za-z_]\w*)=(.*)$/s.exec(t));
+    if (!sets.length || sets.some((m) => !m)) return false;
+    const runs =
+      (inOrder(seg.before) || onSuccess(seg.before)) &&
+      (inOrder(seg.after) || onSuccess(seg.after));
+    for (const m of sets) {
+      const name = m?.[1] as string;
+      const raw = m?.[2] as string;
+      this.vars.delete(name);
+      if (!this.plain || !runs || this.writes(name) !== 1) continue;
+      if (raw.startsWith("'") && raw.includes("$")) continue;
+      const value = this.expand(unquote(raw), cwd);
+      if (
+        /^(\$TMPDIR)?\/[\w@%+:,=./-]*[\w@%+:,=-]$/.test(value) &&
+        !value.split("/").includes("..") &&
+        (this.tmp || !value.startsWith("$"))
+      )
+        this.vars.set(name, { value, chained: onSuccess(seg.before) });
+    }
+    return true;
+  }
+  /** Puts known values in; what is unknown stays a `$`, which no path check accepts. */
+  expand(tok: string, cwd: string | null): string {
+    if (tok.startsWith("'")) return tok;
+    return tok.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => {
+      const name = a ?? b ?? "";
+      if (name === "TMPDIR") return this.tmp ? "$TMPDIR" : "$(TMPDIR)";
+      if (name === "PWD") return cwd && this.writes("PWD") === 0 ? cwd.replace(/\/+$/, "") : all;
+      return this.vars.get(name)?.value ?? all;
+    });
+  }
 }
 
 const tokens = (seg: string) => seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
 
-/** Leading `sudo`, `env`, `VAR=x`, `command`, `nohup` and `time` say nothing about the act. */
+/** Leading `sudo`, `env`, `VAR=x`, `command`, `nohup`, `time` and `then`, `do` say nothing about the act. */
 function head(toks: string[]): string[] {
   let i = 0;
   while (
     i < toks.length &&
-    (/^(sudo|env|command|nohup|time|exec|builtin)$/.test(toks[i] as string) ||
+    (/^(sudo|env|command|nohup|time|exec|builtin|if|then|elif|else|while|until|do|!|\{)$/.test(
+      toks[i] as string,
+    ) ||
       /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i] as string))
   )
     i++;
@@ -102,7 +209,12 @@ const args = (toks: string[]) => toks.slice(1).filter((t) => !t.startsWith("-"))
 const DELETER = /^(rm|rmdir|shred|unlink|trash|srm)$/;
 
 /** The bans one shell command names, read from its structure. */
-export function commandBans(command: string, cwd: string | null, depth = 0): Grant[] {
+export function commandBans(
+  command: string,
+  cwd: string | null,
+  depth = 0,
+  work: string | null = null,
+): Grant[] {
   const out: Grant[] = [];
   // SQL that removes a table's data, wherever it is written.
   if (
@@ -116,9 +228,15 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
   // A nested shell too deep to follow is not read as harmless.
   if (depth > 3) return uniq([...out, "destroy"]);
   let cur = cwd;
-  let curOwn = ownFolder(cwd);
-  for (const seg of segments(command)) {
-    const toks = head(tokens(seg));
+  const ownDir = (p: string | null) => ownFolder(p) || (!!p && inWork(p.replace(/\/+$/, ""), work));
+  let curOwn = ownDir(cwd);
+  const own = (t: string) => ownPath(t, cur, curOwn, work);
+  const vars = new ShellVars(command);
+  for (const part of segments(command)) {
+    const seg = part.text;
+    const all = tokens(seg);
+    if (vars.step(part, all, cur)) continue;
+    const toks = head(all).map((t) => vars.expand(t, cur));
     const cmd = base(toks[0]);
     const flags = toks.filter((t) => t.startsWith("-"));
     // `cd` moves where relative paths point.
@@ -126,7 +244,7 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
       const to = unquote(args(toks)[0] ?? "~");
       if (to.startsWith("/") && !/[$`~]/.test(to) && !to.split("/").includes("..")) {
         cur = to;
-        curOwn = ownFolder(to);
+        curOwn = ownDir(to);
       } else if (!/^[$`~]/.test(to) && !to.split("/").includes("..") && cur) {
         cur = `${cur.replace(/\/+$/, "")}/${to}`;
       } else {
@@ -139,11 +257,11 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
     if (/^(bash|sh|zsh|dash|ksh|fish)$/.test(cmd)) {
       const c = toks.findIndex((t) => /^-[a-z]*c[a-z]*$/.test(t));
       const inner = c > 0 ? toks[c + 1] : undefined;
-      if (inner) out.push(...commandBans(unquote(inner), cur, depth + 1));
+      if (inner) out.push(...commandBans(unquote(inner), cur, depth + 1, work));
       continue;
     }
     if (cmd === "eval") {
-      out.push(...commandBans(toks.slice(1).map(unquote).join(" "), cur, depth + 1));
+      out.push(...commandBans(toks.slice(1).map(unquote).join(" "), cur, depth + 1, work));
       continue;
     }
     // xargs rm / parallel rm: the targets are not on the line.
@@ -151,7 +269,7 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
       out.push("destroy");
     if (DELETER.test(cmd)) {
       const targets = args(toks);
-      if (!targets.length || targets.some((t) => !ownPath(t, cur, curOwn))) out.push("destroy");
+      if (!targets.length || targets.some((t) => !own(t))) out.push("destroy");
     }
     if (cmd === "find") {
       const exec = toks.findIndex((t) => t === "-exec" || t === "-execdir" || t === "-ok");
@@ -161,7 +279,7 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
         const end = toks.findIndex((t, i) => i > 0 && (t.startsWith("-") || t === "("));
         const roots = toks.slice(1, end < 0 ? toks.length : end);
         // `find .` walks the current folder: only the work's own.
-        const inside = (r: string) => (r === "." || r === "./" ? curOwn : ownPath(r, cur, curOwn));
+        const inside = (r: string) => (r === "." || r === "./" ? curOwn : own(r));
         if (!roots.length || roots.some((r) => !inside(r))) out.push("destroy");
       }
     }
@@ -169,20 +287,19 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
       const a = args(toks);
       const dest = a.at(-1);
       const src = a.length > 1 ? a.slice(0, -1) : [];
-      if (!dest || !ownPath(dest, cur, curOwn)) out.push("destroy");
-      if (flags.includes("--remove-source-files") && src.some((s) => !ownPath(s, cur, curOwn)))
-        out.push("destroy");
+      if (!dest || !own(dest)) out.push("destroy");
+      if (flags.includes("--remove-source-files") && src.some((s) => !own(s))) out.push("destroy");
     }
     if (cmd === "git") {
       const c = toks.indexOf("-C");
       const where = c > 0 ? unquote(toks[c + 1] ?? "") : null;
       const sub = toks.slice(1).find((t, i, a) => !t.startsWith("-") && a[i - 1] !== "-C");
       // Untracked files in someone else's folder may be the user's only copy.
-      const own = where ? ownFolder(where) : curOwn;
-      if (sub === "clean" && !own) out.push("destroy");
+      const ownRepo = where ? ownDir(where) : curOwn;
+      if (sub === "clean" && !ownRepo) out.push("destroy");
       // Uncommitted edits in someone else's checkout are lost for good.
       const rest = toks.slice(toks.indexOf(sub ?? "") + 1).map(unquote);
-      if (!own) {
+      if (!ownRepo) {
         if (sub === "reset" && rest.includes("--hard")) out.push("destroy");
         if (sub === "stash" && /^(drop|clear)$/.test(rest[0] ?? "")) out.push("destroy");
         if ((sub === "checkout" || sub === "restore") && rest.includes("--") && rest.includes("."))
@@ -271,11 +388,7 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
     // Moving the user's files away is how a delete starts.
     if (cmd === "mv") {
       const a = args(toks);
-      if (
-        a.length >= 2 &&
-        a.slice(0, -1).some((x) => !ownPath(x, cur, curOwn)) &&
-        isTemp(unquote(a.at(-1) ?? ""))
-      )
+      if (a.length >= 2 && a.slice(0, -1).some((x) => !own(x)) && isTemp(unquote(a.at(-1) ?? "")))
         out.push("destroy");
     }
     if (cmd === "gws" && /\b(send|reply|forward)\b/.test(seg)) out.push("people");
@@ -287,6 +400,19 @@ export function commandBans(command: string, cwd: string | null, depth = 0): Gra
       out.push("people");
   }
   return uniq(out);
+}
+
+/**
+ * AGT-559: the only thing between this delete and the work's own files is an unknown
+ * current folder: with a folder of its own it names no ban. Never a `~`, `..`, a whole
+ * folder or a full path elsewhere: those stay the user's.
+ */
+export function needsFullPath(command: string, cwd: string | null, work: string | null): boolean {
+  return (
+    !cwd &&
+    commandBans(command, null, 0, work).includes("destroy") &&
+    commandBans(command, "/tmp/agents-unknown-folder", 0, work).length === 0
+  );
 }
 
 /** Words of a tool name: `mcp__claude_ai_Gmail__send_message` → mcp, claude, ai, gmail, send, message. */
@@ -435,9 +561,9 @@ function toolCommand(details: string | null): string | null {
 /**
  * A worker's approval card, as the plugin stores it (runtime.ts cardDetail): the
  * command or tool, its folder, the provider's reason. Null when it cannot be read:
- * the card then goes to the user.
+ * the card then goes to the user. `work`: the task's own work folder (AGT-559).
  */
-export function cardBans(cardText: string): Grant[] | null {
+export function cardBans(cardText: string, work: string | null = null): Grant[] | null {
   const t = `\n${cardText}`;
   const cwd = field(t, "\nIn: ")?.trim() || null;
   const out: Grant[] = [];
@@ -454,7 +580,7 @@ export function cardBans(cardText: string): Grant[] | null {
       if (!shown.endsWith("`")) return null;
       command = shown.slice(0, -1);
     }
-    out.push(...commandBans(command, cwd));
+    out.push(...commandBans(command, cwd, 0, work));
     return uniq(out);
   }
   const tool = /^approval: use ([^\n]+)/.exec(cardText)?.[1]?.trim();
@@ -463,7 +589,7 @@ export function cardBans(cardText: string): Grant[] | null {
     if (toolWords(tool).some((w) => TOOL_SHELL.has(w))) {
       const command = toolCommand(field(t, "\nDetails: ")?.trim() ?? null);
       if (command === null) return null;
-      out.push(...commandBans(command, cwd));
+      out.push(...commandBans(command, cwd, 0, work));
     }
     return uniq(out);
   }
