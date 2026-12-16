@@ -25,7 +25,7 @@ import { runText } from "./turnRun.ts";
 // after the other; routing up writes the owner's outbox inside the owner's queue.
 
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
-import { banLabel, cardBans, textBans } from "./bans.ts";
+import { banLabel, cardBans, cardReadOnly, textBans } from "./bans.ts";
 import { answerBlockedTap, blockedTapOf } from "./blockedTap.ts";
 import { offerTaskChoice, syncSharedResult } from "./choices.ts";
 import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
@@ -646,7 +646,8 @@ export async function answerQuestion(
       else {
         const hits = [...new Set([...code, ...textBans(reply)])];
         if (hits.length) agentBan = hits.map(banLabel).join(", ");
-        else {
+        // AGT-559: a bare allow of a command that only reads: nothing for a model to judge.
+        else if (!(card && !answer && cardReadOnly(question))) {
           const r = await itemBan(
             rt,
             held.owner,

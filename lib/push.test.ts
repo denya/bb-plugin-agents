@@ -737,7 +737,8 @@ test("fallback before, during and after desk publication ends with one result or
 
 test("an unmarked stale acknowledgement never inherits authority from DETAILS or hides facts", async () => {
   for (const withDetails of [true, false]) {
-    for (const [body, fact, omit, confirmed] of [
+    // Each case has a world of its own: side by side they take half the time of one by one.
+    const cases = [
       ["Проверю статус частично оплаченного заказа.", "Заказ частично оплачен", [0]],
       ["Проверю статус предварительно одобренной заявки.", "Заявка предварительно одобрена", [0]],
       ["Проверю статус оплаченного наполовину заказа.", "Заказ частично оплачен", [0]],
@@ -807,37 +808,40 @@ test("an unmarked stale acknowledgement never inherits authority from DETAILS or
       ["Вижу два оплаченных заказа и уже собираю корзину", "Вижу два оплаченных заказа", [1]],
       ["Уже собираю корзину и вижу два оплаченных заказа", "вижу два оплаченных заказа", [0]],
       ["Молоко и хлеб куплены, проверю доставку.", "Молоко и хлеб куплены", [2]],
-    ] as const) {
-      const a = await dispatch();
-      if (omit) expect(await dispatchContent(a.rt, body)).toBe(fact);
-      const prompts: string[] = [];
-      a.rt.dispatchChecker = (rt, text) =>
-        dispatchContent(rt, text, async (_, prompt) => {
-          prompts.push(prompt);
-          return { text: JSON.stringify({ omit, confirmed }), model: "fixture", ms: 0 };
+    ] as const;
+    await Promise.all(
+      cases.map(async ([body, fact, omit, confirmed]) => {
+        const a = await dispatch();
+        if (omit) expect(await dispatchContent(a.rt, body)).toBe(fact);
+        const prompts: string[] = [];
+        a.rt.dispatchChecker = (rt, text) =>
+          dispatchContent(rt, text, async (_, prompt) => {
+            prompts.push(prompt);
+            return { text: JSON.stringify({ omit, confirmed }), model: "fixture", ms: 0 };
+          });
+        await a.result(a.t, "STATUS: failed\nMissing ledger.");
+        await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
+        expect(prompts).toHaveLength(omit ? 1 : 0);
+        expect(prompts.join("")).not.toContain("Reference 37");
+        const fresh = new Store(a.rt.store.root);
+        await fresh.loadAll();
+        const parts = fresh.view("s").filter((e) => e.kind === "task" || e.kind === "agent");
+        expect(parts.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
+          fact ? [fact] : [],
+        );
+        expect(parts.some((e) => e.details?.includes("Reference 37"))).toBe(withDetails);
+        const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
+        const last = chatList(next, { slug: "s", limit: 10 }).entries.at(-1)!;
+        expect(last.parts ? visibleParts(last.parts).at(-1) : last).toMatchObject({
+          kind: "task",
+          event: "failed",
         });
-      await a.result(a.t, "STATUS: failed\nMissing ledger.");
-      await a.deskTurn("desk", withDetails ? `${body}\n\nDETAILS:\nReference 37` : body);
-      expect(prompts).toHaveLength(omit ? 1 : 0);
-      expect(prompts.join("")).not.toContain("Reference 37");
-      const fresh = new Store(a.rt.store.root);
-      await fresh.loadAll();
-      const parts = fresh.view("s").filter((e) => e.kind === "task" || e.kind === "agent");
-      expect(parts.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
-        fact ? [fact] : [],
-      );
-      expect(parts.some((e) => e.details?.includes("Reference 37"))).toBe(withDetails);
-      const next = new Runtime(a.rt.bb, fresh, new Roles(), a.rt.settings);
-      const last = chatList(next, { slug: "s", limit: 10 }).entries.at(-1)!;
-      expect(last.parts ? visibleParts(last.parts).at(-1) : last).toMatchObject({
-        kind: "task",
-        event: "failed",
-      });
-      next.dispose();
-      if (fact) expect(parts[1]?.answer?.root).toBe(a.turn);
-      expect(a.pushes).toHaveLength(1);
-      a.rt.dispose();
-    }
+        next.dispose();
+        if (fact) expect(parts[1]?.answer?.root).toBe(a.turn);
+        expect(a.pushes).toHaveLength(1);
+        a.rt.dispose();
+      }),
+    );
   }
 });
 

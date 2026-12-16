@@ -20,7 +20,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - **No stale spinners.** Running work shows once, in the tray above the composer, with its Stop button. A finished result no longer says the agent is still reading it.
 - **Quieter lines.** An answered question becomes one line with your choice. The `VERDICT:` line of a report and raw card pointers are not shown. Long titles are cut instead of running into the time.
 - **Your yes is enough.** A command you approved goes to a worker at once. An agent no longer asks again or sends you to a terminal because the plugin declined the command in its chat.
-- **Fewer approval cards.** A worker deleting files in its own work folder no longer needs your approval.
+- **Fewer approval cards.** A worker deleting files in its own work folder no longer needs your approval. Neither does a command that only reads files, even when a file's name looks like a message script.
 - **Earlier work follows the model you set.** When you change an agent's worker model, its earlier work continues on the new one. A model chosen for one piece of work stays.
 - **Results reach the agent after a model switch.** Work finished after you move an agent to another provider is picked up at once, not at your next message.
 - **Your list holds only the threads you want.** A second message no longer puts an agent's work thread in BB's list. Write which work gets its own thread in the setting «Which work gets its own thread», or just ask. Such threads go into one sidebar section, and the Threads tab shows or hides each of them (AGT-557).
