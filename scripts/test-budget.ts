@@ -142,7 +142,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-546: field provenance across restart, unmarked observations and passive status verdicts.
 // AGT-546: both event orders across START/TELL, silent/progress and checker availability.
 // AGT-549: two recovered beta.12 regressions for host account identity and retry after closed preflight.
-const TEST_CEILING = 1988;
+// AGT-552: seven cover a routine that never stands still over a case (no permanent thread,
+// a delivery in doubt, a check without evidence, a write in doubt, the end of the wait
+// with and without a resumed turn, a message in an ended run).
+const TEST_CEILING = 1995;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

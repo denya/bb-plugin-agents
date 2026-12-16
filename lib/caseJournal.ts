@@ -75,6 +75,15 @@ export type Journal = {
 export const keyFor = (...parts: string[]) => sha256(JSON.stringify(parts));
 export const caseFile = (root: string) => join(root, "case-delivery.sqlite");
 export const retryMs = 300000;
+export const NO_BINDING = "Missing binding or execution settings";
+export const AMBIGUOUS = "ambiguous binding";
+export const RESUME_TEXT =
+  "[Case update] Resume only the missing registered steps. Use the previous fact in this thread. Never repeat filing or an earlier write.";
+/** AGT-552: no single permanent thread: saved for review, never the sending run's failure. */
+export const unbound = (c: CaseState) =>
+  !!c.hold && (!c.root || c.hold === NO_BINDING || c.hold === AMBIGUOUS);
+/** A step still owed: neither confirmed nor dropped as impossible to run. */
+export const owed = (j: Journal, id: string) => !j.steps?.[id]?.receipt && !j.steps?.[id]?.dropped;
 
 // No SDK call or model execution under a database transaction. A crashed
 // process loses the lease, never the persisted creation/send intent.
@@ -120,12 +129,57 @@ export function enqueue(root: string, key: string, initial: CaseState, fact: Fac
       c.section !== initial.section ||
       c.mode !== initial.mode
     )
-      c.hold = "ambiguous binding";
+      c.hold = AMBIGUOUS;
     else j.roots[anchor] = key;
     if (initial.hold) c.hold = initial.hold;
-    if (c.done.includes(fact.id)) return "confirmed";
-    if (!c.pending.some((x) => x.id === fact.id)) c.pending.push(fact);
+    // A dropped step registered again with its evidence is owed again.
+    const open = (fact.steps ?? []).filter((id) => owed(j, id));
+    if (c.done.includes(fact.id) && !open.length) return "confirmed";
+    const queued = c.pending.find((x) => x.id === fact.id);
+    if (!queued) c.pending.push(fact);
+    else if (open.length) queued.steps = open;
     return c.hold ? "review" : "saved";
+  });
+}
+/**
+ * AGT-552: a check sent to a case thread runs only on its saved evidence. Without it
+ * every attempt ends the same, so the check leaves the queue with its reason, never a
+ * receipt. A draft that depends on it goes too: nothing is written unchecked. An update
+ * already delivered, with nothing left to run, leaves the queue as well.
+ */
+export function dropImpossible(root: string, key: string, now: number) {
+  return transaction(root, (j) => {
+    const c = j.cases[key];
+    if (!c || (c.lease?.until ?? 0) > now) return [];
+    const ids = [...new Set(c.pending.flatMap((f) => f.steps ?? []))];
+    const dropped: string[] = [];
+    const drop = (id: string, reason: string) => {
+      j.steps![id]!.dropped = { reason, at: now };
+      dropped.push(id);
+    };
+    const idle = (id: string) => {
+      const s = j.steps?.[id];
+      // A write or an execution in doubt is reconciled, never dropped.
+      return s && s.route === "thread" && owed(j, id) && !s.expected && !s.ticket && !s.busy
+        ? s
+        : null;
+    };
+    for (const id of ids) {
+      const s = idle(id);
+      if (s && !s.evidence) drop(id, "Its evidence was never saved.");
+    }
+    for (const id of ids)
+      if (idle(id)?.validators?.some((v) => j.steps?.[v]?.dropped))
+        drop(id, "Its independent check could not run.");
+    for (const f of c.pending)
+      if (f.steps?.length) f.steps = f.steps.filter((id) => !j.steps?.[id]?.dropped);
+    if (!c.flight && !c.hold)
+      c.pending = c.pending.filter((f) => {
+        if (f.text !== RESUME_TEXT || f.steps?.some((id) => owed(j, id))) return true;
+        c.done.push(f.id);
+        return false;
+      });
+    return dropped;
   });
 }
 export function acquire(root: string, key: string, now: number) {

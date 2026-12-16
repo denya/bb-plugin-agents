@@ -602,6 +602,17 @@ export interface Task {
   };
   /** B-146: a recovery in progress; its late events are expected, not an end. */
   recovery?: Recovery | null;
+  /**
+   * AGT-552: since when this run waits for its case steps, its own report (later turns only
+   * answer about the steps), and the last held turn (the cursor before it, its CLI envelope).
+   */
+  caseWait?: {
+    since: string;
+    report?: { text: string; files: string[] };
+    cursor?: number;
+    cli?: Task["cliEnvelope"];
+    told?: true;
+  };
   creditRevision?: number;
   priorWork?: string;
   instructions?: string[];

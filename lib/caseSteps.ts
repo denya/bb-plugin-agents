@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { requirement } from "./caseDelivery.ts";
-import { type Journal, keyFor, retryMs, transaction } from "./caseJournal.ts";
+import { type Journal, keyFor, owed, retryMs, transaction, unbound } from "./caseJournal.ts";
 import { caseCandidate, observe, resource, timed } from "./caseQuota.ts";
 import { chainAfter, linkKey } from "./fallback.ts";
 import { sha256 } from "./ids.ts";
@@ -46,6 +46,8 @@ export type StepRecord = Need & {
   validators?: string[];
   observed?: number;
   preparedBy?: string;
+  /** AGT-552: it could never run and left the queue; not a receipt, so no draft may rely on it. */
+  dropped?: { reason: string; at: number };
 };
 const snapshot = z
   .object({
@@ -113,6 +115,10 @@ export function register(
     const prior = j.steps![id];
     if (prior && prior.route !== route)
       throw new Error("This step already belongs to a different delivery path.");
+    if (prior && need.evidence) prior.evidence ??= need.evidence;
+    // Registered again: a dropped step is owed once it, and its checks, can run.
+    if (prior?.evidence && !prior.validators?.some((v) => j.steps?.[v]?.dropped))
+      delete prior.dropped;
     // A replay may tighten the requirement without replacing the write intent or receipt.
     if (prior?.step === "draft" && !need.independent) delete prior.independent;
     j.steps![id] ??= {
@@ -172,7 +178,23 @@ export function stepProblem(j: Journal, ids: string[]) {
   }
   return null;
 }
-export function caseProblem(rt: Runtime, slug: string, t: Task) {
+/** Deliveries of this run with no permanent thread, and the steps that went with them. */
+function setAside(j: Journal, run: string) {
+  const steps = new Set<string>();
+  const facts = new Set<string>();
+  for (const { key, id } of j.deliveries?.[run] ?? []) {
+    const c = j.cases[key];
+    if (!c || !unbound(c)) continue;
+    facts.add(id);
+    for (const s of c.pending.find((f) => f.id === id)?.steps ?? []) steps.add(s);
+  }
+  return { steps, facts };
+}
+/**
+ * Why this run is not complete. `late`: its wait is over, so what is only still owed
+ * no longer counts; an unrecorded event, a write or a delivery in doubt always does.
+ */
+export function caseProblem(rt: Runtime, slug: string, t: Task, late = false) {
   if (
     !t.routine ||
     !rt.store
@@ -183,7 +205,9 @@ export function caseProblem(rt: Runtime, slug: string, t: Task) {
     return null;
   const p = cachedProbes(rt, slug)?.probes.find((p) => p.routineId === t.routine?.id);
   return transaction(rt.store.root, (j) => {
-    const entries = j.runs?.[runKey(slug, t)];
+    const run = runKey(slug, t);
+    const aside = setAside(j, run);
+    const entries = j.runs?.[run];
     if (!entries) return "Case scan has no recorded outcome.";
     if (t.routine?.probe) {
       const events = p?.pending?.approval?.events;
@@ -196,9 +220,23 @@ export function caseProblem(rt: Runtime, slug: string, t: Task) {
       )
         return "Some approved events have no recorded disposition.";
     }
-    const pending = stepProblem(j, Object.values(entries).flat());
+    const ids = Object.values(entries)
+      .flat()
+      .filter((id) => !j.steps?.[id]?.dropped && !aside.steps.has(id));
+    // A draft whose write is in doubt blocks even after the wait.
+    const pending = stepProblem(
+      j,
+      late ? ids.filter((id) => j.steps?.[id]?.expected && owed(j, id)) : ids,
+    );
     if (pending) return pending;
-    if (j.deliveries?.[runKey(slug, t)]?.some(({ key, id }) => !j.cases[key]?.done.includes(id)))
+    if (
+      j.deliveries?.[run]?.some(
+        ({ key, id }) =>
+          !aside.facts.has(id) &&
+          !j.cases[key]?.done.includes(id) &&
+          (!late || !!j.cases[key]?.hold),
+      )
+    )
       return "Case thread has not confirmed processing.";
     return null;
   });
@@ -591,17 +629,18 @@ export async function caseStep(
 
 export function outstanding(rt: Runtime, slug: string, t: Task) {
   return transaction(rt.store.root, (j) => {
-    const entries = j.runs?.[runKey(slug, t)] ?? {};
-    const pending = Object.values(entries)
+    const run = runKey(slug, t);
+    const aside = setAside(j, run);
+    const pending = Object.values(j.runs?.[run] ?? {})
       .flat()
-      .filter((id) => !j.steps?.[id]?.receipt)
+      .filter((id) => owed(j, id) && !aside.steps.has(id))
       .map((id) => ({
         id,
         step: j.steps?.[id]?.step,
         route: j.steps?.[id]?.route,
         due: j.steps?.[id]?.due,
       }));
-    for (const { key, id } of j.deliveries?.[runKey(slug, t)] ?? []) {
+    for (const { key, id } of j.deliveries?.[run] ?? []) {
       const c = j.cases[key];
       if (c && !c.hold && !c.done.includes(id))
         pending.push({ id, step: undefined, route: "thread", due: c.due || undefined });
