@@ -133,7 +133,7 @@ test("after the check its copies are removed, and only those", async () => {
 test("the pages are sent as attachments, and a stray read stops the check", async () => {
   const { runPrompt } = await import("./verify.ts");
   const { homedir } = await import("node:os");
-  for (const stray of [false, true]) {
+  const one = async (stray: boolean) => {
     let input: { type: string; path?: string }[] = [];
     const uploaded: string[] = [];
     const stopped: string[] = [];
@@ -204,5 +204,6 @@ test("the pages are sent as attachments, and a stray read stops the check", asyn
       expect(out).toMatchObject({ tool: "fileRead" });
       expect(stopped).toEqual(["thr_v"]);
     } else expect(out).toMatchObject({ text: "{}", executor: "thr_v", opened: 0 });
-  }
+  };
+  await Promise.all([one(false), one(true)]);
 });
