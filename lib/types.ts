@@ -631,6 +631,11 @@ export interface Task {
     cli?: Task["cliEnvelope"];
     told?: true;
   };
+  /**
+   * AGT-563 (D-130): the revision opened for a case update, the send that opened it and
+   * the state before. It holds none of the earlier permissions; its result is internal.
+   */
+  caseUpdate?: { revision: number; flight: string; was?: "done" | "review" | "failed" };
   creditRevision?: number;
   priorWork?: string;
   instructions?: string[];

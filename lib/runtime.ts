@@ -28,6 +28,7 @@ import {
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
+import { attachCase, caseMark } from "./caseFollow.ts";
 import { observe, resource, timed } from "./caseQuota.ts";
 import { caseProblem, mayResume, outstanding, unverifiedLine } from "./caseSteps.ts";
 import {
@@ -5638,9 +5639,11 @@ export class Runtime {
           input: [
             ...workerText(
               this,
-              r.cause === "auth"
-                ? "Sign-in restored. Resume the last request. Read back uncertain actions first and never repeat a completed write."
-                : CONTINUE_ON_NEW_MODEL,
+              `${
+                r.cause === "auth"
+                  ? "Sign-in restored. Resume the last request. Read back uncertain actions first and never repeat a completed write."
+                  : CONTINUE_ON_NEW_MODEL
+              }${caseMark(this, task)}`,
               "",
             ),
             {
@@ -6155,7 +6158,7 @@ export class Runtime {
       task.brief,
       ...(task.instructions ?? []).map((line) => `Earlier clarification (in order): ${line}`),
       ...(task.lastInstruction ? [`The latest instruction there: ${task.lastInstruction}`] : []),
-      task.priorWork,
+      `${task.priorWork}${caseMark(this, task)}`,
     ].join("\n");
   }
 
@@ -6535,7 +6538,7 @@ export class Runtime {
         mode: "queue-if-active",
         model: task.model,
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-        input: workerText(this, text, ""),
+        input: workerText(this, `${text}${caseMark(this, task)}`, ""),
       });
     } catch (err) {
       this.bb.log.warn(`watchdog send failed: ${errMessage(err)}`);
@@ -7636,6 +7639,10 @@ export class Runtime {
         task,
         task.matter.prev?.length ? "successor" : undefined,
       ).catch((err) => this.bb.log.warn(`show matter thread ${threadId}: ${errMessage(err)}`));
+    // AGT-563: a case's updates follow the work to its new thread.
+    await attachCase(this, slug, task).catch((err) =>
+      this.bb.log.warn(`case thread ${threadId}: ${errMessage(err)}`),
+    );
     await this.store.saveTasks(slug);
     if (task.state === "running") await this.confirmReplacement(slug, task);
     // The card for a task that started directly was written by the start tool.

@@ -1,0 +1,318 @@
+import { expect, test } from "bun:test";
+import { bindCase, caseRows, namesClient } from "./caseBinding.ts";
+import { caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
+import { AMBIGUOUS, keyFor, RESUME_TEXT } from "./caseJournal.ts";
+import { caseProblem, outstanding } from "./caseSteps.ts";
+
+const old = (thread: string | null) => ({
+  candidates: undefined,
+  handles: undefined,
+  project: "project",
+  thread,
+});
+
+test("a title names the client only by the whole @username", () => {
+  expect(namesClient("Case @Ivan_Testov · x", [HANDLE])).toBe(true);
+  expect(namesClient("Case (@ivan_testov)", [`@${HANDLE}`])).toBe(true);
+  expect(namesClient("Case @ivan_testov2 @ivan_testov_x", [HANDLE])).toBe(false);
+  expect(namesClient("Case ivan_testov", [HANDLE])).toBe(false);
+});
+
+test("one work thread is taken; a root wins over it; a bound work stays when a root appears", async () => {
+  const w = await caseWorld();
+  const task = w.work("thr_work");
+  expect((await w.save(["thr_work"])).state).toBe("saved");
+  expect(w.state()).toMatchObject({ root: "thr_work", work: { slug: "w", ref: task.ref } });
+  w.add("thr_root");
+  expect((await w.save(["thr_root", "thr_work"])).state).toBe("saved");
+  expect(w.state().root).toBe("thr_work");
+  expect((await w.save([])).state).toBe("saved");
+  expect(w.state().pending).toHaveLength(3);
+
+  const b = await caseWorld();
+  b.work("thr_work");
+  b.add("thr_root");
+  await b.save(["thr_work", "thr_root"]);
+  expect(b.state().root).toBe("thr_root");
+  expect(b.state().work).toBeUndefined();
+});
+
+test("two roots, or two works with no root, are saved for a choice, and the command makes it", async () => {
+  for (const kind of ["add", "work"] as const) {
+    const w = await caseWorld();
+    w[kind]("thr_one");
+    w[kind]("thr_two");
+    expect((await w.save(["thr_one", "thr_two"])).state).toBe("review");
+    expect(w.state()).toMatchObject({ hold: AMBIGUOUS, root: "" });
+    expect(caseProblem(w.rt, "s", w.run)).toBeNull();
+    expect(caseRows(w.rt, "s")[0]?.reason).toContain("Several");
+    await expect(bindCase(w.rt, "w", { caseKey: "case-0001", thread: "thr_one" })).rejects.toThrow(
+      "no such case",
+    );
+    await bindCase(w.rt, "s", { caseKey: "case-0001", thread: "thr_two" });
+    expect(w.state()).toMatchObject({ root: "thr_two" });
+    expect(w.state().hold).toBeUndefined();
+    await w.drive();
+    expect(w.sends.map((s) => s.thread)).toEqual(["thr_two"]);
+  }
+});
+
+test("every unfit thread is refused with its reason, takes no path, and the run records the event itself", async () => {
+  const w = await caseWorld();
+  const reasonOf = async (id: string) => {
+    const out = await w.save([id]);
+    expect(out).toMatchObject({ state: "none", action: "none" });
+    return out.reasons?.[0]?.reason;
+  };
+  w.add("thr_desk");
+  w.rt.roles.set("thr_desk", { slug: "w", role: "front-desk", ref: null });
+  expect(await reasonOf("thr_desk")).toContain("own chat");
+  w.threads.get("thr_run")!.sectionId = "sec";
+  expect(await reasonOf("thr_run")).toContain("routine run");
+  w.add("thr_reserve", { originPluginId: "agents" });
+  expect(await reasonOf("thr_reserve")).toContain("no current work");
+  w.work("thr_now", {
+    matter: { prev: ["thr_prev"] } as never,
+    attempts: [{ threadId: "thr_try" }] as never,
+  });
+  w.add("thr_prev");
+  w.add("thr_try");
+  expect(await reasonOf("thr_prev")).toContain("earlier thread");
+  expect(await reasonOf("thr_try")).toContain("earlier thread");
+  w.work("thr_stopped", { state: "stopped" });
+  expect(await reasonOf("thr_stopped")).toContain("stopped or closed");
+  w.add("thr_away", { sectionId: "other" });
+  expect(await reasonOf("thr_away")).toContain("section");
+  w.add("thr_child", { parentThreadId: "thr_x" });
+  expect(await reasonOf("thr_child")).toContain("subthread");
+  w.add("thr_hidden", { visibility: "hidden" });
+  expect(await reasonOf("thr_hidden")).toContain("hidden");
+  w.add("thr_name", { title: "Ivan Testov" });
+  expect(await reasonOf("thr_name")).toContain("@username");
+  expect(await reasonOf("thr_absent")).toContain("deleted");
+  w.store.require("w").agent.archivedAt = new Date().toISOString();
+  expect(await reasonOf("thr_now")).toContain("stopped or closed");
+
+  expect(w.journal((j) => [j.cases, j.paths ?? {}, j.steps ?? {}])).toEqual([{}, {}, {}]);
+  const f = w.fact([]);
+  const { saveCaseFact } = await import("./caseDelivery.ts");
+  expect((await saveCaseFact(w.rt, "s", w.run, f)).state).toBe("none");
+  const { candidates: _c, handles: _h, ...local } = f;
+  const out = await saveCaseFact(w.rt, "s", w.run, {
+    ...local,
+    project: "unresolved",
+    thread: null,
+    local: true,
+    skip: "not-applicable",
+  });
+  expect(out.state).toBe("local");
+});
+
+test("a thread outside the agent's circle, or one another case holds, is refused", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  w.work("thr_work");
+  w.store.require("w").agent.sectionId = "closed";
+  w.store.sections.sections.push({ id: "closed", name: "Closed", communicator: "w" } as never);
+  expect((await w.save(["thr_work"])).reasons?.[0]?.reason).toContain("circle");
+  await w.save(["thr_root"]);
+  expect(w.state().root).toBe("thr_root");
+  // One thread belongs to one case.
+  expect(await w.save(["thr_root"], { caseKey: "case-0002" })).toMatchObject({
+    state: "none",
+    reasons: [{ thread: "thr_root", reason: "it belongs to another case" }],
+  });
+});
+
+test("the old form still works, and an old record without usernames goes by the title", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  expect((await w.save([], old("thr_root"))).state).toBe("saved");
+  w.journal((j) => delete Object.values(j.cases)[0]!.caseKey);
+  w.threads.get("thr_root")!.title = "Renamed";
+  await w.drive();
+  expect(w.state().stop?.code).toBe("title");
+  expect(w.sends).toHaveLength(0);
+  // The new form finds the old record by its project and key, and knows the client.
+  w.threads.get("thr_root")!.title = `New name @${HANDLE}`;
+  expect((await w.save(["thr_root"])).state).toBe("saved");
+  expect(w.journal((j) => Object.keys(j.cases))).toEqual([keyFor("project", "case-0001")]);
+  await expect(w.save([], old("thr_run"))).rejects.toThrow("not in scope");
+  await expect(w.save(["thr_root"], { thread: "thr_root" })).rejects.toThrow();
+});
+
+test("renamed with the @username: goes on; without it, moved away, hidden: stops, and clears itself", async () => {
+  for (const [patch, code] of [
+    [{ title: "Ivan Testov" }, "username"],
+    [{ sectionId: "other" }, "section"],
+    [{ visibility: "hidden" }, "hidden"],
+    [{ projectId: "project2" }, "project"],
+  ] as const) {
+    const w = await caseWorld();
+    const t = w.add("thr_root");
+    const was = { ...t };
+    await w.save(["thr_root"]);
+    t.title = `Other words @${HANDLE}`;
+    Object.assign(t, patch);
+    await w.drive();
+    expect(w.state().stop?.code).toBe(code);
+    expect(w.sends).toHaveLength(0);
+    expect(t).toMatchObject(patch);
+    Object.assign(t, was, { title: `Other words @${HANDLE}` });
+    // Looked at again only after five minutes.
+    await w.drive();
+    expect(w.sends).toHaveLength(0);
+    w.later();
+    await w.drive();
+    expect(w.state().hold).toBeUndefined();
+    expect(w.sends).toHaveLength(1);
+  }
+});
+
+test("a section the routine's brief names is followed; a new environment and mode are taken over", async () => {
+  const w = await caseWorld();
+  const t = w.add("thr_root");
+  await w.save(["thr_root"]);
+  Object.assign(t, { sectionId: "sec2", environmentId: "env2", mode: "full" });
+  w.envs.env2!.status = "provisioning";
+  await w.drive();
+  expect(w.sends).toHaveLength(0);
+  expect(w.state().wait).toContain("not ready");
+  w.envs.env2!.status = "ready";
+  w.later();
+  await w.drive();
+  expect(w.state()).toMatchObject({ section: "sec2", env: "env2", mode: "full" });
+  expect(w.sends).toHaveLength(1);
+});
+
+test("an archived root: one notice, the run neither fails nor waits; back again, delivered once", async () => {
+  const w = await caseWorld();
+  const t = w.add("thr_root");
+  await w.save(["thr_root"]);
+  t.archivedAt = 1;
+  for (let i = 0; i < 3; i++) {
+    await w.drive();
+    w.later();
+  }
+  expect(w.notices().filter((n) => n.includes("archived"))).toHaveLength(1);
+  expect(caseProblem(w.rt, "s", w.run)).toBeNull();
+  expect(outstanding(w.rt, "s", w.run)).toEqual([]);
+  expect(t.archivedAt).toBe(1);
+  t.archivedAt = null;
+  for (let i = 0; i < 3; i++) {
+    w.later();
+    await w.drive();
+  }
+  expect(w.sends).toHaveLength(1);
+  expect(w.state()).toMatchObject({ pending: [], done: [expect.any(String)] });
+  // Archived once more: that is news again.
+  await w.save(["thr_root"]);
+  t.archivedAt = 2;
+  await w.drive();
+  expect(w.notices().filter((n) => n.includes("archived"))).toHaveLength(2);
+});
+
+test("a successor in another project binds itself; each waiting fact goes once, in order, in its own words", async () => {
+  const w = await caseWorld();
+  const t = w.add("thr_root");
+  await w.save(["thr_root"]);
+  await w.drive();
+  await w.drive();
+  expect(w.state().done).toHaveLength(1);
+  await w.save(["thr_root"]);
+  await w.save(["thr_root"]);
+  const key = w.key();
+  w.journal((j) => {
+    const f = j.cases[key]!.pending[0]!;
+    f.original = f.text;
+    f.text = RESUME_TEXT;
+    // Keeps the resume request alive: one of its checks is still owed.
+    j.steps ??= {};
+    j.steps.step1 = { step: "extract", evidence: "e", input: "i", route: "thread" } as never;
+    f.steps = ["step1"];
+  });
+  t.deletedAt = 5;
+  await w.drive();
+  expect(w.state().stop?.code).toBe("deleted");
+  w.add("thr_next", { projectId: "project2", environmentId: "env2" });
+  expect((await w.save(["thr_next"])).state).toBe("saved");
+  expect(w.state()).toMatchObject({ root: "thr_next", project: "project2", env: "env2" });
+  expect(w.key()).toBe(key);
+  expect(w.journal((j) => j.roots)).toEqual({ [keyFor("project2", "thr_next")]: key });
+  w.journal((j) => {
+    j.steps!.step1!.receipt = { kind: "extracted", executor: "x", input: "i", hash: "h" };
+  });
+  for (let i = 0; i < 8; i++) {
+    await w.drive();
+    w.later();
+  }
+  const sent = w.sends.slice(1);
+  expect(sent.map((s) => [s.thread, s.text.match(/fact-\d/)?.[0]])).toEqual([
+    ["thr_next", "fact-2"],
+    ["thr_next", "fact-3"],
+    ["thr_next", "fact-4"],
+  ]);
+  expect(sent.every((s) => !s.text.includes("Resume only"))).toBe(true);
+  expect(w.state().done).toHaveLength(4);
+});
+
+test("an open or doubtful send is never rebound, by the sweep or by the command", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  w.add("thr_next");
+  w.on.send = "silent";
+  await w.save(["thr_root"]);
+  await w.drive();
+  expect(w.state().flight).toBeDefined();
+  const bind = () => bindCase(w.rt, "s", { caseKey: "case-0001", thread: "thr_next" });
+  await expect(bind()).rejects.toThrow("being delivered");
+  w.later();
+  await w.drive();
+  expect(w.state().hold).toContain("Unconfirmed outcome");
+  w.threads.get("thr_root")!.archivedAt = 1;
+  await w.save(["thr_next"]);
+  w.later();
+  await w.drive();
+  expect(w.state().root).toBe("thr_root");
+  await expect(bind()).rejects.toThrow("Unconfirmed");
+  expect(w.sends).toHaveLength(1);
+});
+
+test("the command binds an archived old case only to a thread of the same client", async () => {
+  const w = await caseWorld();
+  const t = w.add("thr_root");
+  await w.save([], old("thr_root"));
+  w.journal((j) => delete Object.values(j.cases)[0]!.caseKey);
+  t.archivedAt = 1;
+  w.add("thr_next", { projectId: "project2" });
+  w.add("thr_else", { title: "Case @other_client" });
+  const short = w.key().slice(0, 12);
+  const bind = (thread: string, username?: string) =>
+    bindCase(w.rt, "s", { caseKey: short, thread, username });
+  await expect(bind("thr_next")).rejects.toThrow("--username");
+  await expect(bind("thr_else", "other_client")).rejects.toThrow("another client");
+  await expect(bind("thr_else", HANDLE)).rejects.toThrow("@username");
+  expect(await bind("thr_next", `@${HANDLE}`)).toMatchObject({ pending: 1 });
+  await w.drive();
+  await w.drive();
+  expect(w.sends.map((s) => s.thread)).toEqual(["thr_next"]);
+  expect(w.state().done).toHaveLength(1);
+});
+
+test("an archived reserve is forgotten and a new one may be made", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  w.on.blocked = "first";
+  await w.save(["thr_root"]);
+  await w.drive();
+  await w.drive();
+  const first = w.state().active!.thread;
+  expect(w.state().done).toHaveLength(1);
+  w.threads.get(first)!.archivedAt = 1;
+  await w.save(["thr_root"]);
+  await w.drive();
+  await w.drive();
+  expect(w.state().active!.thread).not.toBe(first);
+  expect(w.state().done).toHaveLength(2);
+  expect(TITLE).toContain(HANDLE);
+});

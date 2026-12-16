@@ -19,6 +19,10 @@ export type Fact = {
   text: string;
   version: string;
   source: string;
+  /** AGT-563: the fact itself, kept when `text` became a resume request. */
+  original?: string;
+  /** A turn on it ended early: "elsewhere" once the case moved, so the new thread learns of it. */
+  begun?: "here" | "elsewhere";
 };
 export type Destination = {
   provider: string;
@@ -37,7 +41,11 @@ export type Flight = {
   phase: "creating" | "sending" | "queued" | "processing";
   ticket?: string;
   queueId?: string;
+  /** A send to Agents' work: the revision opened for it. No model choice, no account claim. */
+  revision?: number;
 };
+/** AGT-563 (D-130): a case bound to a piece of Agents' work; its thread is read at every send. */
+export type CaseWork = { slug: string; ref: string };
 export type CaseState = {
   project: string;
   root: string;
@@ -58,7 +66,52 @@ export type CaseState = {
   delay: number;
   hold?: string;
   lease?: { token: string; until: number };
+  /** The stable case key of the handover; the journal key stays what it was. */
+  caseKey?: string;
+  /** The client's @usernames and the threads named by the last handover. */
+  handles?: string[];
+  candidates?: string[];
+  work?: CaseWork;
+  /** No fitting thread: why, and the how-manieth time (one notice each). Clears by itself. */
+  stop?: { code: StopCode; n: number };
+  stops?: number;
+  /** When a held case was last looked at again. */
+  checked?: number;
+  /** Why the next update waits, for `routine cases`. */
+  wait?: string;
+  /** Whose routine hands the updates over. */
+  from?: { slug: string; routine: string; probe: boolean };
 };
+/** Why a thread cannot take a case's updates. */
+export type StopCode = keyof typeof STOP;
+export const STOP = {
+  archived: { en: "the thread is archived", ru: "тред в архиве" },
+  deleted: { en: "the thread is deleted", ru: "тред удалён" },
+  hidden: { en: "the thread is hidden", ru: "тред скрыт" },
+  section: { en: "the thread is outside the routine's section", ru: "тред не в секции рутины" },
+  project: { en: "the thread moved to another project", ru: "тред перешёл в другой проект" },
+  username: {
+    en: "the thread's title does not name the client's @username",
+    ru: "в названии треда нет @username клиента",
+  },
+  title: { en: "the thread was renamed", ru: "тред переименован" },
+  desk: { en: "it is an agent's own chat", ru: "это чат самого агента" },
+  routine: { en: "it is a routine run", ru: "это запуск рутины" },
+  attempt: { en: "it is an earlier thread of a work", ru: "это прежний тред работы" },
+  orphan: { en: "no current work of an agent owns it", ru: "у него нет действующей работы агента" },
+  child: { en: "it is a subthread", ru: "это вложенный тред" },
+  closed: { en: "its work is stopped or closed", ru: "работа остановлена или закрыта" },
+  circle: { en: "it is outside the agent's circle", ru: "тред вне круга агента" },
+  target: {
+    en: "it is not among the routine's approved destinations",
+    ru: "тред не в списке разрешённых рутине",
+  },
+  taken: { en: "it belongs to another case", ru: "тред занят другим делом" },
+  settings: {
+    en: "its environment or execution settings are unknown",
+    ru: "неизвестны его среда или настройки запуска",
+  },
+} as const;
 export type Journal = {
   auth?: Record<string, number>;
   deliveries?: Record<string, { key: string; id: string }[]>;
@@ -83,7 +136,22 @@ export const RESUME_TEXT = `${RESUME_HEAD} Use the previous fact in this thread.
 export const isResume = (f: Fact) => f.text.startsWith(RESUME_HEAD);
 /** AGT-552: no single permanent thread: saved for review, never the sending run's failure. */
 export const unbound = (c: CaseState) =>
-  !!c.hold && (!c.root || c.hold === NO_BINDING || c.hold === AMBIGUOUS);
+  !!c.hold && (!c.root || !!c.stop || c.hold === NO_BINDING || c.hold === AMBIGUOUS);
+/** AGT-563: a case without a fitting thread is looked at again every 5 minutes. */
+export const recheckable = (c: CaseState, now: number) =>
+  unbound(c) &&
+  !c.flight &&
+  (!!c.root || !!c.candidates?.length) &&
+  (c.checked ?? 0) + retryMs <= now;
+/** Ready for the next look: a send, its outcome, or a held case's recheck. */
+export const caseDue = (c: CaseState, now: number) =>
+  c.pending.length > 0 && (c.hold && !c.flight ? recheckable(c, now) : c.due <= now);
+/** The case of a handover: by its own key, or an older record by project and key. */
+export function findCase(j: Journal, caseKey: string, project?: string) {
+  const all = Object.entries(j.cases);
+  const hits = all.filter(([k, c]) => c.caseKey === caseKey || k === keyFor(c.project, caseKey));
+  return (hits.find(([, c]) => c.project === project) ?? hits[0])?.[0] ?? null;
+}
 /** A step that ended with no receipt: it could not run, or its material was not enough (AGT-561). */
 export const ended = (j: Journal, id: string) => {
   const s = j.steps?.[id];
@@ -129,16 +197,28 @@ export function transaction<T>(root: string, fn: (j: Journal) => T) {
     db.close();
   }
 }
+/** One fact into the case's queue. */
+export function addFact(j: Journal, key: string, c: CaseState, fact: Fact, run?: string) {
+  if (run) {
+    j.deliveries ??= {};
+    j.deliveries[run] ??= [];
+    if (!j.deliveries[run].some((x) => x.id === fact.id))
+      j.deliveries[run].push({ key, id: fact.id });
+  }
+  c.from = { slug: fact.slug, routine: fact.routine, probe: fact.probe };
+  // A dropped step registered again with its evidence is owed again.
+  const open = (fact.steps ?? []).filter((id) => owed(j, id));
+  if (c.done.includes(fact.id) && !open.length) return "confirmed";
+  const queued = c.pending.find((x) => x.id === fact.id);
+  if (!queued) c.pending.push(fact);
+  else if (open.length) queued.steps = open;
+  return c.hold ? "review" : "saved";
+}
 export function enqueue(root: string, key: string, initial: CaseState, fact: Fact, run?: string) {
   return transaction(root, (j) => {
-    if (run) {
-      j.deliveries ??= {};
-      j.deliveries[run] ??= [];
-      if (!j.deliveries[run].some((x) => x.id === fact.id))
-        j.deliveries[run].push({ key, id: fact.id });
-    }
     const c = j.cases[key] ?? initial;
     j.cases[key] = c;
+    c.caseKey ??= initial.caseKey;
     const anchor = keyFor(initial.project, initial.root);
     if (
       !initial.root ||
@@ -146,20 +226,14 @@ export function enqueue(root: string, key: string, initial: CaseState, fact: Fac
       c.root !== initial.root ||
       c.env !== initial.env ||
       c.host !== initial.host ||
-      c.anchorTitle !== initial.anchorTitle ||
+      (!c.handles && c.anchorTitle !== initial.anchorTitle) ||
       c.section !== initial.section ||
       c.mode !== initial.mode
     )
       c.hold = AMBIGUOUS;
     else j.roots[anchor] = key;
     if (initial.hold) c.hold = initial.hold;
-    // A dropped step registered again with its evidence is owed again.
-    const open = (fact.steps ?? []).filter((id) => owed(j, id));
-    if (c.done.includes(fact.id) && !open.length) return "confirmed";
-    const queued = c.pending.find((x) => x.id === fact.id);
-    if (!queued) c.pending.push(fact);
-    else if (open.length) queued.steps = open;
-    return c.hold ? "review" : "saved";
+    return addFact(j, key, c, fact, run);
   });
 }
 /**
@@ -207,14 +281,7 @@ export function acquire(root: string, key: string, now: number) {
   const token = randomUUID();
   return transaction(root, (j) => {
     const c = j.cases[key];
-    if (
-      !c ||
-      (c.hold && !c.flight) ||
-      !c.pending.length ||
-      c.due > now ||
-      (c.lease?.until ?? 0) > now
-    )
-      return null;
+    if (!c || !caseDue(c, now) || (c.lease?.until ?? 0) > now) return null;
     // A waiting draft cannot hold its own validator behind it in the case queue.
     if (!c.flight) {
       const needed = new Set(
@@ -247,6 +314,22 @@ export function defer(c: CaseState, now: number, reset?: number) {
   c.delay = reset ? 0 : Math.min(1800000, Math.max(retryMs, c.delay * 2));
   c.due = reset ?? now + c.delay;
   c.tried = [];
+}
+/** A turn ended with steps still owed: the next send asks for them alone. */
+export function resumeLater(c: CaseState, j: Journal, now: number) {
+  const fact = c.pending[0];
+  if (!fact) return;
+  const missing = fact.steps?.filter((id) => owed(j, id)) ?? [];
+  if (c.flight && j.claims[c.flight.dest.account] === c.flight.key)
+    delete j.claims[c.flight.dest.account];
+  delete c.flight;
+  fact.steps = missing;
+  fact.original ??= fact.text;
+  fact.text = RESUME_TEXT;
+  c.due = Math.max(
+    now + 20000,
+    Math.min(...missing.map((id) => j.steps?.[id]?.due ?? now + retryMs)),
+  );
 }
 export function settle(
   c: CaseState,

@@ -16,6 +16,7 @@ import { askText, isTainted, readOthersInTurn } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { BRIEF_FILE_MAX_BYTES, readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { commentOnCard } from "./cardComment.ts";
+import { bindCase, caseRows } from "./caseBinding.ts";
 import { saveCaseFact } from "./caseDelivery.ts";
 import { caseStep } from "./caseSteps.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
@@ -80,7 +81,7 @@ import {
   updateRoutine,
 } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines, updateSpec } from "./routines-import.ts";
-import type { Runtime } from "./runtime.ts";
+import { errMessage, type Runtime } from "./runtime.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { applyTidy, planTidy, type TidyRow, undoTidy } from "./tidyThreads.ts";
@@ -484,6 +485,11 @@ function importOut(asJson: boolean | undefined, rows: ImportRow[]) {
 }
 
 export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
+  // A case is its own agent's business; the user's terminal and own threads may look at any.
+  const ownCasesOnly = (threadId: string | undefined, slug: string) => {
+    if (threadId && pluginThread(rt, threadId) && threadAgent(rt, threadId).agent !== slug)
+      throw new PluginCliError("These cases belong to another agent.", { code: "forbidden" });
+  };
   const toggleCommand = (enable: boolean) =>
     cliCommand({
       summary: enable
@@ -1967,6 +1973,57 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         );
         const result = await rt.store.run(w.slug, () => saveCaseFact(rt, w.slug, w.task, data));
         return out(options.json, result, result.state);
+      },
+    }),
+    "routine cases": cliCommand({
+      summary: "List an agent's cases: their thread, how many updates wait, and why",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        ownCasesOnly(ctx.threadId, slug);
+        const rows = caseRows(rt, slug);
+        const text = rows.length
+          ? rows
+              .map(
+                (r) =>
+                  `${r.caseKey ?? r.key.slice(0, 12)} · ${r.thread ?? "no thread"} · ${r.pending} waiting${r.sending ? " · sending" : ""}${r.reason ? ` · ${r.reason}` : ""}`,
+              )
+              .join("\n")
+          : "No cases.";
+        return out(options.json, rows, text);
+      },
+    }),
+    "routine case-bind": cliCommand({
+      summary:
+        "Bind a case to the thread its updates go to: several threads fit, or the case moved to another one",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "caseKey", description: "Case key, or its key in `routine cases`", required: true },
+      ],
+      options: {
+        thread: { type: "string", required: true, description: "The case's thread id" },
+        username: {
+          type: "string",
+          description: "The client's @username, for a case that does not hold it yet",
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        ownCasesOnly(ctx.threadId, slug);
+        const result = await bindCase(rt, slug, {
+          caseKey: positionals.caseKey,
+          thread: options.thread,
+          username: options.username,
+        }).catch((err) => {
+          throw new PluginCliError(errMessage(err), { code: "refused" });
+        });
+        return out(
+          options.json,
+          result,
+          `Bound to ${result.thread}; ${result.pending} update(s) go there in order.`,
+        );
       },
     }),
     "routine case-thread": cliCommand({
