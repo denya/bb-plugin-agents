@@ -452,9 +452,15 @@ The live queue waits for 30 seconds of quiet and spaces decision batches at leas
 The probe row shows whether Telegram provides live text or archive snapshots.
 A Telegram writer can put `live-msgs.jsonl` next to `live-ids.log` and `latest.db`.
 Use mode 0600 and rotate at 5 MB. Append JSON lines with string `rowid`, `chat`,
-`msg`, ISO `at`, string `from`, Boolean `out` and string `text` (up to 4,000
-characters). Only text matching the same account's live ID and timestamp is
-eligible. The archive owns the permanent cursor.
+`msg`, ISO `at`, string `from`, Boolean `out`, string `media` and string `text`
+(up to 4,000 characters). `media` is the attachment type, such as `photo` or
+`document` (1–32 letters, digits, `_` or `-`), and an empty string when there is
+none; the key is always there. The decision maker reads an attachment as
+`[attachment: photo]` before the caption, the same as from the archive. A row
+without `media`, or with another value, is not used even if it has text: that
+message is read from the archive instead. So update the writer before the plugin.
+Only text matching the same account's live ID and timestamp is eligible. The
+archive owns the permanent cursor.
 
 The receiver at `scripts/telegram-probe-stream.py` opens one SSH session for
 each configured account. Run `python3 scripts/telegram-probe-stream.py receive <local-config>`

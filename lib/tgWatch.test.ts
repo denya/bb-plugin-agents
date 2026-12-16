@@ -114,6 +114,19 @@ describe("telegram-probe-stream.py", () => {
       c.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)", (i, chat, kind, i, sys.argv[3], "x", 0, "t"))
   c.commit(); c.close()
   s.committed_rows(db, 0, s.Watch(["1001"], True, ["2002"]))
+  # AGT-560: the attachment type; unsafe values and "none" go out empty.
+  c = sqlite3.connect(db); c.execute("ALTER TABLE messages ADD COLUMN media_type TEXT")
+  for i, media in enumerate(["photo", None, "none", "a b", "photo\\n", "фото"], 5):
+      c.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?)", (i, 1001, "group", i, sys.argv[3], "x", 0, "", media))
+  c.commit(); c.close()
+  s.committed_rows(db, 4, s.Watch(["1001"]))
+  c = sqlite3.connect(db); c.execute("ALTER TABLE messages RENAME TO gone"); c.commit(); c.close()
+  try: s.committed_rows(db, 0, s.Watch(["1001"])); print('{"head":"no error"}')
+  except sqlite3.OperationalError: pass
+  row = {"rowid": "1", "chat": "1001", "msg": "1", "at": sys.argv[3].replace("Z", "+00:00"), "from": "x", "out": False, "dm": False, "media": "", "text": ""}
+  folder = db.parent
+  for media in ["", "photo", "none", "a b", None]: s.write_row(folder, {**row, "media": media}, s.Watch(["1001"]))
+  s.write_row(folder, {k: v for k, v in row.items() if k != "media"}, s.Watch(["1001"]))
   `;
       const out = spawnSync("python3", ["-B", "-c", py, script, db, now], { encoding: "utf8" });
       expect(out.status).toBe(0);
@@ -122,10 +135,17 @@ describe("telegram-probe-stream.py", () => {
         .split("\n")
         .map((line) => JSON.parse(line))
         .filter((row) => !("head" in row));
-      expect(rows.map((row) => [row.chat, row.dm])).toEqual([
-        ["1001", false],
-        ["2001", true],
+      expect(rows.map((row) => [row.chat, row.dm, row.media])).toEqual([
+        ["1001", false, ""],
+        ["2001", true, ""],
+        ["1001", false, "photo"],
+        ...Array.from({ length: 5 }, () => ["1001", false, ""]),
       ]);
+      expect(out.stdout).not.toContain("no error");
+      const written = (await readFile(join(dir1, "live-msgs.jsonl"), "utf8")).trim().split("\n");
+      expect(written.map((line) => JSON.parse(line).media)).toEqual(["", "photo"]);
+      const ids = (await readFile(join(dir1, "live-ids.log"), "utf8")).trim().split("\n");
+      expect(ids.map((line) => line.split("|").length)).toEqual([5, 5]);
     }
     {
       const dir = await mkdtemp(join(tmpdir(), "tgstream-"));

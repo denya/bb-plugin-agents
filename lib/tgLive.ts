@@ -125,7 +125,19 @@ interface LiveText {
   at: string;
   from: string;
   out: boolean;
+  /** Attachment type, "" for none. A row of an older writer has no key and is not used. */
+  media: string;
   text: string;
+}
+
+/** AGT-560: the attachment type of an archive or live row; "" for none or an unsafe value. */
+const tgMedia = (media: unknown): string =>
+  typeof media === "string" && media !== "none" && /^[A-Za-z0-9_-]{1,32}$/.test(media) ? media : "";
+
+/** The text a classifier reads: live and archive rows get the same attachment label. */
+export function tgText(media: unknown, text: string): string {
+  const kind = tgMedia(media);
+  return kind ? `[attachment: ${kind}] ${text}` : text;
 }
 
 export function parseLiveTexts(
@@ -149,6 +161,8 @@ export function parseLiveTexts(
         typeof row.from !== "string" ||
         row.from.length > 200 ||
         typeof row.out !== "boolean" ||
+        typeof row.media !== "string" ||
+        row.media !== tgMedia(row.media) ||
         typeof row.text !== "string" ||
         row.text.length > 4000
       )
