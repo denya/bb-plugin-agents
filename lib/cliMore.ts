@@ -16,8 +16,10 @@ import { askText, isTainted, readOthersInTurn } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { BRIEF_FILE_MAX_BYTES, readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { commentOnCard } from "./cardComment.ts";
-import { bindCase, caseRows } from "./caseBinding.ts";
+import { bindCase, caseRows, rowKey } from "./caseBinding.ts";
 import { saveCaseFact } from "./caseDelivery.ts";
+import { RELEASE, type ReleaseReason } from "./caseJournal.ts";
+import { openCase, releaseCase, restoreCase } from "./caseOpen.ts";
 import { caseStep } from "./caseSteps.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
@@ -490,6 +492,23 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     if (threadId && pluginThread(rt, threadId) && threadAgent(rt, threadId).agent !== slug)
       throw new PluginCliError("These cases belong to another agent.", { code: "forbidden" });
   };
+  // In the agent's queue, like a handover: neither changes the case under the other.
+  const ownCase = <T>(threadId: string | undefined, slug: string, fn: () => Promise<T>) => {
+    ownCasesOnly(threadId, slug);
+    return rt.store.run(slug, fn).catch((err) => {
+      throw new PluginCliError(errMessage(err), { code: "refused" });
+    });
+  };
+  const casePositionals = [
+    { name: "slug", description: "Agent slug", required: true },
+    { name: "caseKey", description: "Case key, or its key in `routine cases`", required: true },
+  ] as const;
+  const updateOption = {
+    type: "string",
+    repeatable: true,
+    description:
+      "An update's id from `routine cases --json`, or its start; repeat for several. All without it",
+  } as const;
   const toggleCommand = (enable: boolean) =>
     cliCommand({
       summary: enable
@@ -1987,7 +2006,13 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           ? rows
               .map(
                 (r) =>
-                  `${r.caseKey ?? r.key.slice(0, 12)} · ${r.thread ?? "no thread"} · ${r.pending} waiting${r.sending ? " · sending" : ""}${r.reason ? ` · ${r.reason}` : ""}`,
+                  `${rowKey(r)} · ${r.thread ?? "no thread"} · ${r.pending} waiting${r.sending ? " · sending" : ""}${r.released.length ? ` · ${r.released.length} released` : ""}${r.reason ? ` · ${r.reason}` : ""}${r.updates
+                    .filter((u) => u.alsoIn.length)
+                    .map(
+                      (u) =>
+                        `\n  ${u.id.slice(0, 12)} also waits in ${u.alsoIn.map((k) => k.slice(0, 12)).join(", ")}`,
+                    )
+                    .join("")}`,
               )
               .join("\n")
           : "No cases.";
@@ -2011,23 +2036,105 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
-        ownCasesOnly(ctx.threadId, slug);
-        // In the agent's queue, like a handover: neither changes the case under the other.
-        const result = await rt.store
-          .run(slug, () =>
-            bindCase(rt, slug, {
-              caseKey: positionals.caseKey,
-              thread: options.thread,
-              username: options.username,
-            }),
-          )
-          .catch((err) => {
-            throw new PluginCliError(errMessage(err), { code: "refused" });
-          });
+        const result = await ownCase(ctx.threadId, slug, () =>
+          bindCase(rt, slug, {
+            caseKey: positionals.caseKey,
+            thread: options.thread,
+            username: options.username,
+          }),
+        );
         return out(
           options.json,
           result,
           `Bound to ${result.thread}; ${result.pending} update(s) go there in order.`,
+        );
+      },
+    }),
+    "routine case-open": cliCommand({
+      summary:
+        "Open the one permanent thread of a case whose updates wait; a fitting thread it already has is bound instead",
+      positionals: casePositionals,
+      options: {
+        username: {
+          type: "string",
+          description: "The client's @username, for a case that does not hold it yet",
+        },
+        title: {
+          type: "string",
+          required: true,
+          description: "The thread's title; it names the client's @username",
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        const result = await ownCase(ctx.threadId, slug, () =>
+          openCase(rt, slug, {
+            caseKey: positionals.caseKey,
+            username: options.username,
+            title: options.title,
+          }),
+        );
+        return out(
+          options.json,
+          result,
+          `${result.opened ? "Opened" : "Already there, bound:"} @thread:${result.thread}; ${result.pending} update(s) go there in order${result.ready ? "" : " once it is ready"}.`,
+        );
+      },
+    }),
+    "routine case-release": cliCommand({
+      summary:
+        "Take waiting updates out of a case's queue with a reason; kept whole, never counted as delivered",
+      positionals: casePositionals,
+      options: {
+        reason: { type: "string", required: true, description: "no-case | handled | duplicate" },
+        update: updateOption,
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        if (!Object.hasOwn(RELEASE, options.reason))
+          throw new PluginCliError("The reason is no-case, handled or duplicate.", {
+            code: "usage",
+          });
+        const result = await ownCase(ctx.threadId, slug, () =>
+          releaseCase(rt, slug, {
+            caseKey: positionals.caseKey,
+            reason: options.reason as ReleaseReason,
+            updates: options.update,
+          }),
+        );
+        return out(
+          options.json,
+          result,
+          `${result.released.length} update(s) released, not delivered. \`routine case-restore\` puts them back.`,
+        );
+      },
+    }),
+    "routine case-restore": cliCommand({
+      summary: "Put released updates back into the queue, also of another case the lead became",
+      positionals: casePositionals,
+      options: {
+        update: updateOption,
+        to: {
+          type: "string",
+          description: "The key of the case they belong to now, when it is not the same",
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        const result = await ownCase(ctx.threadId, slug, () =>
+          restoreCase(rt, slug, {
+            caseKey: positionals.caseKey,
+            updates: options.update,
+            to: options.to,
+          }),
+        );
+        return out(
+          options.json,
+          result,
+          `${result.restored} update(s) wait again; ${result.pending} in the queue.`,
         );
       },
     }),

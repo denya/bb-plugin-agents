@@ -8,6 +8,7 @@
 import { resolve } from "node:path";
 import { isTainted, userEntryOfTurn } from "./ask.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
+import { waitingBrief } from "./caseBinding.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { delegateOfTurn, superDelegateOfTurn, superOver, userSourceOfTurn } from "./delegate.ts";
 import {
@@ -1833,12 +1834,15 @@ async function routineBriefParts(
     "Authorised outside actions: none. You have the rights this agent has on the user's direct request: open sites, log in through the browser and 1Password, click, fill and submit forms, run scripts, use the agent's tools. Still never, without the user's yes: send a message to another person (chat, email, post, comment, invite, share), publish or make the user's data public, or delete the user's data: draft it in the result.",
     ...(r.action.brief.includes("[Case update")
       ? [
-          "For case updates, the case delivery operation in the local guide supersedes any direct thread tell instruction. Use its deliver command for every fact. Never send directly or create another thread on failure. Saved or queued does not mean processed. `bb agents routine cases` shows why an update waits; `routine case-bind` binds a case when several threads fit or its thread changed. Register the batch's document checks before drafting, including other messages of the same case. Register all required steps even without a permanent thread. Give every step its evidence text: a check for a case thread without it cannot run and is dropped. Use the case-step operation for each extraction, draft and independent validation. Only the orchestrator runs an independent validator. A scan needs its page images with the check (`files`: path and sha256 in page order), not only its recognised text. A check that answers `insufficient` or `unavailable`, or has no executor, is a line in the report and the run still ends `STATUS: done`: use its findings, write no draft that depends on it, and never send the same material again. Do not repeat filing or an earlier save. A probe run whose whole batch holds nothing new ends with `STATUS: nothing` and records nothing. In a run that reports (`done`), record every event with nothing new through case-deliver with `local: true` and skip `no-change`.",
+          "For case updates, the case delivery operation in the local guide supersedes any direct thread tell instruction. Use its deliver command for every fact. Never send directly or create another thread on failure; the one exception is `routine case-open` for a case of this agent whose updates wait without a thread. Saved or queued does not mean processed. `bb agents routine cases` shows why an update waits; `routine case-bind` binds a case when several threads fit or its thread changed. Register the batch's document checks before drafting, including other messages of the same case. Register all required steps even without a permanent thread. Give every step its evidence text: a check for a case thread without it cannot run and is dropped. Use the case-step operation for each extraction, draft and independent validation. Only the orchestrator runs an independent validator. A scan needs its page images with the check (`files`: path and sha256 in page order), not only its recognised text. A check that answers `insufficient` or `unavailable`, or has no executor, is a line in the report and the run still ends `STATUS: done`: use its findings, write no draft that depends on it, and never send the same material again. Do not repeat filing or an earlier save. A probe run whose whole batch holds nothing new ends with `STATUS: nothing` and records nothing. In a run that reports (`done`), record every event with nothing new through case-deliver with `local: true` and skip `no-change`.",
+          ...waitingBrief(rt, slug),
         ]
       : []),
     r.action.caseThreads
-      ? "Do not create BB automations or routines. For an event that identifies a verified case, use `bb agents routine case-thread <case-key> --source <number> --event <source-id>` to open or reuse its BB case thread. Use the same canonical case key across events and an exact event id listed for this run. No other threads may be created."
-      : "Do not create BB automations, routines or other threads.",
+      ? "Do not create BB automations or routines. For an event that identifies a verified case, use `bb agents routine case-thread <case-key> --source <number> --event <source-id>` to open or reuse its BB case thread. Use the same canonical case key across events and an exact event id listed for this run. No other threads may be created, except with `routine case-open`."
+      : r.action.brief.includes("[Case update")
+        ? "Do not create BB automations, routines or other threads, except a case's thread with `routine case-open`."
+        : "Do not create BB automations, routines or other threads.",
     ...[pluginTeamLine(rt.settings, slug, rt.store.get(slug)?.agent.accessFolder?.path)].filter(
       (l): l is string => !!l,
     ),

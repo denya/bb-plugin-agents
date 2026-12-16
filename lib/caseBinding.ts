@@ -1,15 +1,19 @@
 // AGT-563 (D-130): which thread takes a case's updates. What matters is what a
 // thread is now, not who created it. One check serves the handover, the send,
 // the dispatch hook and the bind command; it answers with the thread or a reason.
+import { existsSync } from "node:fs";
 import {
   AMBIGUOUS,
   type CaseState,
   type CaseWork,
+  caseFile,
+  eventOf,
   type Fact,
   findCase,
   type Journal,
   joinCase,
   keyFor,
+  mergeTwins,
   NO_BINDING,
   STOP,
   type StopCode,
@@ -29,7 +33,7 @@ export type Place = Pick<
   "root" | "project" | "section" | "sectionName" | "env" | "host" | "mode" | "anchorTitle" | "work"
 >;
 export type Found = { place: Place; t: Thread; opts: Options; ready: boolean };
-type From = Pick<Fact, "slug" | "routine" | "probe">;
+export type From = Pick<Fact, "slug" | "routine" | "probe">;
 export type Outcome =
   | { kind: "bound"; found: Found }
   | { kind: "wait"; reason: string }
@@ -53,6 +57,8 @@ function workFit(
 export function threadKind(
   rt: Runtime,
   t: Pick<Thread, "id" | "deletedAt" | "archivedAt" | "parentThreadId" | "originPluginId">,
+  /** AGT-572: the thread the plugin opened for the case that asks. Nobody else's case may use it. */
+  opened?: string,
 ): { work?: CaseWork } | { stop: StopCode } {
   if (t.deletedAt) return { stop: "deleted" };
   if (t.archivedAt) return { stop: "archived" };
@@ -70,7 +76,8 @@ export function threadKind(
         (task.threadId !== t.id && task.attempts?.some((a) => a.threadId === t.id))
       )
         return { stop: "attempt" };
-  if (t.originPluginId && t.originPluginId !== "session-history") return { stop: "orphan" };
+  if (t.originPluginId && t.originPluginId !== "session-history" && t.id !== opened)
+    return { stop: "orphan" };
   return t.parentThreadId ? { stop: "child" } : {};
 }
 
@@ -125,9 +132,10 @@ function misfit(
     project?: string;
     handles?: readonly string[];
     title?: string;
+    opened?: string | undefined;
   },
 ): { stop: StopCode } | { work?: CaseWork } {
-  const kind = threadKind(rt, t);
+  const kind = threadKind(rt, t, want.opened);
   if ("stop" in kind) return kind;
   if (t.visibility !== "visible") return { stop: "hidden" };
   if (want.project && t.projectId !== want.project) return { stop: "project" };
@@ -141,7 +149,7 @@ function misfit(
   return targets && !targets.includes(t.id) ? { stop: "target" } : kind;
 }
 
-async function threadOf(rt: Runtime, id: string): Promise<Thread | null> {
+export async function threadOf(rt: Runtime, id: string): Promise<Thread | null> {
   try {
     return await rt.sdk.threads.get({ threadId: id });
   } catch (err) {
@@ -201,6 +209,7 @@ export async function locate(
     project: c.project,
     handles: c.handles,
     title: c.anchorTitle,
+    opened: c.opened?.thread,
   });
   if ("stop" in fit) {
     // The work's replacement thread gets the old one's place when it is attached.
@@ -212,7 +221,13 @@ export async function locate(
 }
 
 /** The only ordinary root among the candidates; with none, the only current work thread. */
-async function choose(rt: Runtime, key: string | null, f: From, c: CaseState, ids: string[]) {
+export async function choose(
+  rt: Runtime,
+  key: string | null,
+  f: From,
+  c: CaseState,
+  ids: string[],
+) {
   const sections = await briefSections(rt, f);
   const roots = transaction(rt.store.root, (j) => j.roots);
   const found: Found[] = [];
@@ -225,7 +240,7 @@ async function choose(rt: Runtime, key: string | null, f: From, c: CaseState, id
       ? { stop: "deleted" }
       : !c.handles?.length
         ? { stop: "username" }
-        : misfit(rt, f, t, { sections: own, handles: c.handles });
+        : misfit(rt, f, t, { sections: own, handles: c.handles, opened: c.opened?.thread });
     if ("stop" in fit || !t) {
       reasons.push({ thread: id, code: "stop" in fit ? fit.stop : "deleted" });
       continue;
@@ -258,7 +273,9 @@ export async function resolvePlace(
     key,
     f,
     c,
-    (c.candidates ?? []).filter((id) => id !== c.root),
+    [...(c.candidates ?? []), ...(c.opened?.thread ? [c.opened.thread] : [])].filter(
+      (id) => id !== c.root,
+    ),
   );
   if (fit.length === 1) return { kind: "bound", found: fit[0]! };
   if (fit.length > 1) return { kind: "several" };
@@ -342,29 +359,34 @@ export const emptyCase = (caseKey: string, section: string, sectionName: string)
   caseKey,
 });
 
-/** `bb agents routine case-bind`: the agent names the thread; every check stays the same. */
-export async function bindCase(
-  rt: Runtime,
-  slug: string,
-  a: { caseKey: string; thread: string; username?: string },
-) {
-  const root = rt.store.root;
-  const { key, c } = transaction(root, (j) => {
-    joinCase(j, a.caseKey, slug);
-    // `routine cases` shows an old record by the start of its key.
-    const short = Object.keys(j.cases).filter((k) => k.startsWith(a.caseKey));
-    const key =
-      findCase(j, a.caseKey) ?? (a.caseKey.length >= 8 && short.length === 1 ? short[0]! : null);
-    return { key, c: key ? structuredClone(j.cases[key]!) : null };
-  });
+/** The agent's own case by its key, or by the start of its journal key, as `routine cases` shows it. */
+export function ownedCase(rt: Runtime, j: Journal, slug: string, caseKey: string) {
+  joinCase(j, caseKey, slug);
+  const short = Object.keys(j.cases).filter((k) => k.startsWith(caseKey));
+  const key =
+    findCase(j, caseKey) ?? (caseKey.length >= 8 && short.length === 1 ? short[0]! : null);
+  const c = key ? j.cases[key]! : null;
   const from = c && ownerOf(rt, c);
   if (!key || !c || from?.slug !== slug) throw new Error("This agent has no such case.");
-  const refuse = (x: CaseState) => {
-    if (x.flight) throw new Error("An update is being delivered now. Try again after it ends.");
-    if (x.hold && !unbound(x)) throw new Error(x.hold);
-  };
-  refuse(c);
-  const name = a.username ? normHandle(a.username) : "";
+  return { key, c, from };
+}
+/** Nothing changes a case while an update is on its way, or while its outcome is unknown. */
+export function refuseBusy(c: CaseState) {
+  if (c.flight) throw new Error("An update is being delivered now. Try again after it ends.");
+  if (c.hold && !unbound(c)) throw new Error(c.hold);
+}
+/** The same, read: the updates of one event that wait twice are joined on the way. */
+export function readCase(rt: Runtime, slug: string, caseKey: string) {
+  return transaction(rt.store.root, (j) => {
+    const { key, c, from } = ownedCase(rt, j, slug, caseKey);
+    refuseBusy(c);
+    mergeTwins(j, key, c);
+    return { key, c: structuredClone(c), from };
+  });
+}
+/** Sets the client's @username on the case, or refuses one that is not its client's. */
+export async function nameClient(rt: Runtime, c: CaseState, username: string | undefined) {
+  const name = username ? normHandle(username) : "";
   if (c.handles?.length) {
     if (name && !c.handles.some((h) => normHandle(h) === name))
       throw new Error("This @username is not the case's client.");
@@ -376,6 +398,17 @@ export async function bindCase(
       throw new Error("The case's earlier thread names another client.");
     c.handles = [name];
   }
+}
+
+/** `bb agents routine case-bind`: the agent names the thread; every check stays the same. */
+export async function bindCase(
+  rt: Runtime,
+  slug: string,
+  a: { caseKey: string; thread: string; username?: string | undefined },
+) {
+  const root = rt.store.root;
+  const { key, c, from } = readCase(rt, slug, a.caseKey);
+  await nameClient(rt, c, a.username);
   c.candidates = [a.thread];
   const sections = await briefSections(rt, from);
   const t = await threadOf(rt, a.thread);
@@ -385,7 +418,7 @@ export async function bindCase(
   if (!found) throw new Error(`Not bound: ${STOP[reasons[0]?.code ?? "settings"].en}.`);
   return transaction(root, (j) => {
     const live = j.cases[key]!;
-    refuse(live);
+    refuseBusy(live);
     if (!bindPlaceOf(j, key, live, found.place)) throw new Error(`Not bound: ${STOP.taken.en}.`);
     live.handles = c.handles;
     live.candidates = [...new Set([a.thread, ...(live.candidates ?? [])])];
@@ -394,12 +427,38 @@ export async function bindCase(
   });
 }
 
+const cut = (text: string, max: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+};
 /** The cases of an agent, also with nothing waiting: their thread, how many updates wait, and why. */
 export function caseRows(rt: Runtime, slug: string) {
-  return transaction(rt.store.root, (j) =>
-    Object.entries(j.cases)
-      .filter(([, c]) => ownerOf(rt, c)?.slug === slug)
-      .map(([key, c]) => ({
+  return transaction(rt.store.root, (j) => {
+    const own = Object.entries(j.cases).filter(([, c]) => ownerOf(rt, c)?.slug === slug);
+    const eventKey = (f: Fact) => {
+      const event = eventOf(j, f);
+      return event ? keyFor(f.source, event, f.version) : null;
+    };
+    const held = new Map<string, Set<string>>();
+    for (const [key, c] of own)
+      for (const f of c.pending) {
+        const e = eventKey(f);
+        if (e) held.set(e, (held.get(e) ?? new Set()).add(key));
+      }
+    const shown = (f: Fact) => ({
+      id: f.id,
+      event: eventOf(j, f) ?? null,
+      version: f.version,
+      at: f.at ? new Date(f.at).toISOString() : null,
+      text: cut(f.original ?? f.text, 200),
+    });
+    return own.map(([key, c]) => {
+      const updates = c.pending.map((f) => ({
+        ...shown(f),
+        // One message in two cases is not joined: a chat may be about both, or a key is wrong.
+        alsoIn: [...(held.get(eventKey(f) ?? "") ?? [])].filter((k) => k !== key),
+      }));
+      return {
         key,
         caseKey: c.caseKey ?? null,
         thread: c.root || null,
@@ -407,12 +466,39 @@ export function caseRows(rt: Runtime, slug: string) {
         pending: c.pending.length,
         done: c.done.length,
         sending: !!c.flight,
+        /** Waits for a thread: somebody has to bind one, open one or take the updates out. */
+        unbound: c.pending.length > 0 && !c.flight && unbound(c),
+        gone: c.stop?.code === "archived" || c.stop?.code === "deleted",
         reason:
           c.hold === AMBIGUOUS
             ? "Several threads fit. Choose one with routine case-bind."
             : c.hold === NO_BINDING
               ? "No thread is bound yet."
               : (c.hold ?? (c.pending.length ? (c.wait ?? null) : null)),
-      })),
-  );
+        updates,
+        released: (c.released ?? []).map((r) => ({
+          ...shown(r.fact),
+          reason: r.reason,
+          releasedAt: new Date(r.at).toISOString(),
+          movedTo: r.movedTo ?? null,
+        })),
+      };
+    });
+  });
+}
+export const rowKey = (r: { caseKey: string | null; key: string }) =>
+  r.caseKey ?? r.key.slice(0, 12);
+/** AGT-572 (D1): the cases whose updates wait for a decision, for a run's brief. */
+export function waitingBrief(rt: Runtime, slug: string, max = 20): string[] {
+  if (!existsSync(caseFile(rt.store.root))) return [];
+  const rows = caseRows(rt, slug).filter((r) => r.unbound);
+  if (!rows.length) return [];
+  const list = rows
+    .slice(0, max)
+    .map((r) => `- ${rowKey(r)}: ${r.pending} waiting. ${r.reason ?? "No thread is bound yet."}`);
+  if (rows.length > max) list.push(`- and ${rows.length - max} more: \`bb agents routine cases\`.`);
+  return [
+    `Case updates that wait for a thread:\n${list.join("\n")}`,
+    `Decide on each of them in this run (\`bb agents routine cases ${slug} --json\` shows the updates). A fitting thread exists: \`bb agents routine case-bind\`. The case is active, its client and procedure are known and it has no thread: \`bb agents routine case-open ${slug} <case> --username <@client> --title "<title with @client>"\`; one client and one procedure have one thread. There is no case, or everything in the updates is done: \`bb agents routine case-release ${slug} <case> --reason no-case|handled|duplicate\`; \`case-restore\` brings them back once there is a case. The thread is archived or deleted: do not open another one, the case may have been closed on purpose; name it in one line of the report. Not clear: one line in the report. None of this fails the run.`,
+  ];
 }

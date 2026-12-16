@@ -20,6 +20,7 @@ import {
   keyFor,
   owed,
   retryMs,
+  settledIn,
   transaction,
   unbound,
 } from "./caseJournal.ts";
@@ -69,9 +70,10 @@ export type StepRecord = Need & {
   preparedBy?: string;
   /**
    * AGT-552: it could not run and left the queue; not a receipt, so no draft may rely on it.
-   * `by` (AGT-561): its check ended, a page file is gone, or no model may see the pages.
+   * `by` (AGT-561): its check ended, a page file is gone, or no model may see the pages;
+   * `release` (AGT-572): its update was taken out of the queue.
    */
-  dropped?: { reason: string; at: number; by?: "check" | "file" | "model" };
+  dropped?: { reason: string; at: number; by?: "check" | "file" | "model" | "release" };
   /** AGT-561 (D-132): the last word on this input, with its findings. No receipt, no new run. */
   insufficient?: { cause: Cause; reason: string; result: string; missing: string[]; at: number };
   /** Runs on this input that ended without a usable answer. */
@@ -127,6 +129,10 @@ const action = z
       .optional(),
   })
   .strict();
+type Event = { caseKey: string; source: string; event: string; version: string };
+export const eventKeyOf = (a: Event) => keyFor(a.source, a.event, a.version);
+export const stepId = (slug: string, a: Event, need: Pick<Need, "step" | "input">) =>
+  keyFor(slug, a.caseKey, eventKeyOf(a), need.step, need.input);
 export const runKey = (slug: string, t: Task) => keyFor(slug, t.routine!.id, t.routine!.run);
 export function register(
   j: Journal,
@@ -146,7 +152,7 @@ export function register(
   j.runs ??= {};
   const run = runKey(slug, t);
   j.runs[run] ??= {};
-  const event = keyFor(a.source, a.event, a.version);
+  const event = eventKeyOf(a);
   const route = a.local ? "local" : "thread";
   j.paths ??= {};
   const path = keyFor(slug, a.caseKey, event);
@@ -157,7 +163,7 @@ export function register(
   const ids = (a.steps ?? []).map((need) => {
     if (need.evidence && stepInput(need.evidence, need.files) !== need.input)
       throw new Error("Evidence does not match the registered input.");
-    const id = keyFor(slug, a.caseKey, event, need.step, need.input);
+    const id = stepId(slug, a, need);
     const prior = j.steps![id];
     if (prior && prior.route !== route)
       throw new Error("This step already belongs to a different delivery path.");
@@ -286,7 +292,9 @@ export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | nul
     const ids = new Set(Object.values(j.runs?.[run] ?? {}).flat());
     const steps = [...ids]
       .filter((id) => ended(j, id) && !aside.steps.has(id))
-      .map((id) => j.steps![id]!);
+      .map((id) => j.steps![id]!)
+      // Its update was taken out with a line of its own in the chat.
+      .filter((s) => s.dropped?.by !== "release");
     const drafts = steps.filter((s) => s.step === "draft").length;
     const checks = steps.filter((s) => s.step !== "draft");
     const causes = new Map<string, number>();
@@ -353,9 +361,7 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
     if (
       j.deliveries?.[run]?.some(
         ({ key, id }) =>
-          !aside.facts.has(id) &&
-          !j.cases[key]?.done.includes(id) &&
-          (!late || !!j.cases[key]?.hold),
+          !aside.facts.has(id) && !settledIn(j.cases[key], id) && (!late || !!j.cases[key]?.hold),
       )
     )
       return "Case thread has not confirmed processing.";
@@ -913,7 +919,7 @@ export function outstanding(rt: Runtime, slug: string, t: Task) {
       }));
     for (const { key, id } of j.deliveries?.[run] ?? []) {
       const c = j.cases[key];
-      if (c && !c.hold && !c.done.includes(id))
+      if (c && !c.hold && !settledIn(c, id))
         pending.push({ id, step: undefined, route: "thread", due: c.due || undefined });
     }
     return pending;

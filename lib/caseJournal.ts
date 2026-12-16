@@ -25,7 +25,23 @@ export type Fact = {
   original?: string;
   /** A turn on it ended early: "elsewhere" once the case moved, so the new thread learns of it. */
   begun?: "here" | "elsewhere";
+  /** When it was saved. */
+  at?: number;
 };
+/** AGT-572: an update taken out of the queue with its reason. Never counted as delivered. */
+export type Released = {
+  fact: Fact;
+  reason: ReleaseReason;
+  at: number;
+  /** Put back into the queue of this other case: the entry only remembers the event. */
+  movedTo?: string;
+};
+export const RELEASE = {
+  "no-case": { en: "they belong to no case yet", ru: "дела пока нет" },
+  handled: { en: "already handled", ru: "всё уже сделано" },
+  duplicate: { en: "duplicates", ru: "это дубли" },
+} as const;
+export type ReleaseReason = keyof typeof RELEASE;
 export type Destination = {
   provider: string;
   model: string;
@@ -76,6 +92,9 @@ export type CaseState = {
   handles?: string[];
   candidates?: string[];
   work?: CaseWork;
+  /** AGT-572: the thread the plugin opened for this case; the ticket is written before the thread. */
+  opened?: { ticket: string; at: number; thread?: string };
+  released?: Released[];
   /** No fitting thread: why, and the how-manieth time (one notice each). Clears by itself. */
   stop?: { code: StopCode; n: number };
   stops?: number;
@@ -145,7 +164,7 @@ export const unbound = (c: CaseState) =>
 export const recheckable = (c: CaseState, now: number) =>
   unbound(c) &&
   !c.flight &&
-  (!!c.root || !!c.candidates?.length) &&
+  (!!c.root || !!c.candidates?.length || !!c.opened?.thread) &&
   (c.checked ?? 0) + retryMs <= now;
 /** Ready for the next look: a send, its outcome, or a held case's recheck. */
 export const caseDue = (c: CaseState, now: number) =>
@@ -188,42 +207,130 @@ export function joinCase(j: Journal, caseKey: string, slug: string, now = Date.n
       if (f.begun) f.begun = "elsewhere";
     }
   keep.caseKey = caseKey;
-  // An event saved before the move and again after it waits once.
-  const seen = new Map<string, string>();
-  const twins = new Map<string, string>();
-  keep.pending = hits
-    .flatMap(([, c]) => c.pending)
-    .filter((f) => {
-      const same = [
-        keyFor(f.source, f.version, "text", f.original ?? f.text),
-        ...(f.event ? [keyFor(f.source, f.version, "event", f.event, ...(f.steps ?? []))] : []),
-      ];
-      const first = same.map((x) => seen.get(x)).find(Boolean);
-      for (const x of same) seen.set(x, first ?? f.id);
-      if (first) twins.set(f.id, first);
-      return !first;
-    });
+  keep.pending = hits.flatMap(([, c]) => c.pending);
+  keep.released = hits.flatMap(([, c]) => c.released ?? []);
+  if (!keep.released.length) delete keep.released;
+  const opened = keep.opened ?? gone.find(([, c]) => c.opened)?.[1].opened;
+  if (opened) keep.opened = opened;
   keep.done = [...new Set(hits.flatMap(([, c]) => c.done))];
   keep.history = [...new Set(hits.flatMap(([, c]) => c.history))];
   keep.aka = [
     ...new Set([...(keep.aka ?? []), ...gone.flatMap(([k, c]) => [k, ...(c.aka ?? [])])]),
   ];
-  for (const list of Object.values(j.deliveries ?? {}))
-    for (const d of list) d.id = twins.get(d.id) ?? d.id;
   for (const [k] of gone) {
     delete j.cases[k];
     for (const [anchor, owner] of Object.entries(j.roots)) if (owner === k) delete j.roots[anchor];
     for (const list of Object.values(j.deliveries ?? {}))
       for (const d of list) if (d.key === k) d.key = key;
   }
+  // An event saved before the move and again after it waits once.
+  mergeTwins(j, key, keep);
 }
-/** The fact as this case knows it: an event already taken by a joined record keeps its id. */
-export function knownFact(c: CaseState | undefined, key: string, make: (key: string) => Fact) {
-  for (const k of c?.aka ?? []) {
-    const f = make(k);
-    if (c!.done.includes(f.id) || c!.pending.some((x) => x.id === f.id)) return f;
+/** The source event of an update; one saved by an earlier version names it only in its steps. */
+export const eventOf = (j: Journal, f: Fact) =>
+  f.event ?? f.steps?.map((id) => j.steps?.[id]?.event).find(Boolean);
+export const factId = (key: string, e: { source: string; event: string; version: string }) =>
+  keyFor(key, e.source, e.event, e.version);
+export type Known = {
+  id: string;
+  as: "pending" | "sent" | "done" | "released";
+  /** The waiting update itself. */
+  fact?: Fact;
+};
+/**
+ * AGT-572 (B): what this case already holds of an event. One update is its source, event and
+ * version; its words and its steps do not make another. An id of an earlier version holds the
+ * steps too, so a delivered one is known only when it comes with the same steps.
+ */
+export function knownUpdate(
+  j: Journal,
+  key: string,
+  c: CaseState,
+  e: { source: string; event: string; version: string },
+  steps: string[] = [],
+): Known | null {
+  const ids = new Set(
+    [key, ...(c.aka ?? [])].flatMap((k) => [
+      factId(k, e),
+      keyFor(k, e.source, e.event, e.version, ...steps),
+    ]),
+  );
+  const same = (f: Fact) =>
+    ids.has(f.id) ||
+    (f.source === e.source && f.version === e.version && eventOf(j, f) === e.event);
+  const at = c.pending.findIndex(same);
+  if (at >= 0) {
+    const fact = c.pending[at]!;
+    const sent =
+      fact.id === c.flight?.fact ||
+      isResume(fact) ||
+      !!fact.begun ||
+      (at === 0 && !!c.hold && !unbound(c));
+    return { id: fact.id, as: sent ? "sent" : "pending", fact };
   }
-  return make(key);
+  const released = c.released?.find((r) => same(r.fact));
+  if (released) return { id: released.fact.id, as: "released" };
+  const done = c.done.find((id) => ids.has(id));
+  return done ? { id: done, as: "done" } : null;
+}
+/** The update reached its end for the run that saved it: delivered, or taken out with a reason. */
+export const settledIn = (c: CaseState | undefined, id: string) =>
+  !!c && (c.done.includes(id) || !!c.released?.some((r) => r.fact.id === id));
+/** A step nobody has begun: no run, no write, no receipt. */
+export const untouched = (s: StepRecord | undefined) =>
+  !!s && !s.receipt && !s.expected && !s.ticket && !s.busy;
+/** A step with saved evidence takes the place of one of its kind that has none. */
+export function mayReplace(j: Journal, old: string, evidence: string | undefined) {
+  const s = j.steps?.[old];
+  return !!evidence && untouched(s) && !s!.evidence;
+}
+/** `gone` is the same step as `next`: whoever waited for it waits for `next`. */
+export function replaceStep(j: Journal, gone: string, next: string) {
+  if (gone === next) return;
+  const swap = (ids: string[]) => [...new Set(ids.map((id) => (id === gone ? next : id)))];
+  for (const events of Object.values(j.runs ?? {}))
+    for (const [event, ids] of Object.entries(events))
+      if (ids.includes(gone)) events[event] = swap(ids);
+  for (const s of Object.values(j.steps ?? {}))
+    if (s.validators?.includes(gone)) s.validators = swap(s.validators);
+  delete j.steps?.[gone];
+}
+/**
+ * AGT-572 (B4): updates of one event that wait twice become one. The first keeps its words and
+ * its place; a kind of step it lacks, or holds without evidence, comes from the second.
+ */
+export function mergeTwins(j: Journal, key: string, c: CaseState) {
+  if (c.flight || (c.hold && !unbound(c))) return 0;
+  const seen = new Map<string, Fact>();
+  const twins = new Map<string, string>();
+  const kind = (id: string) => j.steps?.[id]?.step;
+  c.pending = c.pending.filter((f) => {
+    const event = eventOf(j, f);
+    const words = keyFor(f.source, f.version, "text", f.original ?? f.text);
+    const named = event ? keyFor(f.source, f.version, "event", event) : words;
+    // The words decide only where one of the two does not name its event.
+    const alike = seen.get(words);
+    const first = seen.get(named) ?? (alike && !(event && eventOf(j, alike)) ? alike : undefined);
+    for (const x of [words, named]) if (!seen.has(x)) seen.set(x, first ?? f);
+    if (!first) return true;
+    for (const id of f.steps ?? []) {
+      const held = first.steps ?? [];
+      if (held.includes(id)) continue;
+      const own = held.find((x) => kind(x) === kind(id));
+      if (own === undefined) first.steps = [...held, id];
+      else if (mayReplace(j, own, j.steps?.[id]?.evidence)) {
+        first.steps = held.map((x) => (x === own ? id : x));
+        replaceStep(j, own, id);
+      } else if (untouched(j.steps?.[id])) replaceStep(j, id, own);
+      else first.steps = [...held, id];
+    }
+    if (f.begun) first.begun ??= f.begun;
+    twins.set(f.id, first.id);
+    return false;
+  });
+  for (const list of Object.values(j.deliveries ?? {}))
+    for (const d of list) if (d.key === key) d.id = twins.get(d.id) ?? d.id;
+  return twins.size;
 }
 /** A step that ended with no receipt: it could not run, or its material was not enough (AGT-561). */
 export const ended = (j: Journal, id: string) => {
@@ -276,44 +383,32 @@ export function transaction<T>(root: string, fn: (j: Journal) => T) {
     db.close();
   }
 }
-/** One fact into the case's queue. */
-export function addFact(j: Journal, key: string, c: CaseState, fact: Fact, run?: string) {
-  if (run) {
-    j.deliveries ??= {};
-    j.deliveries[run] ??= [];
-    if (!j.deliveries[run].some((x) => x.id === fact.id))
-      j.deliveries[run].push({ key, id: fact.id });
-  }
-  c.from = { slug: fact.slug, routine: fact.routine, probe: fact.probe };
-  // A dropped step registered again with its evidence is owed again.
-  const open = (fact.steps ?? []).filter((id) => owed(j, id));
-  if (c.done.includes(fact.id) && !open.length) return "confirmed";
-  const queued = c.pending.find((x) => x.id === fact.id);
-  if (!queued) c.pending.push(fact);
-  else if (open.length) queued.steps = open;
-  return c.hold ? "review" : "saved";
+/** The run that saved an update waits for it under the id the case knows it by. */
+export function noteDelivery(j: Journal, run: string, key: string, id: string) {
+  j.deliveries ??= {};
+  j.deliveries[run] ??= [];
+  if (!j.deliveries[run].some((x) => x.id === id)) j.deliveries[run].push({ key, id });
 }
-export function enqueue(root: string, key: string, initial: CaseState, fact: Fact, run?: string) {
-  return transaction(root, (j) => {
-    const c = j.cases[key] ?? initial;
-    j.cases[key] = c;
-    c.caseKey ??= initial.caseKey;
-    const anchor = keyFor(initial.project, initial.root);
-    if (
-      !initial.root ||
-      (j.roots[anchor] && j.roots[anchor] !== key) ||
-      c.root !== initial.root ||
-      c.env !== initial.env ||
-      c.host !== initial.host ||
-      (!c.handles && c.anchorTitle !== initial.anchorTitle) ||
-      c.section !== initial.section ||
-      c.mode !== initial.mode
-    )
-      c.hold = AMBIGUOUS;
-    else j.roots[anchor] = key;
-    if (initial.hold) c.hold = initial.hold;
-    return addFact(j, key, c, fact, run);
-  });
+/** The old handover form names the thread itself: an unfit or another one is held for a choice. */
+export function placeNamed(j: Journal, key: string, initial: CaseState) {
+  const c = j.cases[key] ?? initial;
+  j.cases[key] = c;
+  c.caseKey ??= initial.caseKey;
+  const anchor = keyFor(initial.project, initial.root);
+  if (
+    !initial.root ||
+    (j.roots[anchor] && j.roots[anchor] !== key) ||
+    c.root !== initial.root ||
+    c.env !== initial.env ||
+    c.host !== initial.host ||
+    (!c.handles && c.anchorTitle !== initial.anchorTitle) ||
+    c.section !== initial.section ||
+    c.mode !== initial.mode
+  )
+    c.hold = AMBIGUOUS;
+  else j.roots[anchor] = key;
+  if (initial.hold) c.hold = initial.hold;
+  return c;
 }
 /**
  * AGT-552: a check sent to a case thread runs only on its saved evidence. Without it

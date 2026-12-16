@@ -17,21 +17,26 @@ import { checkPages, pageFile } from "./caseFiles.ts";
 import {
   AMBIGUOUS,
   acquire,
-  addFact,
   type CaseState,
   caseDue,
   caseFile,
   type Destination,
   defer,
   dropImpossible,
-  enqueue,
   type Fact,
   type Flight,
+  factId,
   findCase,
+  type Journal,
   joinCase,
   keyFor,
-  knownFact,
+  knownUpdate,
+  mayReplace,
   NO_BINDING,
+  noteDelivery,
+  owed,
+  placeNamed,
+  replaceStep,
   resumeLater,
   retryMs,
   STOP,
@@ -41,7 +46,7 @@ import {
   update,
 } from "./caseJournal.ts";
 import { caseCandidate, denial, observe, resetDate, resource, timed } from "./caseQuota.ts";
-import { openProblem, register, runKey } from "./caseSteps.ts";
+import { eventKeyOf, openProblem, register, runKey, stepId } from "./caseSteps.ts";
 import { reconcileWork, sendToWork, workDispatch } from "./caseWork.ts";
 import { outsideThreadCircle } from "./circles.ts";
 import { chainAfter } from "./fallback.ts";
@@ -226,32 +231,37 @@ export async function saveCaseFact(
     throw new Error("A local event needs its required steps or a reason.");
   for (const need of a.steps ?? [])
     if (need.files) need.files = await checkPages(rt, t.threadId, need.files);
-  const steps = transaction(rt.store.root, (j) => register(j, slug, t, a, r.scopeHash));
-  if (a.local) return { state: "local", steps, action: "none" };
-  const env = thread?.environmentId
+  if (a.local) {
+    const steps = transaction(rt.store.root, (j) => register(j, slug, t, a, r.scopeHash));
+    return { state: "local", steps, action: "none" };
+  }
+  // AGT-572 (C4): no thread is named, so nothing is saved: the event is the run's own.
+  if (!thread) return { state: "none", action: "none", reasons: [] };
+  const env = thread.environmentId
     ? await rt.sdk.environments.get({ environmentId: thread.environmentId })
     : null;
-  const opts = thread
-    ? await rt.sdk.threads.defaultExecutionOptions({ threadId: thread.id })
-    : null;
-  const { key, f } = transaction(rt.store.root, (j) => {
+  const opts = await rt.sdk.threads.defaultExecutionOptions({ threadId: thread.id });
+  const key = transaction(rt.store.root, (j) => {
     joinCase(j, a.caseKey, slug);
-    const key = findCase(j, a.caseKey, project) ?? keyFor(project, a.caseKey);
-    return { key, f: knownFact(j.cases[key], key, (k) => factOf(k, slug, t, a, r, steps, proof)) };
+    return findCase(j, a.caseKey, project) ?? keyFor(project, a.caseKey);
   });
   const c: CaseState = {
     ...emptyCase(a.caseKey, a.section, section.name),
     project,
-    root: thread?.id ?? "",
-    anchorTitle: keyFor(thread?.title ?? ""),
-    env: thread?.environmentId ?? "",
+    root: thread.id,
+    anchorTitle: keyFor(thread.title ?? ""),
+    env: thread.environmentId ?? "",
     host: env?.hostId ?? "",
     mode: opts?.permissionMode ?? "accept-edits",
   };
   if (!env?.hostId || !opts) c.hold = NO_BINDING;
-  if (!caseAllowed(rt, c, f, c.root))
+  if (!caseAllowed(rt, c, factOf(key, slug, t, a, r, [], proof), c.root))
     c.hold = "Case destination is outside this routine's approved scope.";
-  const state = enqueue(rt.store.root, key, c, f, runKey(slug, t));
+  const state = transaction(rt.store.root, (j) => {
+    if (j.cases[key] && released(j, key, slug, t, a)) return "held";
+    placeNamed(j, key, c);
+    return take(j, key, slug, t, a, r, proof);
+  });
   if (state === "review") await holdNotice(rt, slug, key);
   return { state };
 }
@@ -266,7 +276,8 @@ function factOf(
   proof: Pick<Fact, "probeScope" | "triggerRev">,
 ): Fact {
   return {
-    id: keyFor(key, a.source, a.event, a.version, ...steps),
+    id: factId(key, a),
+    at: Date.now(),
     steps,
     slug,
     routine: r.id,
@@ -281,6 +292,85 @@ function factOf(
     version: a.version,
   };
 }
+/** An update this case let go: the event is settled for the run, and nothing is registered. */
+function released(j: Journal, key: string, slug: string, t: Task, a: Handover) {
+  const known = knownUpdate(j, key, j.cases[key]!, a);
+  if (known?.as !== "released") return false;
+  j.runs ??= {};
+  const run = runKey(slug, t);
+  j.runs[run] ??= {};
+  j.runs[run][eventKeyOf(a)] ??= [];
+  return true;
+}
+/**
+ * One event into the case's queue. AGT-572 (B): an event the case already holds is looked for
+ * before any step is registered. One that waits gets only the kinds of step it lacks, or the
+ * evidence it lacks; one sent or delivered gets nothing new, but for a step that left the
+ * queue and comes back with its evidence.
+ */
+function take(
+  j: Journal,
+  key: string,
+  slug: string,
+  t: Task,
+  a: Handover,
+  r: { id: string; scopeHash: string },
+  proof: Pick<Fact, "probeScope" | "triggerRev">,
+) {
+  const c = j.cases[key]!;
+  const run = runKey(slug, t);
+  const event = eventKeyOf(a);
+  const needs = a.steps ?? [];
+  const idOf = (need: (typeof needs)[number]) => stepId(slug, a, need);
+  const known = knownUpdate(j, key, c, a, needs.map(idOf));
+  const state = () => (c.hold ? "review" : "saved");
+  c.from = { slug, routine: r.id, probe: !!t.routine?.probe };
+  if (!known) {
+    const steps = register(j, slug, t, a, r.scopeHash);
+    const fact = factOf(key, slug, t, a, r, steps, proof);
+    noteDelivery(j, run, key, fact.id);
+    c.pending.push(fact);
+    return state();
+  }
+  noteDelivery(j, run, key, known.id);
+  const fact = known.fact;
+  const path = keyFor(slug, a.caseKey, event);
+  const held =
+    fact?.steps ??
+    Object.entries(j.steps ?? {}).flatMap(([id, s]) =>
+      s.path === path && !owed(j, id) ? [id] : [],
+    );
+  const kindOf = (need: (typeof needs)[number]) =>
+    held.find((id) => j.steps?.[id]?.step === need.step);
+  const wanted = needs.filter((need) => {
+    const id = idOf(need);
+    if (known.as !== "pending") return !!need.evidence && !!j.steps?.[id]?.dropped;
+    const own = kindOf(need);
+    return !own || own === id || mayReplace(j, own, need.evidence);
+  });
+  j.runs ??= {};
+  j.runs[run] ??= {};
+  j.runs[run][event] = [...held];
+  if (wanted.length) {
+    const old = wanted.map((need) => [kindOf(need), idOf(need)] as const);
+    const open = register(j, slug, t, { ...a, steps: wanted }, r.scopeHash).filter((id) =>
+      owed(j, id),
+    );
+    if (fact) {
+      for (const [gone, next] of old)
+        if (known.as === "pending" && gone && gone !== next) {
+          fact.steps = fact.steps?.filter((id) => id !== gone);
+          replaceStep(j, gone, next);
+        }
+      fact.steps = [...new Set([...(fact.steps ?? []), ...open])];
+      j.runs[run][event] = [...fact.steps];
+    } else if (open.length)
+      c.pending.push({ ...factOf(key, slug, t, a, r, open, proof), id: known.id });
+    else return "confirmed";
+    return state();
+  }
+  return fact ? state() : "confirmed";
+}
 async function saveByCandidates(
   rt: Runtime,
   slug: string,
@@ -294,8 +384,12 @@ async function saveByCandidates(
   const known = transaction(root, (j) => {
     joinCase(j, a.caseKey, slug);
     const key = findCase(j, a.caseKey);
-    return key ? { key, c: structuredClone(j.cases[key]!) } : null;
+    if (!key) return null;
+    if (released(j, key, slug, t, a)) return "held";
+    const c = structuredClone(j.cases[key]!);
+    return { key, c, waits: !!knownUpdate(j, key, c, a)?.fact };
   });
+  if (known === "held") return { state: "held" };
   const c = known?.c ?? emptyCase(a.caseKey, a.section, sectionName);
   c.handles = a.handles;
   c.candidates = a.candidates;
@@ -304,13 +398,17 @@ async function saveByCandidates(
     c.sectionName = sectionName;
   }
   const from = { slug, routine: r.id, probe: !!t.routine?.probe };
-  const at: Outcome | null = c.flight ? null : await resolvePlace(rt, known?.key ?? null, c, from);
-  if (!c.root && at?.kind === "stop")
-    return {
-      state: "none",
-      action: "none",
-      reasons: at.reasons.map((x) => ({ thread: x.thread, reason: STOP[x.code].en })),
-    };
+  let at: Outcome | null = c.flight ? null : await resolvePlace(rt, known?.key ?? null, c, from);
+  if (!c.root && at?.kind === "stop") {
+    // An event that already waits in this case stays there, with the reason it has.
+    if (!known?.waits)
+      return {
+        state: "none",
+        action: "none",
+        reasons: at.reasons.map((x) => ({ thread: x.thread, reason: STOP[x.code].en })),
+      };
+    at = null;
+  }
   // Several threads and no case yet: the first one's project only names the new record.
   const project =
     c.project ||
@@ -321,15 +419,13 @@ async function saveByCandidates(
   for (const need of a.steps ?? [])
     if (need.files) need.files = await checkPages(rt, t.threadId!, need.files);
   const state = transaction(root, (j) => {
-    const steps = register(j, slug, t, a, r.scopeHash);
     const live = j.cases[key] ?? { ...c, project };
     j.cases[key] = live;
     live.caseKey = a.caseKey;
     live.handles = a.handles;
     live.candidates = a.candidates;
     if (at) applyPlace(j, key, live, at);
-    const f = knownFact(live, key, (k) => factOf(k, slug, t, a, r, steps, proof));
-    return addFact(j, key, live, f, runKey(slug, t));
+    return take(j, key, slug, t, a, r, proof);
   });
   if (state === "review") await holdNotice(rt, slug, key);
   return { state };
@@ -355,7 +451,9 @@ async function holdNotice(rt: Runtime, slug: string, key: string) {
               ? ru
                 ? "Обновления по делу сохранены: ему подходят несколько тредов. Выберите один командой `bb agents routine case-bind`."
                 : "Case updates are saved: several threads fit the case. Choose one with `bb agents routine case-bind`."
-              : "A case update is saved for review. Check its thread binding and approved destinations."
+              : ru
+                ? `Обновления по делу ждут (${c.pending.length}): у дела нет постоянного треда. Следующий прогон решит, открыть его или снять обновления.`
+                : `Case updates wait (${c.pending.length}): the case has no permanent thread. The next run decides whether to open one or to take the updates out.`
             : c.hold,
           eventKey: `case-hold:${key}`,
         }),

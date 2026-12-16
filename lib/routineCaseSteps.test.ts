@@ -1,6 +1,6 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { saveCaseFact } from "./caseDelivery.ts";
-import { transaction } from "./caseJournal.ts";
+import { NO_BINDING, transaction } from "./caseJournal.ts";
 import { caseProblem, caseStep } from "./caseSteps.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { sha256 } from "./ids.ts";
@@ -603,12 +603,22 @@ const caseKeyOf = async () =>
 
 test("an update with no permanent thread neither fails the run nor keeps it waiting", async () => {
   const w = await setup();
-  const out = await saveCaseFact(w.rt, "s", w.t, {
-    ...approved,
-    local: false,
-    steps: [need("extract"), need("validate")],
+  const steps = [need("extract"), need("validate")];
+  // The old form with no thread saves nothing: the event is the run's own (AGT-572).
+  const none = await saveCaseFact(w.rt, "s", w.t, { ...approved, local: false, steps });
+  expect(none).toMatchObject({ state: "none", action: "none" });
+  expect(transaction(w.rt.store.root, (j) => [j.cases, j.paths ?? {}, j.steps ?? {}])).toEqual([
+    {},
+    {},
+    {},
+  ]);
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps });
+  // A record of an earlier version: saved with no thread.
+  transaction(w.rt.store.root, (j) => {
+    const c = Object.values(j.cases)[0]!;
+    c.root = "";
+    c.hold = NO_BINDING;
   });
-  expect(out.state).toBe("review");
   expect(caseProblem(w.rt, "s", w.t)).toBeNull();
   reply(w.rt, "done");
   await w.rt.processThread("s", "worker");

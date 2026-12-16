@@ -44,7 +44,13 @@ export async function caseWorld() {
   ];
   const metadata: { threadId: string; metadata: Record<string, unknown> }[] = [];
   /** What a sent message does: a whole turn, nothing yet, or an error. */
-  const on = { send: "answer" as "answer" | "silent" | "limit" | "refuse", blocked: "" };
+  const on = {
+    send: "answer" as "answer" | "silent" | "limit" | "refuse",
+    blocked: "",
+    /** AGT-572: how BB answers the opening of a case's thread. */
+    open: "ok" as "ok" | "lost" | "refuse" | "no environment",
+  };
+  const spawns: Record<string, unknown>[] = [];
   let turns = 0;
   const add = (id: string, patch: Partial<FakeThread> = {}) => {
     const t: FakeThread = {
@@ -130,6 +136,10 @@ export async function caseWorld() {
       update: async ({ threadId, ...patch }: { threadId: string } & Partial<FakeThread>) =>
         Object.assign(threads.get(threadId)!, patch),
       stop: async () => ({}),
+      list: async (a: { sectionId?: string; archived?: boolean; offset?: number }) =>
+        [...threads.values()]
+          .filter((t) => t.sectionId === a.sectionId && !!t.archivedAt === !!a.archived)
+          .slice(a.offset ?? 0),
       defaultExecutionOptions: async ({ threadId }: { threadId: string }) => ({
         model: threads.get(threadId)?.providerId === "second" ? "two" : "one",
         permissionMode: threads.get(threadId)?.mode,
@@ -147,8 +157,31 @@ export async function caseWorld() {
         input: Input;
         pluginMetadata: Record<string, unknown>;
         title: string;
+        sectionId: string;
+        projectId: string;
+        visibility: string;
+        permissionMode: string;
       }) => {
+        // BB's own rule: a thread starts with a message.
+        if (!a.input.length) throw Object.assign(new Error("empty input"), { status: 400 });
         const id = `thr_new${threads.size}`;
+        if (a.pluginMetadata.role === "case-root") {
+          if (on.open === "refuse") throw Object.assign(new Error("refused"), { status: 422 });
+          spawns.push(a);
+          add(id, {
+            originPluginId: "agents",
+            title: a.title,
+            sectionId: a.sectionId,
+            projectId: a.projectId,
+            visibility: a.visibility,
+            mode: a.permissionMode,
+            environmentId: on.open === "no environment" ? "" : "env",
+          });
+          metadata.push({ threadId: id, metadata: a.pluginMetadata });
+          turn(id, a.input);
+          if (on.open === "lost") throw new Error("socket hang up");
+          return { id };
+        }
         add(id, { providerId: "second", originPluginId: "agents", title: a.title });
         metadata.push({ threadId: id, metadata: a.pluginMetadata });
         sends.push({ thread: id, text: a.input.map((i) => i.text ?? "").join("\n") });
@@ -299,6 +332,7 @@ export async function caseWorld() {
     threads,
     rows,
     sends,
+    spawns,
     decisions,
     envs,
     sections,

@@ -940,6 +940,8 @@ export interface NoticeEntry extends ChatBase {
   kind: "notice";
   level: "info" | "error";
   text: string;
+  /** AGT-572: what the line is about, folded under it. */
+  details?: string;
   action?: "retry-front-desk" | "open-front-desk-interaction" | "send-anyway" | "routine-edit";
   /** With action "routine-edit": the routine and its proposal (Routine.pendingEdit.proposedAt). */
   routineId?: string;

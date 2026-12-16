@@ -1948,7 +1948,16 @@ function Notice({
         className="size-3.5 shrink-0"
       />
       <span className="min-w-[12rem] flex-1 break-words [overflow-wrap:anywhere]">
-        {entry.settled ? `${entry.text.replace(/\.$/, "")}: answered.` : entry.text}
+        {entry.details ? (
+          <details>
+            <summary className="cursor-pointer">{entry.text}</summary>
+            <div className="mt-1 whitespace-pre-wrap">{entry.details}</div>
+          </details>
+        ) : entry.settled ? (
+          `${entry.text.replace(/\.$/, "")}: answered.`
+        ) : (
+          entry.text
+        )}
       </span>
       {copy ? (
         <Button size="sm" variant="ghost" asChild>
