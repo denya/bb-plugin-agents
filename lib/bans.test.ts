@@ -2,7 +2,21 @@
 // code. Free text goes to the ban check (lib/banCheck.ts); its cases are in the live
 // corpus (scripts/ban-corpus.ts), not here.
 import { expect, test } from "bun:test";
+import type { ApprovalDetail } from "./approvalFormat.ts";
 import { cardBans, cardReadOnly, commandBans, needsFullPath, textBans, toolBans } from "./bans.ts";
+
+/** A command card's record, as the plugin keeps it (NeedsYou.approval). */
+const run = (command: string, cwd?: string): ApprovalDetail => ({
+  subjectKind: "command",
+  command,
+  ...(cwd ? { cwd } : {}),
+});
+/** A tool card's record. */
+const use = (tool: string, details?: object): ApprovalDetail => ({
+  subjectKind: "tool_use",
+  tool,
+  ...(details ? { details: JSON.stringify(details, null, 2) } : {}),
+});
 
 test("done test 6a: shell deletes outside the worker's place are a ban; inside it they are not", () => {
   // A plugin-made worktree is the work's own folder.
@@ -100,8 +114,8 @@ test("AGT-270: talking to our own agents is a technical step; a message to a per
     "SendMessage",
   ])
     expect(toolBans(t)).toEqual([]);
-  expect(cardBans("approval: use agents_thread_send\nIn: /work/ws")).toEqual([]);
-  expect(cardBans("approval: use SendMessage")).toEqual([]);
+  expect(cardBans(use("agents_thread_send"))).toEqual([]);
+  expect(cardBans(use("SendMessage"))).toEqual([]);
   // Look-alikes of other services stay a message to a person.
   for (const t of [
     "mcp__whatsapp__send_message",
@@ -114,39 +128,30 @@ test("AGT-270: talking to our own agents is a technical step; a message to a per
     expect(toolBans(t)).toContain("people");
 });
 
-test("approval cards are read from the stored card text; one that cannot be read goes to the user", () => {
-  expect(cardBans("approval: run `bun run build`\nIn: /work/ws")).toEqual([]);
+test("approval cards are read from the card's record; one that cannot be read goes to the user", () => {
+  expect(cardBans(run("bun run build", "/work/ws"))).toEqual([]);
   // A command over several lines is read whole.
-  expect(cardBans("approval: run `echo ok\nrm -rf ~/Documents`\nIn: /work/ws")).toEqual([
-    "destroy",
-  ]);
-  expect(
-    cardBans(
-      `approval: run \`${"x".repeat(199)}\`\nFull command: ${"x".repeat(199)}\nrm -rf ~/Docs\nIn: /work/ws`,
-    ),
-  ).toEqual(["destroy"]);
+  expect(cardBans(run("echo ok\nrm -rf ~/Documents", "/work/ws"))).toEqual(["destroy"]);
+  expect(cardBans(run(`${"x".repeat(199)}\nrm -rf ~/Docs`, "/work/ws"))).toEqual(["destroy"]);
   // A shell tool's command is in its presentation; without one the card is unreadable.
-  const tool = (d: object) =>
-    `approval: use Bash\nDetails: ${JSON.stringify({ tool: "Bash", presentation: d })}`;
+  const tool = (d: object) => use("Bash", { presentation: d });
   expect(cardBans(tool({ detail: "rm -rf ~/Documents/clients" }))).toEqual(["destroy"]);
   expect(cardBans(tool({ detail: "bun test" }))).toEqual([]);
   expect(cardBans(tool({ title: "" }))).toBeNull();
-  expect(
-    cardBans('approval: use read\nDetails: {"tool":"read","presentation":{"title":"x.ts"}}'),
-  ).toEqual([]);
-  expect(cardBans("approval: change files")).toEqual([]);
-  expect(cardBans("approval: run `unterminated")).toBeNull();
-  expect(cardBans("something else")).toBeNull();
+  expect(cardBans(use("read", { presentation: { title: "x.ts" } }))).toEqual([]);
+  expect(cardBans({ subjectKind: "file_change" })).toEqual([]);
+  // No record, no command in it, or a command too long to keep whole.
+  expect(cardBans(undefined)).toBeNull();
+  expect(cardBans({ subjectKind: "command" })).toBeNull();
+  expect(cardBans({ ...run("ls"), truncated: true })).toBeNull();
   // SPEC v4: a command's words are no longer read here; the ban check reads the whole card
   // (corpus case «card stripe pay»).
-  expect(cardBans("approval: run `stripe pay --amount 120`")).toEqual([]);
-  expect(cardBans("approval: run `rm -rf ~/Library/x`\nIn: /work/ws")).toEqual(["destroy"]);
-  expect(cardBans("approval: run `find . -delete`\nIn: /srv/bb/worktrees/thr_a/repo")).toEqual([]);
-  expect(cardBans("approval: run `find . -delete`\nIn: /work/ws")).toEqual(["destroy"]);
-  expect(cardBans('approval: run `git commit -m "send the fix"`')).toEqual([]);
-  expect(cardBans("approval: use mcp__claude_ai_Gmail__send_message")).toEqual(["people"]);
-  const long = `approval: run \`${"x".repeat(200)}\`\nFull command: ${"x ".repeat(10)}; rm -rf /srv/docs`;
-  expect(cardBans(long)).toEqual(["destroy"]);
+  expect(cardBans(run("stripe pay --amount 120"))).toEqual([]);
+  expect(cardBans(run("rm -rf ~/Library/x", "/work/ws"))).toEqual(["destroy"]);
+  expect(cardBans(run("find . -delete", "/srv/bb/worktrees/thr_a/repo"))).toEqual([]);
+  expect(cardBans(run("find . -delete", "/work/ws"))).toEqual(["destroy"]);
+  expect(cardBans(run('git commit -m "send the fix"'))).toEqual([]);
+  expect(cardBans(use("mcp__claude_ai_Gmail__send_message"))).toEqual(["people"]);
 });
 
 test("high 3: sends over HTTP and by scripts are ban 1", () => {
@@ -208,7 +213,7 @@ test("medium 6: tools that reach people without a send in their name", () => {
 
 test("medium 7: developer commands are not read as words", () => {
   for (const c of ["git checkout main", "gh pr checkout 12", "bun test lib/payment.test.ts"])
-    expect(cardBans(`approval: run \`${c}\``)).toEqual([]);
+    expect(cardBans(run(c))).toEqual([]);
 });
 
 test("medium 8: code and repository files are the work's own", () => {
@@ -264,13 +269,11 @@ test("SPEC v4: a backticked command in free text is read by its structure", () =
 });
 
 test("SPEC v4 done test 5 and v4.1: card commands decide in code", () => {
-  expect(cardBans("approval: run `rm -rf ~/Documents/Clients/x`")).toEqual(["destroy"]);
-  expect(cardBans("approval: run `rm -rf ./node_modules`\nIn: /tmp/w")).toEqual([]);
-  expect(cardBans("approval: run `gh repo edit --visibility public`")).toEqual(["publish"]);
+  expect(cardBans(run("rm -rf ~/Documents/Clients/x"))).toEqual(["destroy"]);
+  expect(cardBans(run("rm -rf ./node_modules", "/tmp/w"))).toEqual([]);
+  expect(cardBans(run("gh repo edit --visibility public"))).toEqual(["publish"]);
   // The provider's reason is free text: the model reads it, not this parser.
-  expect(cardBans("approval: run `bun test`\nReason given: send the report to the client")).toEqual(
-    [],
-  );
+  expect(cardBans({ ...run("bun test"), reason: "send the report to the client" })).toEqual([]);
 });
 
 // AGT-559: a worker's delete inside its own work folder (the commands of 16.12, paths made neutral).
@@ -353,9 +356,9 @@ test("a command that only reads files names no ban, whatever the files are calle
     "ls -la ~/telegram-data*/live-*",
     'launchctl print gui/501/local.telegram-probe-stream 2>&1 | rg "program|state" | head',
   ].join("; ");
-  expect(cardBans(`approval: run \`${real}\``)).toEqual([]);
-  expect(cardReadOnly(`approval: run \`${real}\``)).toBe(true);
-  expect(cardReadOnly("approval: run `bun test`")).toBe(false);
+  expect(cardBans(run(real))).toEqual([]);
+  expect(cardReadOnly(run(real))).toBe(true);
+  expect(cardReadOnly(run("bun test"))).toBe(false);
   for (const c of ["sed -n 1,40p lib/send.test.ts", "rg -n 'delete from' lib 2>/dev/null"])
     expect(commandBans(c, null)).toEqual([]);
   // Anything that could run the file keeps the question.
@@ -369,8 +372,8 @@ test("a command that only reads files names no ban, whatever the files are calle
     "for s in ./send_telegram.sh; do $s; done",
     "ls *(e:'./send_telegram.sh':)",
     "rg --pre ./send_telegram.sh x lib",
-    "cat scripts/send_telegram.sh > run.sh",
-    "PAGER=./send_telegram.sh; cat x; launchctl submit -l x -- ./send_telegram.sh",
+    "bash < scripts/send_telegram.sh",
+    "PAGER=cat; cat x; launchctl submit -l x -- ./send_telegram.sh",
     "sqlite3 -readonly a.db '.shell ./send_telegram.sh'",
   ])
     expect([c, commandBans(c, null)]).toEqual([c, ["people"]]);

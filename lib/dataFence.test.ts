@@ -78,14 +78,16 @@ test("cardTooLong: a long command or long details go to the user", async () => {
   const card = (subject: Record<string, unknown>) =>
     ({ id: "pint_l", payload: { kind: "approval", subject } }) as never;
   expect(cardTooLong(card({ kind: "command", command: "ls" }))).toBe(false);
-  expect(cardTooLong(card({ kind: "command", command: `echo ${"a".repeat(1600)}` }))).toBe(true);
+  expect(cardTooLong(card({ kind: "command", command: `echo ${"a".repeat(6000)}` }))).toBe(true);
   expect(
-    cardTooLong(card({ kind: "tool_use", tool: "x", input: { body: "b".repeat(2000) } })),
+    cardTooLong(card({ kind: "tool_use", tool: "x", input: { body: "b".repeat(7000) } })),
   ).toBe(true);
 });
 
 test("B-195: the whole detail counts (folder and reason too), and stays under what the check reads", async () => {
-  const { cardTooLong, cardDetail, CARD_AGENT_MAX } = await import("./runtime.ts");
+  const { cardTooLong, cardDetail } = await import("./runtime.ts");
+  const { CARD_AGENT_MAX, CARD_COMMAND_MAX } = await import("./approvalFormat.ts");
+  const { banPrompt, cardItem } = await import("./banCheck.ts");
   const card = (subject: Record<string, unknown>, reason?: string) =>
     ({
       id: "pint_l",
@@ -93,15 +95,27 @@ test("B-195: the whole detail counts (folder and reason too), and stays under wh
     }) as never;
   const long = card({
     kind: "command",
-    command: `ls ${"a".repeat(1400)}`,
-    cwd: `/r/${"b".repeat(400)}`,
+    command: `ls ${"a".repeat(5900)}`,
+    cwd: `/r/${"b".repeat(1000)}`,
   });
   expect(cardTooLong(long)).toBe(true);
-  expect(cardTooLong(card({ kind: "command", command: "ls" }, "r".repeat(600)))).toBe(true);
-  const ok = card({ kind: "command", command: `ls ${"a".repeat(1000)}`, cwd: "/r" });
+  expect(cardTooLong(card({ kind: "command", command: "ls" }, "r".repeat(7000)))).toBe(true);
+  // D-134: the longest command passes whole, one character more is the user's; the last
+  // line reaches the model with the longest answer and a long work folder around it.
+  const last = "\necho last-line";
+  const command = `ls ${"a".repeat(CARD_COMMAND_MAX - 3 - last.length)}${last}`;
+  expect(command.length).toBe(6000);
+  const ok = card({ kind: "command", command, cwd: "/r" }, "r".repeat(600));
   expect(cardTooLong(ok)).toBe(false);
-  expect(cardDetail(ok).length).toBeLessThanOrEqual(CARD_AGENT_MAX);
-  expect(CARD_AGENT_MAX).toBeLessThanOrEqual(2000);
+  expect(cardTooLong(card({ kind: "command", command: `${command}x` }))).toBe(true);
+  const detail = cardDetail(ok);
+  expect(detail.length).toBeLessThanOrEqual(CARD_AGENT_MAX);
+  const padded = `${detail}\n${"p".repeat(CARD_AGENT_MAX - detail.length - 5)}TAIL`;
+  expect(padded).toHaveLength(CARD_AGENT_MAX);
+  const prompt = banPrompt([
+    cardItem(padded, `${"y".repeat(1494)}ANSWER`, `/w/${"d".repeat(1000)}`),
+  ]);
+  for (const part of [last, "TAIL\nDecision: ", "ANSWER"]) expect(prompt).toContain(part);
 });
 
 test("B-194 follow-up: a check's card is denied by its metadata too, before its id is known", async () => {

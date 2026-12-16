@@ -167,7 +167,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-563 (D-130): +24 for a case's current thread: which thread fits and why not, each
 // change of it (renamed, moved, hidden, archived, replaced), rebinding, delivery into work, joined records.
 // AGT-560: +1 for the attachment type from the live stream to the decision, once.
-const TEST_CEILING = 2087;
+// AGT-559 (D-134): +6 for command cards an agent decides: three real commands with a foreign
+// step put in, a sender's name, deletes in every shell shape, label lines, the fence, the route.
+const TEST_CEILING = 2093;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

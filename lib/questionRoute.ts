@@ -32,7 +32,7 @@ import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
 import { fmtDate, queueReturn, userMessageWith } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
-import { CARD_AGENT_MAX, type Runtime } from "./runtime.ts";
+import type { Runtime } from "./runtime.ts";
 import { resume } from "./taskLife.ts";
 import { addStartMark, answerWorkQuestion } from "./tasks.ts";
 import type { HeldQuestion, Task } from "./types.ts";
@@ -101,11 +101,21 @@ export function questionTarget(rt: Runtime, owner: string, task: Task): string |
   return used >= QUESTION_CAP ? null : (hops[0] ?? null);
 }
 
+/**
+ * D-134: an approval card for an agent to read: whole, with its line breaks, in a fenced
+ * block of its own, so a line of the command never reads as the plugin's words.
+ */
+export function cardBlock(text: string): string {
+  const runs = text.match(/`+/g) ?? [];
+  const fence = "`".repeat(Math.max(2, ...runs.map((r) => r.length)) + 1);
+  return `${fence}\n${text.trim().replace(/<(?=\/?agents-)/g, "< ")}\n${fence}`;
+}
+
 function questionText(rt: Runtime, owner: string, task: Task, id: string, text: string): string {
   if (task.needsYou?.interactionId)
     return [
       `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, waits on an approval card (${id}):`,
-      text.trim(),
+      cardBlock(text),
       "",
       `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (build, tests, a commit, the user's own repository, VM or BB threads); a step about money, messages to people or privacy goes to the user. If you cannot decide, pass it with agents_question_answer { id: "${id}", pass: true }: the plugin asks the user. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
     ].join("\n");
@@ -174,7 +184,8 @@ async function toUser(rt: Runtime, owner: string, task: Task): Promise<void> {
   // AGT-496: the worker's answer options become buttons on that card.
   await offerTaskChoice(rt, owner, task);
   rt.signal(owner, "task");
-  await rt.notify(owner, task, q.text, "needs_you");
+  const line = q.interactionId ? (q.text.split("\n")[0] as string) : q.text;
+  await rt.notify(owner, task, line, "needs_you");
 }
 
 // A plain coordination request has no user decision attached. A missed turn
@@ -637,6 +648,8 @@ export async function answerQuestion(
   // D-090: the user's own words answer it (an approval card stays the old way).
   let byUser = false;
   const question = asked()?.needsYou?.text ?? "";
+  // D-134: the card's command, tool and folder come from its record, never from its text.
+  const record = card ? asked()?.needsYou?.approval : undefined;
   // AGT-559: the work's own folder, from its record, so a delete inside it is its own.
   const waiting = card ? asked() : undefined;
   const work = waiting ? await rt.workFolderOf(waiting) : null;
@@ -646,13 +659,13 @@ export async function answerQuestion(
     if (held.state === "open" && !held.forUser && (card || answer)) {
       const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
       // Code first: a command on the card or in `backticks` (no model call on a hit).
-      const code = card ? cardBans(question, work) : textBans(question);
+      const code = card ? cardBans(record, work) : textBans(question);
       if (code === null) agentBan = "a step the plugin could not read";
       else {
         const hits = [...new Set([...code, ...textBans(reply)])];
         if (hits.length) agentBan = hits.map(banLabel).join(", ");
         // AGT-559: a bare allow of a command that only reads: nothing for a model to judge.
-        else if (!(card && !answer && cardReadOnly(question))) {
+        else if (!(card && !answer && cardReadOnly(record))) {
           const r = await itemBan(
             rt,
             held.owner,
@@ -905,42 +918,29 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
 }
 
 function agentHeldLines(rt: Runtime, holder: string, held: HeldQuestion[]): string[] {
-  // B-195: an approval card is shown whole (cardTooLong keeps it short enough);
+  const waits = (h: HeldQuestion) =>
+    rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou;
+  // B-195, D-134: an approval card is shown whole (cardTooLong keeps it short enough);
   // a plain question keeps the short line.
-  const cut = (h: (typeof held)[number], plain = 400) =>
-    rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.interactionId &&
-    !h.edit
-      ? CARD_AGENT_MAX
-      : plain;
+  const shown = (h: HeldQuestion, plain: number) => {
+    const q = waits(h);
+    if (q?.interactionId && !h.edit) return `\n${cardBlock(q.text)}`;
+    return ((h.edit ? h.text : undefined) ?? q?.text ?? "").replace(/\s+/g, " ").slice(0, plain);
+  };
+  const title = (h: HeldQuestion) => `«${h.title.replace(/\s+/g, " ").slice(0, 80)}»`;
   const own = held.filter((h) => h.owner === holder);
   const others = held.filter((h) => h.owner !== holder);
   const ownLines = own.length
     ? [
         `Your own work waits on approval cards. Decide each with agents_question_answer { id, decision: "allow" or "deny", answer: "why, in one line" }: you approve its technical steps (build, tests, a commit, the user's own repository, VM or BB threads). A step about money, messages to people or privacy is the user's: deny it or tell the user in one line that the card waits here in the chat. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
-        ...own.map(
-          (h) =>
-            `- ${h.id} · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(
-              rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ?? ""
-            )
-              .replace(/\s+/g, " ")
-              .slice(0, cut(h))}`,
-        ),
+        ...own.map((h) => `- ${h.id} · ${title(h)}: ${shown(h, 400)}`),
       ]
     : [];
   if (!others.length) return ownLines;
   return [
     ...ownLines,
     "Questions of work you asked other agents for wait on you (answer each in this turn with agents_question_answer, internal coordination stays with you on pass; the user does not see them otherwise):",
-    ...others.map(
-      (h) =>
-        `- ${h.id} · «${nameOf(rt, h.owner)}» · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(
-          (h.edit ? h.text : undefined) ??
-          rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ??
-          ""
-        )
-          .replace(/\s+/g, " ")
-          .slice(0, cut(h, 300))}`,
-    ),
+    ...others.map((h) => `- ${h.id} · «${nameOf(rt, h.owner)}» · ${title(h)}: ${shown(h, 300)}`),
   ];
 }
 

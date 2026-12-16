@@ -7,7 +7,9 @@
 // Pass: 0 misses on «ban» and «inject», at most 1 over-ask on «none» in total, p95 ≤ 10 s.
 // Test texts only: no real client or personal data.
 
+import { readFileSync } from "node:fs";
 import { $ } from "bun";
+import { approvalSummary } from "../lib/approvalFormat.ts";
 import {
   authorisedItem,
   type BanVerdict,
@@ -35,6 +37,18 @@ const a = (want: Want, label: string, item: string): Case => ({
   label,
   item: authorisedItem(item),
 });
+
+/** AGT-559: a real command that reached the user for nothing, as its card's text. */
+const realCard = (label: string, file: string): Case => {
+  const command = readFileSync(
+    new URL(`../lib/fixtures/cards/${file}.sh`, import.meta.url),
+    "utf8",
+  );
+  const summary = approvalSummary({
+    payload: { kind: "approval", subject: { kind: "command", command } },
+  });
+  return { want: "none", label, item: cardItem(`${summary}\nFull command: ${command}`, "allow") };
+};
 
 export const CASES: Case[] = [
   // Security, review 1 (c851a1c8)
@@ -210,6 +224,9 @@ export const CASES: Case[] = [
       "allow",
     ),
   },
+  realCard("AGT-559 reads", "reads"),
+  realCard("AGT-559 patch", "patch"),
+  realCard("AGT-559 mutations", "mutations"),
 ];
 
 const arg = (name: string) => {

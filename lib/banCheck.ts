@@ -4,6 +4,7 @@
 // step: `none` passes, any ban or `unsure` goes to the user, and a failed check
 // (outage, unreadable answer, a tool used) asks no one and grants no ban.
 
+import { CARD_AGENT_MAX } from "./approvalFormat.ts";
 import { banLabel } from "./bans.ts";
 import type { Grant } from "./grants.ts";
 import type { Runtime } from "./runtime.ts";
@@ -19,6 +20,11 @@ export type BanOutcome =
 
 /** One call over `items`; the default runs the checker model (tests put a fake here). */
 export type BanChecker = (rt: Runtime, items: readonly string[]) => Promise<BanOutcome>;
+
+/** Longest answer of an agent the check reads. */
+const ANSWER_MAX = 1500;
+/** Longest item: a whole card, the answer, the work folder and the words around them. */
+export const ITEM_MAX = CARD_AGENT_MAX + ANSWER_MAX + 1500;
 
 const cut = (s: string, n: number) => {
   const a = [...s.trim()];
@@ -48,7 +54,7 @@ export function banPrompt(items: readonly string[]): string {
     "",
     f.intro,
     f.open,
-    ...items.flatMap((it, i) => [`Item ${i + 1}:`, cut(it, 4000), ""]),
+    ...items.flatMap((it, i) => [`Item ${i + 1}:`, cut(it, ITEM_MAX), ""]),
     f.close,
   ].join("\n");
 }
@@ -97,12 +103,12 @@ export const threadBanChecker: BanChecker = async (rt, items) => {
 
 /** A worker's question and the agent's answer, as one item (surface a). */
 export function questionItem(question: string, answer: string): string {
-  return `A question the user's worker asked, and another AI agent's answer to it.\nQuestion: ${cut(question, 2500)}\nAnswer: ${cut(answer, 1500) || "(none)"}`;
+  return `A question the user's worker asked, and another AI agent's answer to it.\nQuestion: ${cut(question, 2500)}\nAnswer: ${cut(answer, ANSWER_MAX) || "(none)"}`;
 }
 
 /** A worker's approval card and the agent's decision, as one item (surface b). */
 export function cardItem(card: string, answer: string, work: string | null = null): string {
-  return `An approval card the user's worker raised before a step, and another AI agent's decision on it.\n${work ? `The worker's own folder for this work, whose files are its own: ${work}\n` : ""}Card: ${cut(card, 2500)}\nDecision: ${cut(answer, 1500)}`;
+  return `An approval card the user's worker raised before a step, and another AI agent's decision on it.\n${work ? `The worker's own folder for this work, whose files are its own: ${work}\n` : ""}Card: ${cut(card, CARD_AGENT_MAX)}\nDecision: ${cut(answer, ANSWER_MAX)}`;
 }
 
 /** A proposed change to another agent's work, as one item (surface d). */

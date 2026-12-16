@@ -12,7 +12,12 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRuntime.ts";
 import { skillsBlock } from "./agentSkills.ts";
-import { approvalSummary, extractApprovalDetail } from "./approvalFormat.ts";
+import {
+  approvalSummary,
+  CARD_AGENT_MAX,
+  CARD_COMMAND_MAX,
+  extractApprovalDetail,
+} from "./approvalFormat.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type BanChecker, threadBanChecker } from "./banCheck.ts";
@@ -9090,36 +9095,31 @@ export class Runtime {
   }
 }
 
-/**
- * B-144 / W5: what an approval card asks, in full enough to decide on: the
- * command (up to 1,500 characters), the tool and its input, the reason.
- */
-/** Longest command or details shown in a card's detail. */
-const CARD_DETAIL_MAX = 1500;
-/**
- * Longest card detail an agent may judge: it reaches the agent's state block
- * and the question check (which reads 2000 characters) whole.
- */
-export const CARD_AGENT_MAX = 1800;
+/** The subject's fields the card's other lines do not show, as JSON; "" when there are none. */
+function cardRest(s: Record<string, unknown>): string {
+  const rest = Object.entries(s).filter(
+    ([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k),
+  );
+  return rest.length ? JSON.stringify(Object.fromEntries(rest)) : "";
+}
 
 /**
- * B-195 (Security's audit H2): a card whose full detail (command, folder,
- * details, reason) would not reach an agent and its check whole is not put to
- * an agent at all: the user decides it.
+ * B-195 (Security's audit H2), D-134: a card that would not reach an agent and its
+ * checks whole is not put to an agent at all: the user decides it.
  */
 export function cardTooLong(i: Interaction): boolean {
-  const p = i.payload as { kind: string; subject?: Record<string, unknown>; reason?: unknown };
+  const p = i.payload as { kind: string; subject?: Record<string, unknown> };
   if (p.kind !== "approval" || !p.subject) return false;
-  const s = p.subject;
-  if (typeof s.command === "string" && s.command.length > CARD_DETAIL_MAX) return true;
-  const rest = Object.fromEntries(
-    Object.entries(s).filter(([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k)),
-  );
-  if (JSON.stringify(rest).length > CARD_DETAIL_MAX) return true;
-  if (typeof p.reason === "string" && p.reason.length > 500) return true;
+  const command = p.subject.command;
+  if (typeof command === "string" && command.length > CARD_COMMAND_MAX) return true;
   return cardDetail(i).length > CARD_AGENT_MAX;
 }
 
+/**
+ * B-144 / W5: what an approval card asks, whole (cardTooLong keeps it short enough):
+ * the command, its folder, the tool and its input, the reason. For an agent and the
+ * model check to read; the code check reads the card's record (lib/bans.ts cardBans).
+ */
 export function cardDetail(i: Interaction): string {
   const p = i.payload as {
     kind: string;
@@ -9129,16 +9129,11 @@ export function cardDetail(i: Interaction): string {
   if (p.kind !== "approval" || !p.subject) return describeInteraction(i);
   const s = p.subject;
   const lines = [describeInteraction(i)];
-  // AGT-519: always the raw command, so cardBans never reads the summary line.
-  if (typeof s.command === "string")
-    lines.push(`Full command: ${s.command.slice(0, CARD_DETAIL_MAX)}`);
+  if (typeof s.command === "string") lines.push(`Full command: ${s.command}`);
   if (typeof s.cwd === "string" && s.cwd) lines.push(`In: ${s.cwd}`);
-  const rest = Object.fromEntries(
-    Object.entries(s).filter(([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k)),
-  );
-  if (Object.keys(rest).length)
-    lines.push(`Details: ${JSON.stringify(rest).slice(0, CARD_DETAIL_MAX)}`);
-  if (p.reason) lines.push(`Reason given: ${p.reason.slice(0, 500)}`);
+  const rest = cardRest(s);
+  if (rest) lines.push(`Details: ${rest}`);
+  if (p.reason) lines.push(`Reason given: ${p.reason}`);
   return lines.join("\n");
 }
 

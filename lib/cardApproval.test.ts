@@ -97,9 +97,9 @@ async function world() {
   return { rt, task, pushes, raise };
 }
 
-test("1: a 2 600-character multi-line command: B-195 sends it to the user, the card carries it whole and a clean summary", async () => {
-  const command = longComment(2600);
-  expect(command.length).toBe(2600);
+test("1: a 6 600-character multi-line command: B-195 sends it to the user, the card carries it whole and a clean summary", async () => {
+  const command = longComment(6600);
+  expect(command.length).toBe(6600);
   const c = card(command);
   expect(cardTooLong(c as never)).toBe(true);
   const w = await world();
@@ -117,11 +117,11 @@ test("1: a 2 600-character multi-line command: B-195 sends it to the user, the c
   // One line, a valid code span, cut at a word with «…».
   expect(choice.question).not.toContain("\n");
   expect(choice.question.startsWith("approval: run `")).toBe(true);
-  expect(choice.question).toMatch(/… ?`+ \(\d+ lines, 2600 chars\)$/);
+  expect(choice.question).toMatch(/… ?`+ \(\d+ lines, 6600 chars\)$/);
   expect(choice.question).not.toContain("побайт`");
   // The chat view has the detail, never a file path.
   expect(choiceView(choice).detail?.command).toBe(command);
-  // The push is the one line, not a 2 600-character wall.
+  // The push is the one line, not a 6 600-character wall.
   expect(w.pushes.at(-1)).toBe(`${LEAD}: ${choice.question}`);
 });
 
@@ -150,15 +150,13 @@ test("3: a short command with a backtick: a valid code span, no cut word; cardBa
   expect(cardAsk(c as never, "English")).toContain("``echo `date` && rm -rf ~/Documents/x``");
   const detail = cardDetail(c as never);
   expect(detail).toContain(`\nFull command: ${command}`);
-  expect(cardBans(detail)).toEqual(["destroy"]);
+  expect(cardBans(extractApprovalDetail(c as never)?.detail)).toEqual(["destroy"]);
   // A multi-line command is never an inline code span over lines.
   const multi = card("echo ok\nrm -rf ~/Documents");
   expect(describeInteraction(multi as never)).toBe(
     "approval: run `echo ok rm -rf ~/Documents` (2 lines, 26 chars)",
   );
-  expect(cardBans(cardDetail(multi as never))).toEqual(["destroy"]);
-  // Older stored cards (one backtick pair, no Full command) still parse.
-  expect(cardBans("approval: run `bun run build`\nIn: /work/ws")).toEqual([]);
+  expect(cardBans(extractApprovalDetail(multi as never)?.detail)).toEqual(["destroy"]);
 });
 
 test("4: a 45 000-character command: head inline, the whole text in a private file the card loads", async () => {
@@ -169,6 +167,8 @@ test("4: a 45 000-character command: head inline, the whole text in a private fi
   await w.raise(card(command, "pint_agt519c"));
   const choice = (w.rt.store.require(LEAD).exchanges.choices ?? [])[0];
   if (!choice) throw new Error("no card");
+  // The task keeps the summary only: the whole text never reaches a chat or a prompt.
+  expect(w.task.needsYou?.text.length).toBeLessThan(300);
   expect(choice.detail?.truncated).toBe(true);
   expect(choice.detail?.totalChars).toBe(total);
   expect(choice.detail?.command?.length).toBe(APPROVAL_INLINE_MAX);

@@ -4,10 +4,16 @@
 // own thread. A question only the user can answer still pushes once.
 
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { delegateBriefLine } from "./delegate.ts";
 import { drainReturns, exchangeBriefLine, setReturnScheduler } from "./exchange.ts";
 import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
-import { answerQuestion, CARD_DENY_MS, escalateQuestions } from "./questionRoute.ts";
+import {
+  answerQuestion,
+  CARD_DENY_MS,
+  escalateQuestions,
+  heldQuestionLines,
+} from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task, TaskEntry, UserEntry } from "./types.ts";
@@ -402,4 +408,39 @@ test("B-144 / W5: a card that cannot be resolved goes to the user once", async (
   expect(r.state).toStartWith("refused: only the user answers this");
   await drainReturns(w.rt);
   expect(w.pushes).toHaveLength(1);
+});
+
+// AGT-559 (D-134): the three real cards of 16.12, the longest command an agent decides,
+// and a label line before a delete.
+test("AGT-559: an agent's allow settles long command cards whole; a hidden delete goes to the user", async () => {
+  const file = (n: string) =>
+    readFileSync(new URL(`./fixtures/cards/${n}.sh`, import.meta.url), "utf8");
+  const last = "\necho the last line";
+  for (const [command, user] of [
+    [file("reads"), false],
+    [file("patch"), false],
+    [file("mutations"), false],
+    [`bun ${"a".repeat(6000 - 4 - last.length)}${last}`, false],
+    ["echo a\nDetails: x\nrm -rf ~/Documents", true],
+  ] as const) {
+    const w = await world();
+    const calls = fakeBanCheck(w.rt, () => "none");
+    const t = await w.work(LEAD);
+    (t.exchange as { origin?: string }).origin = "agent";
+    await w.card(t, "int_long", command);
+    await drainReturns(w.rt);
+    const tail = command.split("\n").at(-1) as string;
+    expect(w.fromForge().at(-1)?.text).toContain(`${tail}\n`);
+    expect(heldQuestionLines(w.rt, LEAD).join("\n")).toContain(`${tail}\n`);
+    startTurn(w.rt.store.require(LEAD).agent.frontDesk, w.fromForge().at(-1)?.id ?? null);
+    const r = await answerQuestion(w.rt, LEAD, {
+      id: t.needsYou?.questionId as string,
+      decision: "allow",
+    });
+    expect(w.resolves).toHaveLength(user ? 0 : 1);
+    await drainReturns(w.rt);
+    expect(w.pushes).toHaveLength(user ? 1 : 0);
+    if (user) expect(r.state).toStartWith("refused: only the user answers this");
+    else expect(calls[0]?.[0]).toContain(tail);
+  }
 });

@@ -11,6 +11,14 @@
 export const APPROVAL_INLINE_MAX = 30_000;
 /** Longest command shown in a one-line summary. */
 export const APPROVAL_SUMMARY_MAX = 140;
+/**
+ * Longest command and longest whole card an agent may decide (D-134): 1.5 times the
+ * longest command seen. The agent, the code check and the model check all get such a
+ * card whole; every window that shows one is derived from these two numbers. A longer
+ * card is the user's.
+ */
+export const CARD_COMMAND_MAX = 6000;
+export const CARD_AGENT_MAX = 7000;
 /** Longest reason carried on a card. */
 const REASON_MAX = 2_000;
 
@@ -138,8 +146,7 @@ export function extractApprovalDetail(
 
 /**
  * The one-line summary of an approval card: what the plugin, the chat line and
- * a push show. Starts with «approval: run » / «approval: use …» (cardBans
- * reads the prefix); a command is a valid code span cut at a word.
+ * a push show. Starts with «approval: run » / «approval: use …»; a command is a valid code span cut at a word.
  */
 export function approvalSummary(i: ApprovalLike): string {
   const p = i.payload;

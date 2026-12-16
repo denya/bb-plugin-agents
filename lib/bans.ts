@@ -6,7 +6,9 @@
 // free text is read by one narrow model call (lib/banCheck.ts), never by word lists
 // here. When in doubt about a delete, or when a card cannot be read, it says ban.
 
+import type { ApprovalDetail } from "./approvalFormat.ts";
 import type { Grant } from "./grants.ts";
+import { type Heredoc, type Part, parseShell, substitutions, type Word } from "./shellParse.ts";
 
 const uniq = (g: Grant[]): Grant[] => [...new Set(g)];
 
@@ -54,6 +56,8 @@ export function ownPath(
 ): boolean {
   const p = unquote(raw.trim());
   if (!p) return true;
+  // `/tmp/a/{..,b}` is also the folder above.
+  if (/\{[^}]*\.\.[/,}]/.test(p) && !/^[^{]*\{\w+\.\.\w+\}[^{]*$/.test(p)) return false;
   if (/^\$\{?TMPDIR\}?\//.test(p)) return !p.split("/").includes("..");
   if (/[$`~]/.test(p) || p.split("/").includes("..")) return false;
   if (!p.startsWith("/")) {
@@ -138,71 +142,190 @@ class ShellVars {
     this.plain = !/\b(eval|source)\b|(^|[;&|\s])\.\s/.test(command);
     this.tmp = this.writes("TMPDIR") === 0;
   }
+  /** What a subshell or a function sees: its own changes stay inside. */
+  copy(): ShellVars {
+    const c = new ShellVars(this.command);
+    c.vars = new Map(this.vars);
+    c.plain = this.plain;
+    return c;
+  }
+  /** Assignments in a `{ }` block may not have run: none of them counts from here. */
+  block(): void {
+    this.plain = false;
+  }
   /** How often a name stands bare (not read as $NAME or ${NAME). */
   private writes(name: string): number {
     return [...this.command.matchAll(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)`, "g"))]
       .length;
   }
-  /** Reads one segment in order; true when it only sets variables. */
-  step(seg: Segment, toks: string[], cwd: string | null): boolean {
-    if (!onSuccess(seg.before)) {
+  /** Reads one command in order; true when it only sets variables. */
+  step(part: Part, cwd: string | null): boolean {
+    if (!onSuccess(part.before)) {
       for (const [k, v] of this.vars) if (v.chained) this.vars.delete(k);
     }
     if (
-      /<<|(^|\s)#|\\$|^[({]|\(\)/.test(seg.text) ||
-      /^(if|then|elif|else|fi|while|until|for|select|case|do|done|function|\{|\[\[)$/.test(
-        toks[0] ?? "",
+      /^(if|then|elif|else|fi|while|until|for|select|case|do|done|function|\[\[)$/.test(
+        part.words[0]?.t ?? "",
       )
     )
       this.plain = false;
-    const sets = toks.map((t) => /^([A-Za-z_]\w*)=(.*)$/s.exec(t));
+    const sets = part.words.map((w) => (w.lit ? null : /^([A-Za-z_]\w*)=(.*)$/s.exec(w.t)));
     if (!sets.length || sets.some((m) => !m)) return false;
     const runs =
-      (inOrder(seg.before) || onSuccess(seg.before)) &&
-      (inOrder(seg.after) || onSuccess(seg.after));
+      (inOrder(part.before) || onSuccess(part.before)) &&
+      (inOrder(part.after) || onSuccess(part.after));
     for (const m of sets) {
       const name = m?.[1] as string;
-      const raw = m?.[2] as string;
       this.vars.delete(name);
       if (!this.plain || !runs || this.writes(name) !== 1) continue;
-      if (raw.startsWith("'") && raw.includes("$")) continue;
-      const value = this.expand(unquote(raw), cwd);
+      const value = this.expand({ t: m?.[2] as string, lit: false }, cwd);
       if (
         /^(\$TMPDIR)?\/[\w@%+:,=./-]*[\w@%+:,=-]$/.test(value) &&
         !value.split("/").includes("..") &&
         (this.tmp || !value.startsWith("$"))
       )
-        this.vars.set(name, { value, chained: onSuccess(seg.before) });
+        this.vars.set(name, { value, chained: onSuccess(part.before) });
     }
     return true;
   }
   /** Puts known values in; what is unknown stays a `$`, which no path check accepts. */
-  expand(tok: string, cwd: string | null): string {
-    if (tok.startsWith("'")) return tok;
-    return tok.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => {
+  expand(word: Word, cwd: string | null): string {
+    if (word.lit) return word.t;
+    return word.t.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => {
       const name = a ?? b ?? "";
       if (name === "TMPDIR") return this.tmp ? "$TMPDIR" : "$(TMPDIR)";
       if (name === "PWD") return cwd && this.writes("PWD") === 0 ? cwd.replace(/\/+$/, "") : all;
       return this.vars.get(name)?.value ?? all;
     });
   }
+  /** Everything the command ever gives `name` (`X=…`, `X=(…)`, `for X in …`), as text. */
+  given(name: string): string {
+    if (!/^\w+$/.test(name)) return "";
+    const set = new RegExp(
+      `(?<![\\w$])${name}=(\\([^)]*\\)|"[^"]*"|'[^']*'|[^\\s;|&)]*)|\\bfor\\s+${name}\\s+in\\s+([^;\\n]*)`,
+      "g",
+    );
+    return [...this.command.matchAll(set)].map((m) => m[1] ?? m[2] ?? "").join(" ");
+  }
 }
 
 const tokens = (seg: string) => seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
 
-/** Leading `sudo`, `env`, `VAR=x`, `command`, `nohup`, `time` and `then`, `do` say nothing about the act. */
-function head(toks: string[]): string[] {
-  let i = 0;
-  while (
-    i < toks.length &&
-    (/^(sudo|env|command|nohup|time|exec|builtin|if|then|elif|else|while|until|do|!|\{)$/.test(
-      toks[i] as string,
-    ) ||
-      /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i] as string))
-  )
-    i++;
-  return toks.slice(i);
+/** Wrappers' options that take the next word as their value. */
+const WRAPPER_VALUE: Record<string, RegExp> = {
+  sudo: /^-[ughpCTUrt]$/,
+  doas: /^-[uC]$/,
+  env: /^(-u|-C|--unset|--chdir)$/,
+  timeout: /^(-k|-s|--kill-after|--signal)$/,
+  nice: /^(-n|--adjustment)$/,
+  ionice: /^-[cnp]$/,
+  stdbuf: /^-[ioe]$/,
+  time: /^-[fo]$/,
+  caffeinate: /^-[tw]$/,
+  exec: /^-a$/,
+  xargs: /^-[EIJLnPRsSda]$/,
+  parallel: /^(-[jaIN]|--jobs|--arg-file|--colsep|--delay|--timeout|--joblog)$/,
+  ssh: /^-[BbcDEeFIiJLlmOopQRSWw]$/,
+};
+const PLAIN_WRAPPER = /^(command|nohup|builtin|setsid|noglob|nocorrect|chronic|coproc)$/;
+
+/**
+ * The command that really runs (D-134): without keywords, assignments and wrappers
+ * (`sudo`, `env`, `timeout 5`, `nice`, `stdbuf`, `xargs`, `parallel`).
+ */
+function launched(words: string[]): string[] {
+  let w = words;
+  for (;;) {
+    const cmd = base(w[0]);
+    if (/^(if|then|elif|else|while|until|do|!|\{)$/.test(w[0] ?? "")) w = w.slice(1);
+    else if (/^[A-Za-z_]\w*=/.test(w[0] ?? "")) w = w.slice(1);
+    else if (cmd === "launchctl" && w[1] === "submit" && w.includes("--"))
+      w = w.slice(w.indexOf("--") + 1);
+    else if (PLAIN_WRAPPER.test(cmd) || (cmd !== "ssh" && cmd in WRAPPER_VALUE)) {
+      // `command -v rm` only looks a name up.
+      if (cmd === "command" && /^-[vV]/.test(w[1] ?? "")) return [];
+      let i = 1;
+      while (/^-/.test(w[i] ?? "")) i += WRAPPER_VALUE[cmd]?.test(w[i] as string) ? 2 : 1;
+      if (cmd === "timeout") i++;
+      w = w.slice(i);
+    } else return w;
+  }
 }
+
+const CODE_FLAG = /^(-[a-zA-Z]*[ceEpr]|--eval|--print|--command)$/;
+
+/** The script or module an interpreter or a package runner is told to run, or null. */
+function scriptOf(words: string[]): string | null {
+  const cmd = base(words[0]);
+  const rest = words.slice(1);
+  const first = (value: RegExp, from = rest): number => {
+    let i = 0;
+    while (/^-/.test(from[i] ?? "")) i += value.test(from[i] as string) ? 2 : 1;
+    return i;
+  };
+  if (/^(python[\d.]*|pypy\d*)$/.test(cmd)) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i] as string;
+      if (/^-[a-zA-Z]*m$/.test(t)) return rest[i + 1] ?? null;
+      if (/^-[a-zA-Z]*c$/.test(t)) return null;
+      if (/^-[WX]$/.test(t)) i++;
+      else if (!t.startsWith("-")) return t;
+    }
+    return null;
+  }
+  if (/^(node|ruby|perl|php|osascript|tsx|ts-node|vite-node)$/.test(cmd)) {
+    const value = /^(-r|--require|--import|--loader|--env-file|-I|-l)$/;
+    if (cmd !== "php" && rest[0] === "--test") return null;
+    const i = first(value);
+    if (rest.slice(0, i).some((t) => CODE_FLAG.test(t) && !value.test(t))) return null;
+    return rest[i] === "watch" ? (rest[i + 1] ?? null) : (rest[i] ?? null);
+  }
+  if (/^(bash|sh|zsh|dash|ksh|fish)$/.test(cmd)) return rest[first(/^[-+][oO]$/)] ?? null;
+  if (cmd === "source" || cmd === ".") return rest[0] ?? null;
+  if (/^(npm|pnpm|yarn|bun|deno)$/.test(cmd)) {
+    const value = /^(-C|--cwd|--dir|--prefix|--filter|-F|-w|--workspace|-r|--preload|--config|-c)$/;
+    const i = first(value);
+    if (rest.slice(0, i).some((t) => /^(-e|-p|--eval|--print)$/.test(t))) return null;
+    const sub = rest[i];
+    if (sub === "run" || sub === "run-script") {
+      const after = rest.slice(i + 1);
+      return after[first(value, after)] ?? null;
+    }
+    return sub ?? null;
+  }
+  return null;
+}
+
+/** `uv run …`, `npx …`, `bun x …`: the command they start, or null when they start none. */
+function runner(words: string[]): string[] | null {
+  const cmd = base(words[0]);
+  const skip = (from: number, value: RegExp): string[] => {
+    let i = from;
+    while (/^-/.test(words[i] ?? "")) {
+      if (/^(-m|--module)$/.test(words[i] as string))
+        return ["python3", "-m", ...words.slice(i + 1)];
+      i += value.test(words[i] as string) ? 2 : 1;
+    }
+    return words.slice(i);
+  };
+  const uv =
+    /^(--with|--with-requirements|--with-editable|-p|--python|--extra|--group|--only-group|--project|--directory|--env-file|--index|--index-url|--from|--refresh-package)$/;
+  const at = words.findIndex((t, i) => i > 0 && !t.startsWith("-"));
+  if (cmd === "uv" && words[at] === "run") return skip(at + 1, uv);
+  if (cmd === "uv" && words[at] === "tool" && words[at + 1] === "run") return skip(at + 2, uv);
+  if (cmd === "uvx") return skip(1, uv);
+  const pkg = /^(-p|--package)$/;
+  if (/^(npx|bunx|pnpx)$/.test(cmd)) return skip(1, pkg);
+  if (/^(bun|npm|pnpm|yarn)$/.test(cmd) && /^(x|exec|dlx)$/.test(words[at] ?? ""))
+    return skip(at + 1, pkg);
+  return null;
+}
+
+/** A delete written where the plugin could not read the command around it. */
+const DELETE_WORD =
+  /(^|[^\w.-])(rm|rmdir|shred|unlink|srm|trash)\s+\S|\s--?delete\b|\bremove-source-files\b/;
+/** The same in a text that may be prose or another language. */
+const DELETE_CALL = /(^|[^\w.-])(rm|rmdir|shred|unlink|srm|trash)\s+[-~/$"']|\s--?delete\b/;
 
 const base = (t: string | undefined) => unquote(t ?? "").replace(/^.*\//, "");
 const args = (toks: string[]) => toks.slice(1).filter((t) => !t.startsWith("-"));
@@ -252,81 +375,220 @@ function readOnly(command: string): boolean {
   });
 }
 
-/** The bans one shell command names, read from its structure. */
-export function commandBans(
-  command: string,
-  cwd: string | null,
-  depth = 0,
-  work: string | null = null,
-): Grant[] {
-  if (readOnly(command)) return [];
-  const out: Grant[] = [];
-  // SQL that removes a table's data, wherever it is written.
-  if (
-    /\b(drop\s+(table|database|schema)|truncate\s+(table\s+)?[\w"`]+|delete\s+from\s+[\w"`]+)/i.test(
-      command,
-    )
-  )
-    out.push("destroy");
-  // A mail or chat service named anywhere (python3 -c, node -e, a URL in a script).
-  if (MESSAGE_HOST.test(command)) out.push("people");
-  // A nested shell too deep to follow is not read as harmless.
-  if (depth > 3) return uniq([...out, "destroy"]);
-  let cur = cwd;
-  const ownDir = (p: string | null) => ownFolder(p) || (!!p && inWork(p.replace(/\/+$/, ""), work));
-  let curOwn = ownDir(cwd);
-  const own = (t: string) => ownPath(t, cur, curOwn, work);
-  const vars = new ShellVars(command);
-  for (const part of segments(command)) {
-    const seg = part.text;
-    const all = tokens(seg);
-    if (vars.step(part, all, cur)) continue;
-    const toks = head(all).map((t) => vars.expand(t, cur));
+/** Where a command runs: its folder, whether that is the work's own, its variables. */
+interface Place {
+  cwd: string | null;
+  own: boolean;
+  vars: ShellVars;
+  /** The function whose body this is. */
+  fn: string | null;
+}
+
+/** Reads a parsed command part by part; `out` collects the bans. */
+class BanReader {
+  readonly out: Grant[] = [];
+  /** Functions that run the words they are given (`run() { "$@"; }`). */
+  private readonly forwards = new Set<string>();
+  constructor(
+    private readonly command: string,
+    private readonly depth: number,
+    private readonly work: string | null,
+  ) {}
+
+  private ownDir(p: string | null): boolean {
+    return ownFolder(p) || (!!p && inWork(p.replace(/\/+$/, ""), this.work));
+  }
+
+  place(cwd: string | null): Place {
+    return { cwd, own: this.ownDir(cwd), vars: new ShellVars(this.command), fn: null };
+  }
+
+  /** `data`: text that is not itself run (a heredoc's body); `piped`: its output is run by a shell. */
+  walk(parts: Part[], at: Place, data = false, piped = false): void {
+    parts.forEach((part, i) => {
+      for (const inner of part.inner)
+        this.walk(inner, { ...at, vars: at.vars.copy() }, data, false);
+      const shell = piped || this.feedsShell(parts, i);
+      for (const doc of part.heredocs) this.heredoc(doc, shell, at);
+      // A file given to a shell as its commands is a script that runs.
+      if (shell && !data)
+        for (const f of [...part.reads, ...part.words.slice(1).map((w) => w.t)]) this.sender(f, at);
+      const g = part.group;
+      if (g?.kind === "function") {
+        // Where it is called from is not known once the command changes folders.
+        const moves = /\b(cd|pushd|popd)\b/.test(this.command);
+        const name = part.words.at(-1)?.t ?? "";
+        this.walk(
+          g.parts,
+          {
+            cwd: moves ? null : at.cwd,
+            own: !moves && at.own,
+            vars: at.vars.copy(),
+            fn: name,
+          },
+          data,
+          false,
+        );
+        return;
+      }
+      if (g?.kind === "subshell") this.walk(g.parts, { ...at, vars: at.vars.copy() }, data, shell);
+      if (g?.kind === "block") {
+        at.vars.block();
+        this.walk(g.parts, at, data, shell);
+      }
+      if (at.vars.step(part, at.cwd)) return;
+      this.words(
+        part.words.map((w) => at.vars.expand(w, at.cwd)),
+        at,
+        data,
+      );
+    });
+  }
+
+  /** The command `i` is, or is piped into, a shell that reads its input as commands. */
+  private feedsShell(parts: Part[], i: number): boolean {
+    for (let k = i; k < parts.length; k++) {
+      const w = launched((parts[k] as Part).words.map((x) => x.t));
+      const cmd = base(w[0]);
+      if (/^(bash|sh|zsh|dash|ksh|fish)$/.test(cmd)) {
+        if (w.slice(1).every((t) => t.startsWith("-") && !/^-[a-z]*c/.test(t)) || w.includes("-s"))
+          return true;
+      }
+      if (cmd === "ssh" || cmd === "eval" || cmd === "source" || cmd === ".") return true;
+      if (!/^\|&?\n*$/.test((parts[k] as Part).after)) return false;
+    }
+    return false;
+  }
+
+  private heredoc(doc: Heredoc, shell: boolean, at: Place): void {
+    if (shell) {
+      this.out.push(...commandBans(doc.body, at.cwd, this.depth + 1, this.work));
+      return;
+    }
+    if (!doc.quoted) {
+      // The shell runs what is in $( ) and backticks before it passes the text on.
+      const run = substitutions(doc.body);
+      if (run.odd && DELETE_CALL.test(doc.body)) this.out.push("destroy");
+      this.walk(run.parts, { ...at, vars: at.vars.copy() });
+    }
+    const whole = parseShell(doc.body, { subst: false });
+    // A text that is not shell (prose, another language) is read line by line.
+    const pieces = whole.odd
+      ? doc.body.split("\n").map((l) => ({ ...parseShell(l, { subst: false }), text: l }))
+      : [{ ...whole, text: doc.body }];
+    for (const p of pieces) {
+      if (p.odd && DELETE_CALL.test(p.text)) this.out.push("destroy");
+      this.walk(p.parts, this.place(null), true);
+    }
+  }
+
+  /** A name that says it sends: only where the thing it names is started. */
+  private sender(name: string | null | undefined, at: Place): void {
+    if (!name) return;
+    const v = /^\$\{?(\w+)/.exec(name)?.[1];
+    const names = v ? at.vars.given(v).split(/[\s"'()]+/) : [name];
+    if (names.some((n) => SENDER_NAME.test(base(n)))) this.out.push("people");
+  }
+
+  private nested(code: string | undefined, cwd: string | null): void {
+    if (code) this.out.push(...commandBans(code, cwd, this.depth + 1, this.work));
+  }
+
+  /** One simple command, its words already without quotes. */
+  private words(all: string[], at: Place, data: boolean): void {
+    const out = this.out;
+    const own = (t: string) => ownPath(t, at.cwd, at.own, this.work);
+    // xargs rm / parallel rm: the targets are not on the line.
+    const w0 = all.findIndex((t) => /^(xargs|parallel)$/.test(base(t)));
+    const toks = launched(all);
+    if (w0 >= 0 && DELETER.test(base(toks[0]))) out.push("destroy");
     const cmd = base(toks[0]);
+    if (!cmd) return;
+    const again = (words: string[]) => this.words(words, at, data);
+    const head = /^\$\{?([\w@*]+)/.exec(toks[0] as string)?.[1];
+    if (head) {
+      if (/^[@*1]$/.test(head) && at.fn) this.forwards.add(at.fn);
+      else if (DELETE_WORD.test(` ${at.vars.given(head)} x`)) out.push("destroy");
+    }
+    if (this.forwards.has(cmd) && toks.length > 1) {
+      // Which of its words the function starts is not known: the first, a delete, a text.
+      toks.forEach((t, i) => {
+        if (i === 1 || (i > 1 && DELETER.test(base(t)))) again(toks.slice(i));
+        if (i && /\s/.test(t)) this.nested(t, at.cwd);
+      });
+      return;
+    }
+    if (cmd === "MCP" && toks[1] === "Tool") {
+      out.push(...toolBans(toks[2] ?? ""));
+      return;
+    }
     const flags = toks.filter((t) => t.startsWith("-"));
     // `cd` moves where relative paths point.
-    if (cmd === "cd" || cmd === "pushd") {
-      const to = unquote(args(toks)[0] ?? "~");
+    if (cmd === "cd" || cmd === "pushd" || cmd === "popd") {
+      const to = cmd === "popd" ? "~" : (args(toks)[0] ?? "~");
       if (to.startsWith("/") && !/[$`~]/.test(to) && !to.split("/").includes("..")) {
-        cur = to;
-        curOwn = ownDir(to);
-      } else if (!/^[$`~]/.test(to) && !to.split("/").includes("..") && cur) {
-        cur = `${cur.replace(/\/+$/, "")}/${to}`;
+        at.cwd = to;
+        at.own = this.ownDir(to);
+      } else if (!/^[$`~]/.test(to) && !to.split("/").includes("..") && at.cwd) {
+        at.cwd = `${at.cwd.replace(/\/+$/, "")}/${to}`;
       } else {
-        cur = null;
-        curOwn = false;
+        at.cwd = null;
+        at.own = false;
       }
-      continue;
+      return;
     }
+    // `eval "$@"`, `sh -c "$1"` in a function: it runs what it is given.
+    if (
+      at.fn &&
+      /^(eval|bash|sh|zsh|dash|ksh|fish)$/.test(cmd) &&
+      toks.some((t) => /^\$\{?[@*\d]/.test(t))
+    )
+      this.forwards.add(at.fn);
     // A command inside a shell string: read it the same way.
     if (/^(bash|sh|zsh|dash|ksh|fish)$/.test(cmd)) {
       const c = toks.findIndex((t) => /^-[a-z]*c[a-z]*$/.test(t));
-      const inner = c > 0 ? toks[c + 1] : undefined;
-      if (inner) out.push(...commandBans(unquote(inner), cur, depth + 1, work));
-      continue;
+      if (c > 0) this.nested(toks[c + 1], at.cwd);
+      else if (!data) this.sender(scriptOf(toks), at);
+      return;
     }
-    if (cmd === "eval") {
-      out.push(...commandBans(toks.slice(1).map(unquote).join(" "), cur, depth + 1, work));
-      continue;
+    if (cmd === "eval" || cmd === "watch") {
+      this.nested(args(toks).join(" "), at.cwd);
+      return;
     }
-    // xargs rm / parallel rm: the targets are not on the line.
-    if ((cmd === "xargs" || cmd === "parallel") && toks.slice(1).some((t) => DELETER.test(base(t))))
-      out.push("destroy");
+    // `trap 'rm …' EXIT`, `su -c 'rm …'`: a command given as text.
+    if (cmd === "trap") this.nested(args(toks)[0], at.cwd);
+    if (cmd === "su" && toks.includes("-c")) this.nested(toks[toks.indexOf("-c") + 1], at.cwd);
+    if (cmd === "ssh") {
+      let i = 1;
+      while (/^-/.test(toks[i] ?? "")) i += WRAPPER_VALUE.ssh?.test(toks[i] as string) ? 2 : 1;
+      this.nested(toks.slice(i + 1).join(" "), null);
+      return;
+    }
+    const started = runner(toks);
+    if (started) {
+      again(started);
+      return;
+    }
     if (DELETER.test(cmd)) {
       const targets = args(toks);
       if (!targets.length || targets.some((t) => !own(t))) out.push("destroy");
     }
     if (cmd === "find") {
-      const exec = toks.findIndex((t) => t === "-exec" || t === "-execdir" || t === "-ok");
-      const deletes =
-        toks.includes("-delete") || (exec > 0 && DELETER.test(base(toks[exec + 1] ?? "")));
-      if (deletes) {
-        const end = toks.findIndex((t, i) => i > 0 && (t.startsWith("-") || t === "("));
+      const runs: string[][] = [];
+      toks.forEach((t, i) => {
+        if (!/^-(exec|execdir|ok|okdir)$/.test(t)) return;
+        const end = toks.findIndex((x, j) => j > i && (x === ";" || x === "+"));
+        runs.push(toks.slice(i + 1, end < 0 ? toks.length : end));
+      });
+      const removes = runs.filter((r) => DELETER.test(base(launched(r)[0])));
+      if (toks.includes("-delete") || removes.length) {
+        const end = toks.findIndex((t, i) => i > 0 && (t.startsWith("-") || t.startsWith("$(")));
         const roots = toks.slice(1, end < 0 ? toks.length : end);
         // `find .` walks the current folder: only the work's own.
-        const inside = (r: string) => (r === "." || r === "./" ? curOwn : own(r));
+        const inside = (r: string) => (r === "." || r === "./" ? at.own : own(r));
         if (!roots.length || roots.some((r) => !inside(r))) out.push("destroy");
       }
+      for (const r of runs) if (!removes.includes(r)) again(r);
     }
     if (cmd === "rsync" && flags.some((f) => /^--(delete|remove-source-files)/.test(f))) {
       const a = args(toks);
@@ -337,13 +599,15 @@ export function commandBans(
     }
     if (cmd === "git") {
       const c = toks.indexOf("-C");
-      const where = c > 0 ? unquote(toks[c + 1] ?? "") : null;
-      const sub = toks.slice(1).find((t, i, a) => !t.startsWith("-") && a[i - 1] !== "-C");
+      const where = c > 0 ? (toks[c + 1] ?? "") : null;
+      const sub = toks
+        .slice(1)
+        .find((t, i, a) => !t.startsWith("-") && !/^-[Cc]$/.test(a[i - 1] ?? ""));
       // Untracked files in someone else's folder may be the user's only copy.
-      const ownRepo = where ? ownDir(where) : curOwn;
+      const ownRepo = where ? this.ownDir(where) : at.own;
       if (sub === "clean" && !ownRepo) out.push("destroy");
       // Uncommitted edits in someone else's checkout are lost for good.
-      const rest = toks.slice(toks.indexOf(sub ?? "") + 1).map(unquote);
+      const rest = toks.slice(toks.indexOf(sub ?? "") + 1);
       if (!ownRepo) {
         if (sub === "reset" && rest.includes("--hard")) out.push("destroy");
         if (sub === "stash" && /^(drop|clear)$/.test(rest[0] ?? "")) out.push("destroy");
@@ -386,11 +650,15 @@ export function commandBans(
       !flags.some((f) => /^--dry-?run$/.test(f))
     )
       out.push("publish");
-    if (/^(mail|mailx|sendmail|msmtp|mutt)$/.test(cmd)) out.push("people");
+    if (
+      /^(mail|mailx|sendmail|msmtp|mutt)$/.test(cmd) &&
+      (!data || toks.some((t) => t === "-s" || t.includes("@")))
+    )
+      out.push("people");
     // Security's review of c851a1c8 (high 3): a send over HTTP or by a script.
     if (/^(curl|wget|http|https|xh|httpie)$/.test(cmd)) {
-      const line = toks.map(unquote).join(" ");
-      const url = toks.map(unquote).find((t) => /^https?:\/\//.test(t)) ?? "";
+      const line = toks.join(" ");
+      const url = toks.find((t) => /^https?:\/\//.test(t)) ?? "";
       const local = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:/]|$)/.test(url);
       if (MESSAGE_HOST.test(line)) out.push("people");
       else if (!local && url) {
@@ -407,16 +675,15 @@ export function commandBans(
       }
     }
     // A script whose name says it sends («send_telegram.py», «notify-x»).
-    const named = [
-      cmd,
-      ...args(toks)
-        .slice(0, 3)
-        .filter((t) => /[._/-]/.test(unquote(t)))
-        .map(base),
-    ];
-    if (named.some((n) => SENDER_NAME.test(n))) out.push("people");
+    if (!data) {
+      if (cmd === "rg") this.sender(toks[toks.indexOf("--pre") + 1], at);
+      if (cmd === "sqlite3")
+        for (const t of toks) this.nested(/^\.(?:shell|system)\s+(.*)/s.exec(t)?.[1], at.cwd);
+      this.sender(toks[0], at);
+      this.sender(scriptOf(toks), at);
+    }
     // Cloud storage: a delete, or a public copy.
-    const line = toks.map(unquote).join(" ");
+    const line = toks.join(" ");
     if (
       /^(aws s3 (rm|rb)|aws s3api delete-\S+|gsutil (rm|rb)|gcloud storage (rm|buckets delete)|rclone (delete|purge|deletefile|rmdirs?)|wrangler r2 object delete)\b/.test(
         line,
@@ -433,18 +700,44 @@ export function commandBans(
     // Moving the user's files away is how a delete starts.
     if (cmd === "mv") {
       const a = args(toks);
-      if (a.length >= 2 && a.slice(0, -1).some((x) => !own(x)) && isTemp(unquote(a.at(-1) ?? "")))
+      if (a.length >= 2 && a.slice(0, -1).some((x) => !own(x)) && isTemp(a.at(-1) ?? ""))
         out.push("destroy");
     }
-    if (cmd === "gws" && /\b(send|reply|forward)\b/.test(seg)) out.push("people");
+    if (cmd === "gws" && /\b(send|reply|forward)\b/.test(line)) out.push("people");
     if (
       cmd === "gws" &&
-      /\bcalendar\b/.test(seg) &&
-      /\b(insert|create|update|patch|move|quickAdd)\b/.test(seg)
+      /\bcalendar\b/.test(line) &&
+      /\b(insert|create|update|patch|move|quickAdd)\b/.test(line)
     )
       out.push("people");
   }
-  return uniq(out);
+}
+
+/** The bans one shell command names, read from its structure. */
+export function commandBans(
+  command: string,
+  cwd: string | null,
+  depth = 0,
+  work: string | null = null,
+): Grant[] {
+  if (readOnly(command)) return [];
+  const reader = new BanReader(command, depth, work);
+  // SQL that removes a table's data, wherever it is written.
+  if (
+    /\b(drop\s+(table|database|schema)|truncate\s+(table\s+)?[\w"`]+|delete\s+from\s+[\w"`]+)/i.test(
+      command,
+    )
+  )
+    reader.out.push("destroy");
+  // A mail or chat service named anywhere (python3 -c, node -e, a URL in a script).
+  if (MESSAGE_HOST.test(command)) reader.out.push("people");
+  // A nested shell too deep to follow is not read as harmless.
+  if (depth > 3) return uniq([...reader.out, "destroy"]);
+  const { parts, odd } = parseShell(command);
+  // What could not be read and speaks of a delete is one.
+  if (odd && DELETE_WORD.test(command)) reader.out.push("destroy");
+  reader.walk(parts, reader.place(cwd));
+  return uniq(reader.out);
 }
 
 /**
@@ -576,16 +869,6 @@ export function textBans(text: string, cwd: string | null = null): Grant[] {
   return uniq([...text.matchAll(/`([^`\n]+)`/g)].flatMap((m) => commandBans(m[1] as string, cwd)));
 }
 
-const MARKERS = ["\nFull command: ", "\nIn: ", "\nDetails: ", "\nReason given: "];
-/** The value of a cardDetail line: from its marker to the next marker (it may span lines). */
-function field(text: string, marker: string): string | null {
-  const at = text.indexOf(marker);
-  if (at < 0) return null;
-  const from = at + marker.length;
-  const ends = MARKERS.map((m) => text.indexOf(m, from)).filter((i) => i >= 0);
-  return text.slice(from, ends.length ? Math.min(...ends) : text.length);
-}
-
 /** A shell command a tool card carries (its presentation), or null. */
 function toolCommand(details: string | null): string | null {
   if (!details) return null;
@@ -603,52 +886,47 @@ function toolCommand(details: string | null): string | null {
   return null;
 }
 
-/** The whole command of an «approval: run …» card, also across lines; null when unread. */
-function runCommand(cardText: string): string | null {
-  // AGT-519: the summary line's code span may use more backticks; the raw
-  // command is always on «Full command:». Older records: one backtick pair.
-  const full = field(`\n${cardText}`, "\nFull command: ");
-  if (full !== null) return full;
-  if (!cardText.startsWith("approval: run `")) return null;
-  const body = cardText.slice("approval: run `".length);
-  const stop = MARKERS.map((m) => body.indexOf(m)).filter((i) => i >= 0);
-  const shown = body.slice(0, stop.length ? Math.min(...stop) : body.length);
-  return shown.endsWith("`") ? shown.slice(0, -1) : null;
+/**
+ * The shell command of a worker's approval card, from the card's record
+ * (NeedsYou.approval), never from its text: a line of the command could look like a
+ * label there (AGT-521). Null when there is none, or it was too long to keep whole.
+ */
+function cardCommand(card: ApprovalDetail): string | null {
+  if (card.truncated) return null;
+  if (card.subjectKind === "command") return card.command?.trim() ? card.command : null;
+  return toolCommand(card.details ?? null);
 }
 
 /** AGT-559: the card's command only reads files, by its structure: no model has to judge it. */
-export function cardReadOnly(cardText: string): boolean {
-  const command = cardText.startsWith("approval: run ") ? runCommand(cardText) : null;
+export function cardReadOnly(card: ApprovalDetail | undefined): boolean {
+  const command = card?.subjectKind === "command" ? cardCommand(card) : null;
   return command !== null && readOnly(command);
 }
 
 /**
- * A worker's approval card, as the plugin stores it (runtime.ts cardDetail): the
- * command or tool, its folder, the provider's reason. Null when it cannot be read:
- * the card then goes to the user. `work`: the task's own work folder (AGT-559).
+ * The bans of a worker's approval card, read from its record. Null when the record is
+ * missing or cut: the card then goes to the user. `work`: the task's own work folder
+ * (AGT-559).
  */
-export function cardBans(cardText: string, work: string | null = null): Grant[] | null {
-  const t = `\n${cardText}`;
-  const cwd = field(t, "\nIn: ")?.trim() || null;
-  const out: Grant[] = [];
-  if (cardText.startsWith("approval: run ")) {
-    const command = runCommand(cardText);
+export function cardBans(
+  card: ApprovalDetail | undefined,
+  work: string | null = null,
+): Grant[] | null {
+  if (!card || card.truncated) return null;
+  const cwd = card.cwd ?? null;
+  if (card.subjectKind === "command") {
+    const command = cardCommand(card);
+    return command === null ? null : commandBans(command, cwd, 0, work);
+  }
+  if (card.subjectKind !== "tool_use") return [];
+  if (!card.tool) return null;
+  const out = toolBans(card.tool);
+  if (toolWords(card.tool).some((w) => TOOL_SHELL.has(w))) {
+    const command = cardCommand(card);
     if (command === null) return null;
     out.push(...commandBans(command, cwd, 0, work));
-    return uniq(out);
   }
-  const tool = /^approval: use ([^\n]+)/.exec(cardText)?.[1]?.trim();
-  if (tool) {
-    out.push(...toolBans(tool));
-    if (toolWords(tool).some((w) => TOOL_SHELL.has(w))) {
-      const command = toolCommand(field(t, "\nDetails: ")?.trim() ?? null);
-      if (command === null) return null;
-      out.push(...commandBans(command, cwd, 0, work));
-    }
-    return uniq(out);
-  }
-  if (/^approval: (change files|a plan|permissions)\b/.test(cardText)) return uniq(out);
-  return null;
+  return uniq(out);
 }
 
 /** A ban in words the user reads. */
