@@ -13,6 +13,14 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.10.5 — 2026-12-16
+
+- **Faster chats.** Long conversations render only nearby messages. Scrolling keeps your place across pages, and status timers no longer redraw the conversation.
+- **Clearer answers.** Related results appear together, with original sources available. Technical details collapse and read markers update sooner.
+- **More reliable recovery.** Agents can switch eligible models when credits run out, keep the correct account and recover interrupted work without outdated progress messages.
+- **Better drafts.** Replies respect the requested language and preserve quoted text and signatures.
+- **Other fixes.** A missing Gmail message no longer holds up unrelated events. Section management and folder bindings save more reliably.
+
 ## 0.10.4 — 2026-12-12
 
 - **Keep agent tools when a skill is unavailable.** Moving or reloading the plugin folder no longer drops an agent's tools if a built-in skill is temporarily missing on disk; unavailable skills are skipped with a warning and picked back up once restored (AGT-529).
