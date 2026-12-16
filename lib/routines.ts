@@ -2125,7 +2125,7 @@ async function routineTask(
     ...(place ? { computer: { place: place.place } } : {}),
     wakeDelivery: null,
     brief: parts.brief,
-    workDir: parts.workDir,
+    ...(parts.brief.includes(`./${parts.workDir}/`) ? { workDir: parts.workDir } : {}),
     // AGT-511: the first message the same every run; this run's part in a file.
     ...(rt.settings.routineRunFile
       ? {

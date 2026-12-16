@@ -1285,7 +1285,7 @@ export async function startTask(
       : {}),
     wakeDelivery: null,
     brief,
-    workDir,
+    ...(brief.includes(`./${workDir}/`) ? { workDir } : {}),
     ...approvedStepField(rt, slug),
     lastInstruction: null,
     revision: 1,
@@ -3762,7 +3762,8 @@ async function startSuccessor(
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
-  task.workDir = workDir;
+  if (brief.includes(`./${workDir}/`)) task.workDir = workDir;
+  else delete task.workDir;
   delete task.approvedStep;
   Object.assign(task, approvedStepField(rt, slug));
   if (reply && ctx.userSource)

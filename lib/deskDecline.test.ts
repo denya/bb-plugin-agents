@@ -138,6 +138,7 @@ test("a check's refusal after the yes is one line, no question; a step not yet a
     refusedAfterYes({ approvedStep: COMMAND }, { kind: "step", value: "git push" }),
   ).toBeNull();
   expect(refusedAfterYes({}, b)).toBeNull();
+  expect(refusedAfterYes({ approvedStep: COMMAND }, { kind: "step", value: "bb" })).toBeNull();
   // A step answered before and asked again ends the same way; a finished result stays as it is.
   const again = refusedAfterYes(
     { blockedAnswered: ["step git push"] },

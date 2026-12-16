@@ -9057,7 +9057,7 @@ export const DESK_READ_DECLINED =
 
 /** AGT-559: what a worker reads when its delete by a relative path came back. */
 export const fullPathNote = (work: string | null): string =>
-  `From the Agents plugin: the plugin sent this command back once; the user did not refuse it. It deletes by a relative path, and the plugin cannot see your current folder. Run it again with the full path of what it deletes.${work ? ` Your own work folder is ${work}.` : ""}`;
+  `From the Agents plugin: the plugin sent this command back once; the user did not refuse it. It deletes or discards files relative to your current folder, which the plugin cannot see. Run it again with full paths (for git: git -C <full path>).${work ? ` Your own work folder is ${work}.` : ""}`;
 
 /** What the plugin answers a worker's native question with (redirectNativeQuestion). */
 export const NATIVE_QUESTION_REDIRECT =
