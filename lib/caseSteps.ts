@@ -7,6 +7,7 @@ import { type Journal, keyFor, owed, retryMs, transaction, unbound } from "./cas
 import { caseCandidate, observe, resource, timed } from "./caseQuota.ts";
 import { chainAfter, linkKey } from "./fallback.ts";
 import { sha256 } from "./ids.ts";
+import { expectedLanguage } from "./language.ts";
 import { pauseReason } from "./pause.ts";
 import { cachedProbes, probeApprovalValid, probeStopped } from "./probes.ts";
 import { scopeHashOf, unapproved } from "./routines.ts";
@@ -193,8 +194,10 @@ function setAside(j: Journal, run: string) {
 /**
  * Why this run is not complete. `late`: its wait is over, so what is only still owed
  * no longer counts; an unrecorded event, a write or a delivery in doubt always does.
+ * `tacit` (AGT-563): a probe run that ended quiet. Its events with no record are
+ * settled as «nothing new»; whatever it did register is checked all the same.
  */
-export function caseProblem(rt: Runtime, slug: string, t: Task, late = false) {
+export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, tacit = false) {
   if (
     !t.routine ||
     !rt.store
@@ -207,9 +210,14 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false) {
   return transaction(rt.store.root, (j) => {
     const run = runKey(slug, t);
     const aside = setAside(j, run);
-    const entries = j.runs?.[run];
-    if (!entries) return "Case scan has no recorded outcome.";
-    if (t.routine?.probe) {
+    const settled = tacit && !!t.routine?.probe;
+    const ru = expectedLanguage(t) === "Russian";
+    const entries = j.runs?.[run] ?? (settled ? {} : null);
+    if (!entries)
+      return ru
+        ? "Запуск не записал, чем закончилась проверка сообщений."
+        : "The run did not record how its check of the messages ended.";
+    if (t.routine?.probe && !settled) {
       const events = p?.pending?.approval?.events;
       if (
         !events?.length ||
@@ -218,7 +226,9 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false) {
           return !parts || !entries[keyFor(parts[1]!, parts[2]!, parts[3]!)];
         })
       )
-        return "Some approved events have no recorded disposition.";
+        return ru
+          ? "Запуск не записал итог по части сообщений."
+          : "The run did not record an outcome for some of the messages.";
     }
     const ids = Object.values(entries)
       .flat()
