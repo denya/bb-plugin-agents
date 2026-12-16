@@ -260,8 +260,10 @@ test("a denial after admission only moves the nested step, no quota or self-vali
     ms: 1,
     text: JSON.stringify({ input: sha256(evidence), result: "ok", status: "complete" }),
   }));
-  expect(caseProblem(self.rt, "s", self.t)).toBeTruthy();
-  expect(transaction(self.rt.store.root, (j) => j.steps?.[sid]?.receipt)).toBeUndefined();
+  // The worker's own word is no answer: it never becomes a receipt.
+  const own = transaction(self.rt.store.root, (j) => j.steps![sid]!);
+  expect(own.receipt).toBeUndefined();
+  expect(own.insufficient?.cause).toBe("answer");
 });
 test("done and quiet are rejected without the mandatory step, and local and routed paths exclude each other", async () => {
   for (const status of ["done", "nothing"]) {
@@ -862,4 +864,328 @@ test("AGT-563: a scheduled run that answers nothing must still record its scan",
   reply(w.rt, "nothing", 1, "");
   await w.rt.processThread("s", "worker");
   expect(w.t.state).toBe("failed");
+});
+
+// AGT-561 (D-132): a check always ends, and it sees the pages.
+type Runner = typeof runPrompt;
+const says = (value: object | string, opened?: number): Runner => {
+  return async (_rt, prompt, _title, pick) => ({
+    text:
+      typeof value === "string"
+        ? value
+        : JSON.stringify({ input: prompt.match(/"input":"([a-f0-9]+)"/)?.[1], ...value }),
+    executor: "reviewer",
+    model: pick!.model,
+    ms: 1,
+    ...(opened === undefined ? {} : { opened }),
+  });
+};
+const counted = (run: Runner) => {
+  const calls: Parameters<Runner>[] = [];
+  const wrapped: Runner = (...args) => {
+    calls.push(args);
+    return run(...args);
+  };
+  return { calls, wrapped };
+};
+const lacking = { status: "insufficient", result: "Page 2 is not legible.", missing: ["page 2"] };
+
+test("AGT-561: `insufficient` is the last word on its material: findings kept, no new run, no draft", async () => {
+  const w = await setup();
+  const id = await w.register("validate", "scan text", "10|1");
+  const did = await w.register("draft", evidence, "10|2");
+  const { calls, wrapped } = counted(says(lacking));
+  const cmd = { id, phase: "run", evidence: "scan text" };
+  const first = await w.act(cmd, wrapped);
+  expect(first).toMatchObject({
+    state: "insufficient",
+    result: lacking.result,
+    missing: lacking.missing,
+  });
+  // Again, after a reload, registered again, and in the next run.
+  const restarted = new Runtime(w.rt.bb, w.rt.store, w.rt.roles, w.rt.settings);
+  expect(await w.act(cmd, wrapped, restarted)).toEqual(first);
+  expect(await w.register("validate", "scan text", "10|1")).toBe(id);
+  w.t.routine!.run = "next";
+  await w.register("validate", "scan text", "10|1");
+  await w.register("draft", evidence, "10|2");
+  expect(await w.act(cmd, wrapped)).toEqual(first);
+  expect(calls).toHaveLength(1);
+  expect(await w.act({ id: did, phase: "prepare", live: live(1), evidence })).toMatchObject({
+    state: "unavailable",
+  });
+  expect((await w.act({ id: did, phase: "write", live: live(2), plan })).state).toBe("unavailable");
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+  // New material opens the check and its draft again.
+  const next = await w.register("validate", "better scan text", "10|1");
+  expect((await w.act({ id: did, phase: "prepare", live: live(3), evidence })).state).toBe(
+    "pending",
+  );
+  await w.act({ id: next, phase: "run", evidence: "better scan text" });
+  expect((await w.act({ id: did, phase: "prepare", live: live(4), evidence })).state).toBe(
+    "prepare-here",
+  );
+  restarted.dispose();
+});
+
+test("AGT-561: discrepancies are a complete result; a fenced answer is read", async () => {
+  const w = await setup();
+  const id = await w.register("validate");
+  const body = { status: "complete", result: "One digit differs.", input: sha256(evidence) };
+  const out = await w.act(
+    { id, phase: "run", evidence },
+    says(`\`\`\`json\n${JSON.stringify(body)}\n\`\`\``),
+  );
+  expect(out).toMatchObject({ state: "confirmed", result: "One digit differs." });
+});
+
+test("AGT-561: no usable answer means exactly two runs, and each cause has its own reason", async () => {
+  const reasons = new Set<string>();
+  const bad: [string, Runner][] = [
+    ["answer", says("It looks fine to me.")],
+    ["tool", async () => ({ tool: "commandExecution", model: "m", ms: 1 })],
+    ["timeout", async () => ({ outage: "no answer", ended: "timeout", model: "m", ms: 1 })],
+    [
+      "failed",
+      async () => ({
+        outage: "failed",
+        ended: "failed",
+        limit: { kind: "other", scope: "account", resetsAtMs: null },
+        model: "m",
+        ms: 1,
+      }),
+    ],
+  ];
+  for (const [cause, run] of bad) {
+    const w = await setup();
+    const id = await w.register("validate");
+    const { calls, wrapped } = counted(run);
+    const out = await w.act({ id, phase: "run", evidence }, wrapped);
+    expect(out.state).toBe("insufficient");
+    expect(calls).toHaveLength(2);
+    expect(transaction(w.rt.store.root, (j) => j.steps![id]!.insufficient!.cause as string)).toBe(
+      cause,
+    );
+    reasons.add(out.reason!);
+    await w.act({ id, phase: "run", evidence }, wrapped);
+    expect(calls).toHaveLength(2);
+  }
+  expect(reasons.size).toBe(4);
+});
+
+test("AGT-561: after a reload a late answer counts; an unfinished run is stopped and counted", async () => {
+  for (const finished of [true, false]) {
+    const w = await setup();
+    const id = await w.register("validate");
+    const stopped: string[] = [];
+    Object.assign(w.rt, { findOwnThreadByTicket: async () => "thr_check" });
+    Object.assign(w.rt.sdk.threads, {
+      stop: async ({ threadId }: { threadId: string }) => {
+        stopped.push(threadId);
+      },
+      archive: async () => ({}),
+    });
+    const scope = { kind: "turn", turnId: "turn" };
+    const text = JSON.stringify({ input: sha256(evidence), ...lacking });
+    const rows = [
+      { scope, type: "turn/started", seq: 1 },
+      { scope, type: "item/completed", seq: 2, data: { item: { type: "agentMessage", text } } },
+      { scope, type: "turn/completed", seq: 3, data: { status: "completed" } },
+    ];
+    Object.assign(w.rt.sdk.threads.events, {
+      list: async () => (finished ? rows : rows.slice(0, 1)),
+    });
+    transaction(w.rt.store.root, (j) => {
+      Object.assign(j.steps![id]!, { ticket: "old", model: "codex/m", started: Date.now() });
+    });
+    const { calls, wrapped } = counted(w.runner);
+    const out = await w.act({ id, phase: "run", evidence }, wrapped);
+    expect(out.state).toBe(finished ? "insufficient" : "confirmed");
+    expect(calls).toHaveLength(finished ? 0 : 1);
+    expect(stopped).toEqual(finished ? [] : ["thr_check"]);
+    expect(transaction(w.rt.store.root, (j) => j.steps![id]!.attempts)).toBe(
+      finished ? undefined : 1,
+    );
+  }
+});
+
+test("AGT-561: a write in doubt outlives its ended check and is still read back", async () => {
+  const w = await setup();
+  const id = await w.register("draft", evidence, "10|2");
+  await w.act({ id, phase: "prepare", live: live(1), evidence });
+  expect((await w.act({ id, phase: "write", plan, live: live(2) })).state).toBe("write");
+  const v = await w.register("validate", "new scan", "10|3");
+  await w.act({ id: v, phase: "run", evidence: "new scan" }, says(lacking));
+  // Still in doubt: it blocks the run, before and after the wait.
+  expect(caseProblem(w.rt, "s", w.t, true)).toBeTruthy();
+  // Read back as not written: nothing is in doubt any more, and it is not written unchecked.
+  expect((await w.act({ id, phase: "readback", live: live(3) })).state).toBe("unavailable");
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+});
+
+async function pages(w: Awaited<ReturnType<typeof setup>>, n = 2) {
+  const { mkdirSync, realpathSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { stepInput } = await import("./caseFiles.ts");
+  const dir = join(realpathSync(w.rt.store.root), "..", `work-${Math.random()}`);
+  mkdirSync(dir, { recursive: true });
+  Object.assign(w.rt.sdk.environments, {
+    get: async () => ({ hostId: "host_1", status: "ready", path: dir }),
+  });
+  const files = Array.from({ length: n }, (_, i) => {
+    const bytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(`page ${i}`),
+    ]);
+    const path = join(dir, `p${i}.png`);
+    writeFileSync(path, bytes);
+    return { path, sha256: sha256(bytes) };
+  });
+  const input = stepInput(evidence, files);
+  const register = async () =>
+    (
+      await saveCaseFact(w.rt, "s", w.t, {
+        ...approved,
+        steps: [{ step: "validate", input, evidence, files }],
+      })
+    ).steps![0]!;
+  return { files, register, dir };
+}
+
+test("AGT-561: the pages go to the worker's own provider only, and the journal holds no bytes", async () => {
+  const w = await setup(0);
+  const p = await pages(w);
+  const id = await p.register();
+  const { calls, wrapped } = counted(says({ status: "complete", result: "Digit differs." }));
+  // The preferred and first models of the chain are on other providers.
+  const out = await w.act({ id, phase: "run" }, wrapped);
+  expect(out.state).toBe("confirmed");
+  expect(calls.map((c) => c[3]!.provider)).toEqual(["codex"]);
+  expect(calls[0]![3]!.pages!.map((x) => x.ext)).toEqual(["png", "png"]);
+  expect(calls[0]![3]!.timeoutSec).toBe(240);
+  expect(JSON.stringify(transaction(w.rt.store.root, (j) => j))).not.toContain("page 0");
+});
+
+test("AGT-561: a worker on a provider that was never tried with pages: an end with its reason, not a loop", async () => {
+  const w = await setup(0);
+  w.t.provider = "antigravity-plus";
+  const id = await (await pages(w)).register();
+  const { calls, wrapped } = counted(w.runner);
+  expect(await w.act({ id, phase: "run" }, wrapped)).toMatchObject({ state: "unavailable" });
+  expect(calls).toHaveLength(0);
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+});
+
+test("AGT-561: where pages are opened one by one, `complete` needs every page", async () => {
+  for (const opened of [1, 2]) {
+    const w = await setup(0);
+    w.t.provider = ids[0]!;
+    w.t.model = models[0]!;
+    const id = await (await pages(w)).register();
+    const out = await w.act(
+      { id, phase: "run" },
+      says({ status: "complete", result: "All read." }, opened),
+    );
+    expect(out.state).toBe(opened === 2 ? "confirmed" : "insufficient");
+    expect(out.result).toBe("All read.");
+  }
+});
+
+test("AGT-561: a page changed after registration is not sent; registered again it runs", async () => {
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const w = await setup(0);
+  const p = await pages(w);
+  const id = await p.register();
+  const good = readFileSync(p.files[1]!.path);
+  writeFileSync(p.files[1]!.path, "changed");
+  const { calls, wrapped } = counted(w.runner);
+  expect(await w.act({ id, phase: "run" }, wrapped)).toMatchObject({ state: "unavailable" });
+  expect(calls).toHaveLength(0);
+  writeFileSync(p.files[1]!.path, good);
+  expect(await p.register()).toBe(id);
+  expect((await w.act({ id, phase: "run" }, wrapped)).state).toBe("confirmed");
+});
+
+test("AGT-561: three runs where only the check fell short: each done at once with a line, no failures", async () => {
+  const w = await probeRun([]);
+  w.r.failures = 0;
+  w.t.language = "Russian";
+  for (const [i, status] of ["done", "nothing", "done"].entries()) {
+    Object.assign(w.t, { state: "running", result: null });
+    delete w.t.caseWait;
+    w.t.eventCursor = 0;
+    w.t.routine = { ...w.t.routine!, run: `r${i}`, quiet: undefined } as never;
+    const id = await w.register("validate");
+    await w.act({ id, phase: "run", evidence }, says(lacking));
+    reply(w.rt, status, 1, status === "done" ? "Файлы разложены." : "");
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("done");
+    expect(w.t.result?.text).toContain("Не проверено: проверок 1 (не хватило материала: 1).");
+    // The findings may name a client: they are not pasted by the plugin.
+    expect(w.t.result?.text).not.toContain("legible");
+    expect(w.r.failures).toBe(0);
+  }
+});
+
+test("AGT-561: the wait ends as soon as the last open step ends without a receipt", async () => {
+  const start = new Date("2026-12-16T09:07:00Z");
+  setSystemTime(start);
+  const w = await setup();
+  const id = await w.register("validate");
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.recovery?.cause).toBe("case-step");
+  await w.act({ id, phase: "run", evidence }, says(lacking));
+  await w.rt.decideLimits("s", start.getTime() + 1000);
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toContain("All other cases are done.");
+  expect(w.t.result?.text).toContain("Not checked: 1 check(s) (not enough material: 1).");
+});
+
+test("AGT-561: a failure the worker reports itself stays a failure", async () => {
+  const w = await setup();
+  const id = await w.register("validate");
+  await w.act({ id, phase: "run", evidence }, says(lacking));
+  reply(w.rt, "failed", 1, "A source could not be read.");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("failed");
+});
+
+test("AGT-561: a case thread's update with an insufficient check is closed, not asked for again", async () => {
+  const { driveCase } = await import("./caseDelivery.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  const rows: unknown[] = [];
+  const sent: unknown[] = [];
+  Object.assign(w.rt.sdk.threads.events, { list: async () => rows });
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ input }: { input: unknown[] }) => {
+      sent.push(input);
+      const scope = { kind: "turn", turnId: "routed" };
+      const item = { type: "agentMessage", text: "Done" };
+      rows.push(
+        {
+          seq: 1,
+          type: "client/turn/requested",
+          data: { originPluginId: "agents", input, requestId: "req" },
+        },
+        { seq: 2, type: "turn/started", scope },
+        { seq: 3, type: "item/completed", scope, data: { item } },
+        { seq: 4, type: "turn/completed", scope, data: { status: "completed" } },
+      );
+      return { delivery: "queued", queuedMessage: { id: "q" } };
+    },
+  });
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+  const state = () => transaction(w.rt.store.root, (j) => j.cases[key]!);
+  const id = state().pending[0]!.steps![0]!;
+  await driveCase(w.rt, key);
+  const out = await caseStep(w.rt, "thr_target", undefined, { id, phase: "run" }, says(lacking));
+  expect(out.state).toBe("insufficient");
+  await driveCase(w.rt, key);
+  await driveCase(w.rt, key);
+  expect(state().pending).toHaveLength(0);
+  expect(state().done).toHaveLength(1);
+  expect(sent).toHaveLength(1);
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
 });

@@ -77,13 +77,34 @@ export const caseFile = (root: string) => join(root, "case-delivery.sqlite");
 export const retryMs = 300000;
 export const NO_BINDING = "Missing binding or execution settings";
 export const AMBIGUOUS = "ambiguous binding";
-export const RESUME_TEXT =
-  "[Case update] Resume only the missing registered steps. Use the previous fact in this thread. Never repeat filing or an earlier write.";
+const RESUME_HEAD = "[Case update] Resume only the missing registered steps.";
+export const RESUME_TEXT = `${RESUME_HEAD} Use the previous fact in this thread. Never repeat filing or an earlier write. A step that answers insufficient or unavailable is final: report it as not checked with its findings and do not send the same material again.`;
+/** A resume request, also one saved by an earlier version with a shorter text. */
+export const isResume = (f: Fact) => f.text.startsWith(RESUME_HEAD);
 /** AGT-552: no single permanent thread: saved for review, never the sending run's failure. */
 export const unbound = (c: CaseState) =>
   !!c.hold && (!c.root || c.hold === NO_BINDING || c.hold === AMBIGUOUS);
-/** A step still owed: neither confirmed nor dropped as impossible to run. */
-export const owed = (j: Journal, id: string) => !j.steps?.[id]?.receipt && !j.steps?.[id]?.dropped;
+/** A step that ended with no receipt: it could not run, or its material was not enough (AGT-561). */
+export const ended = (j: Journal, id: string) => {
+  const s = j.steps?.[id];
+  return !!s && !s.receipt && !!(s.dropped || s.insufficient);
+};
+/** A step still owed: neither confirmed nor ended without a receipt. */
+export const owed = (j: Journal, id: string) => !j.steps?.[id]?.receipt && !ended(j, id);
+/**
+ * AGT-561: a draft whose independent check ended without a receipt will never be open to
+ * write, on either path. It leaves with that reason. A write or a run in doubt stays.
+ */
+export function dropDependents(j: Journal, now: number) {
+  const dropped: string[] = [];
+  for (const [id, s] of Object.entries(j.steps ?? {})) {
+    if (!owed(j, id) || s.expected || s.ticket || s.busy) continue;
+    if (!s.validators?.some((v) => ended(j, v))) continue;
+    s.dropped = { reason: "Its independent check ended without a result.", at: now, by: "check" };
+    dropped.push(id);
+  }
+  return dropped;
+}
 
 // No SDK call or model execution under a database transaction. A crashed
 // process loses the lease, never the persisted creation/send intent.
@@ -168,14 +189,14 @@ export function dropImpossible(root: string, key: string, now: number) {
       const s = idle(id);
       if (s && !s.evidence) drop(id, "Its evidence was never saved.");
     }
-    for (const id of ids)
-      if (idle(id)?.validators?.some((v) => j.steps?.[v]?.dropped))
-        drop(id, "Its independent check could not run.");
-    for (const f of c.pending)
-      if (f.steps?.length) f.steps = f.steps.filter((id) => !j.steps?.[id]?.dropped);
+    for (const id of dropDependents(j, now)) if (ids.includes(id)) dropped.push(id);
+    // While a turn runs it may still ask for the outcome of a step that has ended.
+    if (!c.flight)
+      for (const f of c.pending)
+        if (f.steps?.length) f.steps = f.steps.filter((id) => !ended(j, id));
     if (!c.flight && !c.hold)
       c.pending = c.pending.filter((f) => {
-        if (f.text !== RESUME_TEXT || f.steps?.some((id) => owed(j, id))) return true;
+        if (!isResume(f) || f.steps?.some((id) => owed(j, id))) return true;
         c.done.push(f.id);
         return false;
       });
@@ -199,7 +220,7 @@ export function acquire(root: string, key: string, now: number) {
       const needed = new Set(
         c.pending[0]?.steps
           ?.flatMap((id) => j.steps?.[id]?.validators ?? [])
-          .filter((id) => !j.steps?.[id]?.receipt),
+          .filter((id) => owed(j, id)),
       );
       const at = c.pending.findIndex((f) => f.steps?.some((id) => needed.has(id)));
       if (at > 0) c.pending.unshift(...c.pending.splice(at, 1));

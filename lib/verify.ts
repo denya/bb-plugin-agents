@@ -9,6 +9,7 @@
 // one-turn check thread (runPrompt, runCheck) and its verdict.
 
 import { randomBytes } from "node:crypto";
+import { attachedPages, opensPage, type Page, pagesOpened } from "./caseFiles.ts";
 import { newTaskRef } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import { spawnModeFor } from "./permission.ts";
@@ -119,12 +120,19 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Verifier threads this plugin started, never a send target. */
 export const verifierThreads = new Set<string>();
 
-/** The first tool-like item a check's turn started (a command, a file change, a tool call), or null. */
-export function usedTool(rows: readonly EventRowLike[]): string | null {
+/**
+ * The first tool-like item a check's turn started (a command, a file change, a tool
+ * call), or null. `pages`: the copies of a step's page images, the only files it may open.
+ */
+export function usedTool(
+  rows: readonly EventRowLike[],
+  pages?: ReadonlySet<string>,
+): string | null {
   for (const r of rows) {
     if (r.type !== "item/completed" && r.type !== "item/started") continue;
     const item = (r.data as { item?: { type?: string } } | undefined)?.item;
     const t = item?.type ?? "";
+    if (item && pages?.size && opensPage(item, pages)) continue;
     if (t && !["agentMessage", "reasoning", "userMessage", "plan"].includes(t)) return t;
   }
   return null;
@@ -149,9 +157,11 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
 }
 
 export type PromptOutcome =
-  | { text: string; model: string; ms: number; executor?: string }
+  | { text: string; model: string; ms: number; executor?: string; opened?: number }
   | {
       outage: string;
+      /** The turn ran and gave no answer: it ended badly, or the time was up. */
+      ended?: "failed" | "timeout";
       model: string;
       ms: number;
       noModel?: true;
@@ -165,7 +175,14 @@ export async function runPrompt(
   rt: Runtime,
   prompt: string,
   title: string,
-  pick?: { provider: string; model: string; reasoning: string; ticket: string },
+  pick?: {
+    provider: string;
+    model: string;
+    reasoning: string;
+    ticket: string;
+    pages?: readonly Page[];
+    timeoutSec?: number;
+  },
 ): Promise<PromptOutcome> {
   // AGT-260: a checker model may not have been resolved at plugin start.
   if (!pick && (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim()))
@@ -183,7 +200,7 @@ export async function runPrompt(
     return { outage: "no check model is available yet", model: "none", ms: 0, noModel: true };
   const model = `${s.verifierProvider}/${s.verifierModel}`;
   const start = Date.now();
-  const timeoutSec = s.verifierTimeoutSec;
+  const timeoutSec = pick?.timeoutSec ?? s.verifierTimeoutSec;
   const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
   // Over the cap the check waits for a free slot; that is not an outage.
@@ -214,6 +231,22 @@ export async function runPrompt(
     const fit = await spawnModeFor(rt, s.verifierProvider, s.verifierModel, "accept-edits");
     if (pick && ("error" in fit || fit.permissionMode !== "accept-edits"))
       return { outage: "no isolated execution mode", model, ms: ms(), notStarted: true };
+    // As attachments, never as paths: BB copies them into the check's own thread,
+    // where it may read them without an approval card (AGT-561, tried live).
+    const images: { type: "localImage"; path: string; sourceProjectId: string }[] = [];
+    for (const [i, page] of (pick?.pages ?? []).entries()) {
+      const copy = await rt.sdk.projects.attachments.upload({
+        projectId: rt.personalProjectId,
+        clientFile: page.bytes,
+        filename: `page-${i + 1}.${page.ext}`,
+        mimeType: `image/${page.ext === "jpg" ? "jpeg" : page.ext}`,
+      });
+      images.push({
+        type: "localImage",
+        path: copy.path,
+        sourceProjectId: rt.personalProjectId,
+      });
+    }
     requested = true;
     const thread = await rt.sdk.threads.spawn({
       projectId: rt.personalProjectId,
@@ -233,7 +266,7 @@ export async function runPrompt(
       visibility: "hidden",
       title,
       pluginMetadata: { role: "verifier", ...(pick ? { ticket: pick.ticket } : {}) },
-      input: [{ type: "text", text: prompt, mentions: [] }],
+      input: [{ type: "text", text: prompt, mentions: [] }, ...images],
     });
     threadId = thread.id;
     verifierThreads.add(thread.id);
@@ -247,7 +280,9 @@ export async function runPrompt(
       )) as EventRowLike[];
       // B-194 (Security's audit H9): a check only reads its prompt. One that ran
       // a command, edited a file or called a tool is not trusted.
-      const tool = usedTool(rows);
+      // A check with pages may open its own copies of them, and nothing else.
+      const pages = images.length ? attachedPages(rows, thread.id) : undefined;
+      const tool = usedTool(rows, pages);
       if (tool) {
         await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
         return { tool, model, ms: ms() };
@@ -255,15 +290,27 @@ export async function runPrompt(
       const done = reduceTurns(rows)[0];
       if (!done) continue;
       if (done.status === "completed")
-        return { text: done.text, model, ms: ms(), ...(pick ? { executor: thread.id } : {}) };
+        return {
+          text: done.text,
+          model,
+          ms: ms(),
+          ...(pick ? { executor: thread.id } : {}),
+          ...(pages ? { opened: pagesOpened(rows, pages) } : {}),
+        };
       return {
-        ...(pick ? { limit: classifyFailure(done) } : {}),
+        ...(pick ? { limit: classifyFailure(done), ended: "failed" as const } : {}),
         outage: `the check's turn ${done.status}${done.error ? `: ${cut(scrub(done.error), 80)}` : ""}`,
         model,
         ms: ms(),
       };
     }
-    return { outage: `no answer in ${timeoutSec} s`, model, ms: ms() };
+    if (pick) await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+    return {
+      outage: `no answer in ${timeoutSec} s`,
+      model,
+      ms: ms(),
+      ...(pick ? { ended: "timeout" as const } : {}),
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const status = (err as { status?: number } | null)?.status;

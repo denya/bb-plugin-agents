@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { z } from "zod";
+import { checkPages, pageFile } from "./caseFiles.ts";
 import {
   acquire,
   type CaseState,
@@ -16,6 +17,7 @@ import {
   type Flight,
   keyFor,
   NO_BINDING,
+  owed,
   RESUME_TEXT,
   retryMs,
   settle,
@@ -23,7 +25,7 @@ import {
   update,
 } from "./caseJournal.ts";
 import { caseCandidate, denial, observe, resetDate, resource, timed } from "./caseQuota.ts";
-import { register, runKey, stepProblem } from "./caseSteps.ts";
+import { openProblem, register, runKey } from "./caseSteps.ts";
 import { outsideThreadCircle } from "./circles.ts";
 import { chainAfter } from "./fallback.ts";
 import { stepLines } from "./handover.ts";
@@ -52,8 +54,13 @@ export const requirement = z
     independent: z.literal(true).optional(),
     preferred: z.string().optional(),
     evidence: z.string().min(1).optional(),
+    /** AGT-561: the page images of a check, in page order. */
+    files: z.array(pageFile).min(1).optional(),
   })
-  .strict();
+  .strict()
+  .refine((n) => !n.files || (n.step !== "draft" && !!n.evidence), {
+    message: "Page files go with the evidence text of an extract or validate step.",
+  });
 const spec = z
   .object({
     local: z.boolean().optional(),
@@ -152,6 +159,8 @@ export async function saveCaseFact(rt: Runtime, slug: string, t: Task, data: unk
     throw new Error("Case thread is not in scope.");
   if (a.local && (thread || (!a.steps?.length && !a.skip)))
     throw new Error("A local event needs its required steps or a reason.");
+  for (const need of a.steps ?? [])
+    if (need.files) need.files = await checkPages(rt, t.threadId, need.files);
   const steps = transaction(rt.store.root, (j) => register(j, slug, t, a, r.scopeHash));
   if (a.local) return { state: "local", steps, action: "none" };
   const env = thread?.environmentId
@@ -353,8 +362,8 @@ async function reconcile(rt: Runtime, key: string, token: string, c: CaseState, 
       return;
     }
     const fact = s.pending[0];
-    if (!denied && fact && o.status === "completed" && stepProblem(j, fact.steps ?? [])) {
-      const missing = fact.steps?.filter((id) => !j.steps?.[id]?.receipt) ?? [];
+    if (!denied && fact && o.status === "completed" && openProblem(j, fact.steps ?? [])) {
+      const missing = fact.steps?.filter((id) => owed(j, id)) ?? [];
       if (j.claims[f.dest.account] === f.key) delete j.claims[f.dest.account];
       delete s.flight;
       fact.steps = missing;
@@ -372,7 +381,7 @@ async function reconcile(rt: Runtime, key: string, token: string, c: CaseState, 
       Date.now(),
       denied
         ? "blocked"
-        : o.status === "completed" && !stepProblem(j, s.pending[0]?.steps ?? [])
+        : o.status === "completed" && !openProblem(j, s.pending[0]?.steps ?? [])
           ? "done"
           : "uncertain",
       denied?.until,
@@ -584,7 +593,7 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
           proof,
           fact.text,
           fact.steps?.length
-            ? `Mandatory steps: ${JSON.stringify(requirements)}. The registered evidence is held by the orchestrator. Use bb agents routine case-step --file for each as in the case guide. Do not publish or report completion without the receipts.`
+            ? `Mandatory steps: ${JSON.stringify(requirements)}. The registered evidence is held by the orchestrator. Use bb agents routine case-step --file for each as in the case guide. Do not publish or report completion without the receipts. A step that answers insufficient or unavailable is final: report it as not checked, with its findings, and write no draft that depends on it.`
             : "",
           `<case-attempt>${flight.key}</case-attempt>`,
         ]
@@ -664,7 +673,7 @@ export async function driveCase(rt: Runtime, key: string) {
     await rt.append(slug, {
       kind: "notice",
       level: "info",
-      text: `${dropped.length} case check(s) left the queue: the source text was never saved, so they could not run. They count as not done.`,
+      text: `${dropped.length} case step(s) left the queue: the text to check was never saved, or the independent check ended without a result. They count as not done.`,
       eventKey: `case-drop:${dropped[0]}`,
     });
   const token = acquire(root, key, Date.now());

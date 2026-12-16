@@ -49,18 +49,23 @@ async function threadRoots(rt: Runtime, threadId: string, home: string): Promise
   return real;
 }
 
+/** A text file named on the CLI, under the checks of `readCliBytes`. */
+export async function readCliFile(...args: Parameters<typeof readCliBytes>): Promise<string> {
+  return (await readCliBytes(...args)).bytes.toString("utf8");
+}
+
 /**
- * Read a text file named on the CLI. `threadId` is the caller's thread (absent from a
+ * Read a file named on the CLI. `threadId` is the caller's thread (absent from a
  * terminal). From an agent's thread the folder check comes first, with one refusal, so
  * the thread cannot learn whether, or as what, a path exists elsewhere on the server.
  */
-export async function readCliFile(
+export async function readCliBytes(
   rt: Runtime,
   threadId: string | undefined,
   file: string,
   maxBytes: number,
   opts: { home?: string; scoped?: boolean } = {},
-): Promise<string> {
+): Promise<{ path: string; bytes: Buffer }> {
   const refuse = (why: string, code = "refused") =>
     new PluginCliError(`Not read: ${file}: ${why}`, { code });
   const tooLarge = () => refuse(`larger than ${Math.round(maxBytes / 1024)} KB`, "too_large");
@@ -95,7 +100,7 @@ export async function readCliFile(
       n += bytesRead;
     }
     if (n > maxBytes) throw tooLarge();
-    return buf.subarray(0, n).toString("utf8");
+    return { path: real, bytes: buf.subarray(0, n) };
   } finally {
     await fh.close();
   }

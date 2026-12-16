@@ -24,7 +24,8 @@ export const newAttachmentHandle = (): string => `att_${randomAlnum(6)}`;
 
 export { chatId, chatNum } from "./chatNum.ts";
 
-export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+export const sha256 = (text: string | Uint8Array): string =>
+  createHash("sha256").update(text).digest("hex");
 
 /** Slug from a display name: lowercase ascii, digits and dashes. */
 export function slugify(name: string): string {

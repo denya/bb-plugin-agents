@@ -29,7 +29,7 @@ import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
 import { observe, resource, timed } from "./caseQuota.ts";
-import { caseProblem, mayResume, outstanding } from "./caseSteps.ts";
+import { caseProblem, mayResume, outstanding, unverifiedLine } from "./caseSteps.ts";
 import {
   type ChainStep,
   chainAfterRun,
@@ -4601,6 +4601,7 @@ export class Runtime {
         (parsed.status === "nothing" ||
           ((parsed.status === "done" || parsed.status === null) &&
             probeRunCovered(this, slug, task)));
+      const told = !!task.caseWait?.told;
       const missing =
         task.routine &&
         (parsed.status === "nothing" ||
@@ -4659,8 +4660,26 @@ export class Runtime {
           parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
         }
       }
+      // AGT-561 (D-132): a check that ended without a result is told, never a failure
+      // and never quiet. Said once per run; a later message in its thread is not a report.
+      const unchecked =
+        task.routine &&
+        !told &&
+        (parsed.status === "nothing" || parsed.status === "done" || parsed.status === null)
+          ? unverifiedLine(this, slug, task)
+          : null;
+      if (unchecked) {
+        const report = missing ? undefined : task.caseWait?.report;
+        parsed.status = "done";
+        parsed.text = [...new Set([report?.text, parsed.text, unchecked])]
+          .filter(Boolean)
+          .join("\n\n");
+        parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
+        task.caseWait = { ...(task.caseWait ?? { since: nowIso() }), told: true };
+      }
       const covered =
         !missing &&
+        !unchecked &&
         parsed.status !== "failed" &&
         !!task.routine &&
         (probeRunCovered(this, slug, task) ||
@@ -5907,11 +5926,17 @@ export class Runtime {
       return;
     }
     if (!r.until) return;
-    if (now < Date.parse(r.until)) return;
+    // AGT-561: the last open step ended without a receipt: nothing is left to wait for.
+    const over =
+      r.cause === "case-step" &&
+      task.caseWait?.cursor !== undefined &&
+      !outstanding(this, slug, task).length &&
+      !!unverifiedLine(this, slug, task);
+    if (!over && now < Date.parse(r.until)) return;
     if (
       r.cause === "case-step" &&
       task.caseWait?.cursor !== undefined &&
-      now >= Date.parse(task.caseWait.since) + CASE_WAIT_MS
+      (over || now >= Date.parse(task.caseWait.since) + CASE_WAIT_MS)
     ) {
       // AGT-552: the wait has an end. The turn that was held is read again and reported.
       if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
@@ -5953,7 +5978,7 @@ export class Runtime {
       await this.store.saveTasks(slug);
       await this.sendToWorker(
         task,
-        `Resume only these incomplete steps: ${JSON.stringify(pending.filter((p) => p.route === "local"))}. If none remain, report the confirmed result. Never restart ingest or repeat filing. Reconcile any prior write, owner reply or reaction first. Use the case-step operation and current receipts.`,
+        `Resume only these incomplete steps: ${JSON.stringify(pending.filter((p) => p.route === "local"))}. If none remain, report the confirmed result. Never restart ingest or repeat filing. Reconcile any prior write, owner reply or reaction first. Use the case-step operation and current receipts. A step that answers insufficient or unavailable is final: do not send the same material again, name what is not checked with the findings, and end with STATUS: done.`,
       );
       return;
     }
