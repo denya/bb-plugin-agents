@@ -176,7 +176,7 @@ stays fast and cheap however long the topic lives.
     it. A run never acts outward; it drafts. Limits: at most every 15 minutes,
     runs under an hour apart need the user's yes, 30 runs a day per agent and
     60 across agents by default, 12 routines per agent, three failures in a
-    row pause it. A run that finds nothing stays quiet.
+    row pause it (a probe's start that never happened does not, see below). A run that finds nothing stays quiet.
     Routine work runs in the provider's auto mode, and the plugin decides no
     approval cards; the brief states the three bans.
     A routine's probe can be paused on its own, and all probes stopped at once
@@ -201,9 +201,10 @@ stays fast and cheap however long the topic lives.
     preparation) is tried again by itself as the same run, after 1, 5, then
     every 15 minutes, and spends no probe limit. It starts again only on the
     recorded proof that no worker existed; an unknown outcome waits. All the
-    tries of one jam count as one failure in a row. The chat says so after 10
-    minutes, one push follows after 30. An error a retry does not fix pauses
-    the routine at once (AGT-568, D-136).
+    tries of one jam count as one failure in a row, and a jam never pauses the
+    routine, even as the third (owner, 2026-12-16); a run that had a worker and
+    failed does. The chat says so after 10 minutes, one push follows after 30.
+    An error a retry does not fix pauses the routine at once (AGT-568, D-136).
 15. **Models are the user's choice.** A worker's model is, first match wins:
     (1) one the user picked for the message (or `agents_work` `modelOverride`);
     (2) one named in the task call, from the user's model-routing rules or

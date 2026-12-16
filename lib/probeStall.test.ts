@@ -658,14 +658,24 @@ describe("the count of failures", () => {
     expect(w.routine().failures).toBe(1);
   });
 
-  // D-136, open question to the owner: until a yes, a jam after two failures still pauses.
-  test("a jam after two failed runs is the third failure", async () => {
-    const w = await world();
-    w.routine().failures = 2;
-    w.model(NO_ACCOUNT);
-    await w.say(2, "Record a fictional transfer.");
-    await w.run(T0 + 3 * MINUTE);
-    expect(w.routine().paused).toBe("failures");
+  test("a jam after two failed runs pauses nothing; a run that then fails with a worker does", async () => {
+    for (const end of ["done", "failed"] as const) {
+      const w = await world();
+      w.routine().failures = 2;
+      w.model(NO_ACCOUNT);
+      await w.say(2, "Record a fictional transfer.");
+      await w.run(T0 + 60 * MINUTE, MINUTE);
+      expect((await w.probe()).stall?.tries).toBeGreaterThanOrEqual(5);
+      expect(w.routine()).toMatchObject({ failures: 3, paused: null });
+      expect(w.pushes).toHaveLength(1);
+      w.model(null);
+      await w.run(w.now + 16 * MINUTE, MINUTE);
+      expect(w.spawns).toHaveLength(1);
+      await w.finish(w.tasks()[0]!, end);
+      expect(w.routine()).toMatchObject(
+        end === "done" ? { failures: 0, paused: null } : { failures: 3, paused: "failures" },
+      );
+    }
   });
 
   test("a permanent error pauses at once; after a resume the same batch starts", async () => {

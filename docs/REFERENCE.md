@@ -456,7 +456,8 @@ refusal) stays queued. The plugin tries the same run again after 1, 5, then ever
 15 minutes; `bb agents routine poke` tries at once. The probe row shows since when
 and why, the chat says so after 10 minutes, one push follows after 30, and
 `bb agents doctor` counts such jams. A start whose outcome is unknown waits until
-its thread is found or ruled out, so a batch never gets two workers.
+its thread is found or ruled out, so a batch never gets two workers. A jam does
+not pause the routine; an error a retry does not fix does, at once.
 
 A Telegram writer can put `live-msgs.jsonl` next to `live-ids.log` and `latest.db`.
 Use mode 0600 and rotate at 5 MB. Append JSON lines with string `rowid`, `chat`,

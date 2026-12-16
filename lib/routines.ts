@@ -2284,10 +2284,10 @@ async function countFailure(
   run?: RoutineRun,
 ): Promise<void> {
   // AGT-568 (D-136): a probe's batch is one failure, however many times it is tried.
-  // The failure of a start that never happened still meets the limit of three below:
-  // exempting it loosens PRINCIPLES 14 and waits for the owner's word.
   if (!run?.counted) r.failures += 1;
   if (run?.cause === "probe") run.counted = true;
+  // The owner, 2026-12-16: a start that never happened pauses nothing; its probe tries on.
+  if (run?.neverStarted) return;
   if (r.failures < 3 || r.paused !== null) return;
   r.paused = "failures";
   r.pausedNote = note.slice(0, 200);
