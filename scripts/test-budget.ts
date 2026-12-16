@@ -172,7 +172,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-556 (D8): +8 for one answer instead of a returned result and the reply that repeats it
 // (lib/chatReturn.test.ts: SPEC v2 acceptance 15–19, short and late returns, the desk's sentence).
 // AGT-549: +2 for an older page that keeps what they read on it: the window's reach and its far edge.
-const TEST_CEILING = 2103;
+// AGT-568 (D-136): +26 for a probe's run that cannot start (lib/probeStall.test.ts): each refusal
+// tried again as one run, starts in doubt and found late, the Money case, what the user is told
+// and when, the count of failures; one test of the old manual close went.
+const TEST_CEILING = 2129;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
@@ -191,6 +194,8 @@ const slowFiles: Record<string, number> = {
   "lib/exchange.test.ts": 3,
   "lib/pendingRoutines.test.ts": 5,
   "lib/probes.test.ts": 3,
+  // AGT-568: twenty-seven runtime worlds ticked through up to a day of a jam (1.2 s alone).
+  "lib/probeStall.test.ts": 3,
   // AGT-504: sixty-six request worlds with outbox drains (2.2 s under the gate's parallel jobs).
   "lib/questionRoute.test.ts": 3,
   // Five Bun launches of the privacy guard with a fixture HOME: 6.4 s under the gate's

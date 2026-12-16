@@ -212,6 +212,11 @@ function ProbeBlock({
           {v.queue.next ? ` · next ${t(v.queue.next)}` : ""} ({v.queue.wait})
         </p>
       ) : null}
+      {v.stall ? (
+        <p className="break-words text-destructive-text">
+          Cannot start since {t(v.stall.since)}: {v.stall.why}. Next try {t(v.stall.next)}.
+        </p>
+      ) : null}
       {v.speed ? (
         <p>
           Event to decision request, 24 h: p50 {v.speed.p50} ms · p95 {v.speed.p95} ms ·{" "}

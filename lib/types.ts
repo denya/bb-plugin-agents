@@ -417,6 +417,8 @@ export interface TaskMatter {
 
 export interface Task {
   ref: string;
+  /** AGT-568: proof from the refusal site that this probe run got no worker; settleRun moves it to the run row. */
+  notStarted?: { cause: StartCause; ticket?: string };
   title: string;
   kind: TaskKind;
   state: TaskState;
@@ -1726,9 +1728,32 @@ export interface RoutineRun {
   task: string | null;
   status: RoutineRunStatus;
   note: string | null;
-  /** Persisted proof that the reservation ended before any worker existed. */
+  /**
+   * Persisted proof that no worker exists for this probe run (AGT-568, D-136),
+   * set where the start was refused. The one thing that lets its batch start again.
+   */
   neverStarted?: true;
+  /** Probe runs: why it did not start. */
+  startCause?: StartCause;
+  /** Probe runs: a worker thread existed. The batch never starts again. */
+  started?: true;
+  /** Probe runs: its one failure in «three in a row» is counted. */
+  counted?: true;
+  /** Probe runs: the routine's last start before this one, given back when it never started. */
+  prevStartAt?: string | null;
+  /** Spawn tickets given up with no thread found; looked up again before the next try. */
+  tickets?: string[];
 }
+
+/** AGT-568: why a probe run did not start (lib/probeStall.ts has the words). */
+export type StartCause =
+  | "limit"
+  | "account"
+  | "plan"
+  | "refused"
+  | "lost"
+  | "setup"
+  | "unconfirmed";
 
 export interface RoutinesJson {
   /** 2 only while a run of cause "probe" is in the file; older builds read 1. */

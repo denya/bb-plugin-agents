@@ -88,9 +88,25 @@ import {
   sourceScope,
   type TriggerArgs,
 } from "./probeClassify.ts";
-import { DAY, MINUTE } from "./routine-time.ts";
+import {
+  nextStartAt,
+  type ProbeStall,
+  STALL_LINE_MS,
+  STALL_PUSH_MS,
+  STALL_REMIND_MS,
+  stallText,
+  stallWords,
+  stallZ,
+} from "./probeStall.ts";
+import { DAY, fmtLocal, MINUTE } from "./routine-time.ts";
 
-import { findRoutine, fireRoutine, pluginThread, RoutineCliError } from "./routines.ts";
+import {
+  adoptLateStart,
+  findRoutine,
+  fireRoutine,
+  pluginThread,
+  RoutineCliError,
+} from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import type { AgentRecord } from "./store.ts";
@@ -106,7 +122,7 @@ import {
 } from "./tgLive.ts";
 import { buildTgWatch, type TgWatchEntry, tgWatchPath, writeTgWatch } from "./tgWatch.ts";
 import { triggerZ } from "./triggerSchema.ts";
-import { OPEN_STATES, type RoutineRun, type Task } from "./types.ts";
+import { OPEN_STATES, type RoutineRun, type StartCause, type Task } from "./types.ts";
 import { dataFence } from "./verify.ts";
 
 const HOUR = 60 * MINUTE;
@@ -137,6 +153,8 @@ export interface ProbePending {
   keys?: string[];
   /** B-183: what started it: the clock's check or a poke. */
   why?: CheckWhy;
+  /** AGT-568: what the run's brief told once; given back when the run never started. */
+  told?: { skipped: string[]; gap?: true };
 }
 
 /** B-191: a message id the user was already told about, and by whom (a task ref or `run:<id>`). */
@@ -251,6 +269,12 @@ export interface Probe {
   decisionCalls?: z.infer<typeof decisionCall>[];
   /** AGT-353: a batch waits for the classifier (outage, timeout, an unread answer); cleared by a decision or a stop. */
   classWait?: { since: string; tries: number; why: string } | null;
+  /** AGT-568 (D-136): the batch at the head cannot start; retried after 1, 5, then every 15 min. */
+  stall?: ProbeStall | null;
+  /** AGT-568: chat lines about a jam, marked settled when it ends. */
+  stallLines?: string[];
+  /** AGT-568: starts given up as lost; their threads are looked up before the next try. */
+  lost?: ProbePending[];
   createdAt: string;
   updatedAt: string;
 }
@@ -385,6 +409,18 @@ const classRecordZ = z.object({
   o: z.enum(["reported", "quiet", "question", "failed"]).optional(),
   u: z.literal(true).optional(),
 });
+const pendingZ = z.object({
+  run: z.string(),
+  task: z.string().nullable(),
+  cursorAfter: marks,
+  queueBatch: z.string().optional(),
+  approval: approvalShape.optional(),
+  seenAdd: z.array(z.string()),
+  firedAt: isoZ,
+  keys: z.array(z.string()).optional(),
+  why: z.enum(["clock", "poke"]).optional(),
+  told: z.object({ skipped: z.array(z.string()), gap: z.literal(true).optional() }).optional(),
+});
 const probeZ = z
   .object({
     id: z.string().regex(/^pb_[a-z0-9]{8}$/),
@@ -439,19 +475,10 @@ const probeZ = z
       )
       .optional(),
     liveAhead: z.array(z.string()).max(PROBE_QUEUE_LIMIT).optional(),
-    pending: z
-      .object({
-        run: z.string(),
-        task: z.string().nullable(),
-        cursorAfter: marks,
-        queueBatch: z.string().optional(),
-        approval: approvalShape.optional(),
-        seenAdd: z.array(z.string()),
-        firedAt: isoZ,
-        keys: z.array(z.string()).optional(),
-        why: z.enum(["clock", "poke"]).optional(),
-      })
-      .nullable(),
+    pending: pendingZ.nullable(),
+    stall: stallZ.nullable().optional(),
+    stallLines: z.array(z.string()).optional(),
+    lost: z.array(pendingZ).optional(),
     charges: z.array(isoZ),
     dirty: z.boolean(),
     pokedAt: isoZ.nullable(),
@@ -1090,13 +1117,206 @@ export function pendingOutcome(rt: Runtime, slug: string, pend: ProbePending): O
   const record = rt.store.require(slug);
   const run = record.routines.runs.find((x) => x.id === pend.run);
   const task = pend.task ? rt.store.task(slug, pend.task) : undefined;
+  // AGT-568: the recorded proof that no worker existed.
+  if (run?.neverStarted) return "drop";
   // A question to the user: the run did read the messages (design §4, step 5).
   if (task?.state === "needs_you" && task.needsYou?.type === "question") return "advance";
   if (!run) return task?.threadId ? "advance" : "drop";
-  if (task?.threadId && run.status === "failed") return "advance";
+  if ((run.started || task?.threadId) && run.status === "failed") return "advance";
   if (run.status === "reported" || run.status === "quiet") return "advance";
   if (run.status === "reserved" || run.status === "running") return "wait";
   return "drop";
+}
+
+// ----- AGT-568 (D-136): a batch whose run cannot start ---------------------------------
+
+/** One more try that did not start: the next one after 1, 5, then every 15 minutes. */
+function noteStall(p: Probe, cause: StartCause, at: number, now: number, counted = false): void {
+  const tries = (p.stall?.tries ?? 0) + 1;
+  const nextAt = iso(Math.max(now, nextStartAt(tries, at)));
+  p.stall = {
+    ...(p.stall ?? { since: iso(at) }),
+    tries,
+    cause,
+    nextAt,
+    ...(counted ? { counted: true as const } : {}),
+  };
+  p.dirty = true;
+  p.retryAt = nextAt;
+  if (p.queue) p.queueDueAt = nextAt;
+}
+
+/** The batch started, was skipped, or the probe is stopped. closeStallLines settles the chat lines. */
+function endStall(p: Probe): void {
+  if (p.stall) p.stall = null;
+}
+
+/** The run never started: the probe's charge and what the brief told once are given back. */
+function startFailed(p: Probe, pend: ProbePending, run: RoutineRun, now: number): void {
+  const charge = p.charges.lastIndexOf(pend.firedAt);
+  if (charge >= 0) {
+    p.charges.splice(charge, 1);
+    if (p.counters.day === pend.firedAt.slice(0, 10))
+      p.counters.wakes = Math.max(0, p.counters.wakes - 1);
+  }
+  const { told } = pend;
+  if (told?.skipped.length) p.skipped = [...new Set([...told.skipped, ...(p.skipped ?? [])])];
+  if (told?.gap && p.gap) delete p.gap.told;
+  if (run.tickets?.length)
+    p.lost = [...(p.lost ?? []).filter((x) => x.run !== run.id), pend].slice(-10);
+  noteStall(p, run.startCause ?? "setup", Date.parse(pend.firedAt), now, run.counted);
+}
+
+async function closeStallLines(rt: Runtime, slug: string, p: Probe): Promise<void> {
+  if (p.stall || !p.stallLines?.length) return;
+  for (const id of p.stallLines) await rt.store.patch(slug, id, { settled: true });
+  delete p.stallLines;
+  rt.signal(slug, "notice");
+}
+
+/** "16.12 13:49" in a zone. */
+function dayTime(ms: number, zone: string): string {
+  const [, day = "", time = ""] = fmtLocal(ms, zone).split(" ");
+  return `${day.slice(8)}.${day.slice(5, 7)} ${time}`;
+}
+
+/** Messages that wait in the probe, each counted once. */
+const waitingCount = (p: Probe): number =>
+  p.queue ? new Set(p.queue.map((item) => `${item.key}#${item.id}`)).size : (p.last?.batch?.n ?? 0);
+
+const lostLookedAt = new WeakMap<Probe, number>();
+
+/**
+ * Every tick, whatever the next try is due: settles a start in doubt, tells the
+ * user of a jam after 10 minutes, pushes once after 30, reminds once a day, and
+ * settles the lines when it ends. Inside the queue.
+ */
+async function stallTick(rt: Runtime, slug: string, p: Probe, now: number): Promise<void> {
+  const before = JSON.stringify([p.stall, p.stallLines]);
+  let held = false;
+  if (probeStopped(rt, slug, p)) {
+    if (p.stall) {
+      // Started again, the batch does not sit out the rest of a pause.
+      p.retryAt = null;
+      if (p.queue) p.queueDueAt = iso(now);
+    }
+    endStall(p);
+  } else if (p.pending) {
+    const ref = p.pending.task;
+    const open = () => {
+      const t = p.pending && ref ? rt.store.task(slug, ref) : undefined;
+      return t?.state === "starting" && !t.threadId ? t : undefined;
+    };
+    const doubt = open();
+    if (doubt) {
+      if (now - (lostLookedAt.get(p) ?? 0) >= MINUTE) {
+        lostLookedAt.set(p, now);
+        await rt.settleLostStart(slug, doubt, now);
+      }
+      if (open())
+        p.stall ??= {
+          since: p.pending.firedAt,
+          tries: 0,
+          cause: "lost",
+          nextAt: p.pending.firedAt,
+        };
+    }
+    const task = p.pending && ref ? rt.store.task(slug, ref) : undefined;
+    if (task?.threadId) endStall(p);
+    // Waiting for a free place is not a jam.
+    held = task?.state === "queued";
+  } else if (p.queue && !p.queue.length) endStall(p);
+  await closeStallLines(rt, slug, p);
+  const r = rt.store.get(slug)?.routines.routines.find((x) => x.id === p.routineId);
+  const stall = p.stall;
+  if (stall && r && !held) {
+    const since = Date.parse(stall.since);
+    const age = now - since;
+    const text = (reminder: boolean) =>
+      stallText(rt.chatLanguage(slug), {
+        title: r.title,
+        since: dayTime(since, rt.clockZone()),
+        cause: stall.cause,
+        waiting: waitingCount(p),
+        reminder,
+      });
+    const reminder = !!stall.lineAt;
+    if (stall.lineAt ? now - Date.parse(stall.lineAt) >= STALL_REMIND_MS : age >= STALL_LINE_MS) {
+      const eventKey = `probe-stall:${p.id}:${stall.since}:${stall.lineAt ?? "first"}`;
+      for (const id of p.stallLines ?? []) await rt.store.patch(slug, id, { settled: true });
+      await rt.append(slug, { kind: "notice", level: "error", text: text(reminder), eventKey });
+      const line = rt.store.view(slug).find((e) => e.eventKey === eventKey);
+      p.stallLines = line ? [line.id] : [];
+      stall.lineAt = iso(now);
+    }
+    if (!stall.pushed && age >= STALL_PUSH_MS) {
+      // One push for a cause several routines share, as for a classifier outage (AGT-421).
+      const kind = `start-push:${stall.cause}`;
+      const shared = rt.store
+        .slugs()
+        .flatMap((key) => cachedProbes(rt, key)?.probes ?? [])
+        .some((x) => (Date.parse(x.notices[kind] ?? "") || 0) >= since);
+      if (shared) stall.pushed = true;
+      else if (await rt.alert(slug, text(false))) {
+        stall.pushed = true;
+        p.notices[kind] = iso(now);
+      }
+    }
+  }
+  if (JSON.stringify([p.stall, p.stallLines]) === before) return;
+  await saveProbes(rt, slug, now);
+  rt.signal(slug, "routines");
+}
+
+/** Probes whose batch has waited for a start longer than the chat line's 10 minutes. */
+export function probeJams(rt: Runtime, now = Date.now()): number {
+  return rt.store
+    .slugs()
+    .flatMap((slug) => cachedProbes(rt, slug)?.probes ?? [])
+    .filter((p) => p.stall && now - Date.parse(p.stall.since) >= STALL_LINE_MS).length;
+}
+
+/**
+ * Before another try: the thread of a start given up as lost may have come up.
+ * The same run then goes on with it. "unknown": the search failed, so nothing starts.
+ */
+async function lateStart(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+): Promise<"none" | "unknown" | "attached"> {
+  for (const old of [...(p.lost ?? [])]) {
+    const run = rt.store.require(slug).routines.runs.find((x) => x.id === old.run);
+    const events = old.approval?.events ?? [];
+    const version = new Map(events.map((k) => [k.slice(0, k.lastIndexOf("@")), k]));
+    const queued = !p.queue || p.queue.some((item) => version.has(`${item.key}#${item.id}`));
+    if (!run?.neverStarted || !run.tickets?.length || !queued) {
+      p.lost = p.lost?.filter((x) => x !== old);
+      continue;
+    }
+    const threadId = await rt.findOwnThreadByTicket(run.tickets);
+    if (threadId === undefined) return "unknown";
+    if (threadId === null) continue;
+    if (!(await adoptLateStart(rt, slug, run, threadId))) return "unknown";
+    p.lost = p.lost?.filter((x) => x !== old);
+    p.pending = old;
+    // It was a start after all: what startFailed gave back is spent.
+    p.charges = [...p.charges, old.firedAt].sort();
+    if (p.counters.day === old.firedAt.slice(0, 10)) p.counters.wakes += 1;
+    const told = new Set(old.told?.skipped);
+    if (told.size) p.skipped = p.skipped?.filter((x) => !told.has(x));
+    if (old.told?.gap && p.gap) p.gap.told = true;
+    for (const item of p.queue ?? []) {
+      const k = version.get(`${item.key}#${item.id}`);
+      const v = k ? Number(k.slice(k.lastIndexOf("@") + 1)) : Number.NaN;
+      // That run read this version or a newer one; a later edit waits for its own run.
+      if (item.v <= v) item.b = old.queueBatch;
+      else if (item.b === old.queueBatch) delete item.b;
+    }
+    endStall(p);
+    return "attached";
+  }
+  return "none";
 }
 
 /** Settles a probe's pending run into its cursor. Inside the queue. Returns whether it changed. */
@@ -1104,6 +1324,15 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
   if (!p.pending) return false;
   const out = pendingOutcome(rt, slug, p.pending);
   if (out === "wait") return false;
+  const run = rt.store.require(slug).routines.runs.find((x) => x.id === p.pending?.run);
+  if (run?.neverStarted) {
+    startFailed(p, p.pending, run, now);
+    p.pending = null;
+    p.updatedAt = iso(now);
+    lastCheck.delete(p.id);
+    return true;
+  }
+  if (out === "advance") endStall(p);
   if (out === "advance" && p.pending.queueBatch) {
     p.queue = p.queue?.filter((item) => item.b !== p.pending?.queueBatch);
   }
@@ -1652,6 +1881,8 @@ async function checkProbeOnce(
   if (!r) {
     file.probes = file.probes.filter((x) => x !== p);
     await saveProbes(rt, slug, now);
+    endStall(p);
+    await closeStallLines(rt, slug, p);
     rt.bb.log.info(`probe ${slug}/${p.id}: its routine is gone; probe removed`);
     return { status: "gone" };
   }
@@ -1696,14 +1927,19 @@ async function checkProbeOnce(
   };
   const stoppedCheck: CheckResult = { status: "skipped", note: "stopped during check" };
   let dirtyFile = settlePending(rt, slug, p, now);
-  const retryNotBefore = Date.parse(p.retryAt ?? "") || 0;
+  await closeStallLines(rt, slug, p);
+  // AGT-568: a jammed batch waits for its next try, whatever else is due; a poke goes ahead.
+  const pokeJam = why === "poke" && !!p.stall;
+  const retryNotBefore = pokeJam
+    ? 0
+    : Math.max(Date.parse(p.retryAt ?? "") || 0, Date.parse(p.stall?.nextAt ?? "") || 0);
   if (
     dirtyFile &&
     streaming.has(rt) &&
     !streamEvent &&
     p.sources.some((source) => source.kind !== "gmail")
   )
-    queueStreamCheck(rt, slug, p);
+    queueStreamCheck(rt, slug, p, p.stall ? Date.parse(p.stall.nextAt) : Date.now());
 
   const save = async (force = false) => {
     if (force || dirtyFile || now - (lastSaved.get(slug) ?? 0) >= QUIET_SAVE_MS)
@@ -2164,9 +2400,11 @@ async function checkProbeOnce(
       const cap = dispatchCap();
       const when = decided
         ? Math.max(now, retryNotBefore)
-        : catchUpNow
-          ? Math.max(last + MINUTE, cap)
-          : Math.max(nextRunAt(selected, last, cap), retryNotBefore);
+        : pokeJam
+          ? Math.max(now, cap)
+          : catchUpNow
+            ? Math.max(last + MINUTE, cap)
+            : Math.max(nextRunAt(selected, last, cap), retryNotBefore);
       if (when > now || classifying.has(p.id)) {
         if (cap > now)
           await postNotice(
@@ -2226,6 +2464,11 @@ async function checkProbeOnce(
   };
   if (!p.dirty) dirtyFile = true;
   p.dirty = true;
+  if (!durable && p.stall && !p.pending && retryNotBefore > now) {
+    p.retryAt = p.stall.nextAt;
+    await save(true);
+    return { status: "held", note: "waiting to retry the start" };
+  }
   const routineTitle = r.title;
   async function fireHold(useOldCadence: boolean): Promise<CheckResult | null> {
     if (useOldCadence) {
@@ -2571,6 +2814,10 @@ async function checkProbeOnce(
         evidence: d.evidence,
       };
       if (d.decision === "skip") {
+        if (!p.pending) {
+          endStall(p);
+          await closeStallLines(rt, slug, p);
+        }
         if (durable) {
           recordDecision(p, classRec);
           p.dirty = !!p.queue?.length;
@@ -2692,9 +2939,33 @@ async function checkProbeOnce(
       : []),
     ...quietLines(recentUserTasks(rt.store.require(slug).tasks.tasks, now)),
   ].join("\n");
+  if (p.lost?.length) {
+    const late = await lateStart(rt, slug, p);
+    if (!active()) return stoppedCheck;
+    if (late !== "none") {
+      if (late === "unknown") noteStall(p, "lost", now, now);
+      await closeStallLines(rt, slug, p);
+      if (durable && p.stall) await retryQueue(Date.parse(p.stall.nextAt));
+      else await save(true);
+      return late === "attached"
+        ? { status: "waiting", note: "an earlier start was found" }
+        : { status: "held", note: "an earlier start is still in doubt" };
+    }
+  }
   let pendingSet = false;
-  const fired: { task: string | null } = { task: null };
+  const fired: { task: string | null; run: string | null } = { task: null, run: null };
   const approval = { key: classRec.k, revision, events: toFire.map(queueKey), expiresAt };
+  const pendingOf = (run: RoutineRun): ProbePending => ({
+    run: run.id,
+    task: run.task,
+    cursorAfter,
+    seenAdd,
+    firedAt,
+    keys: toFire.map((f) => f.id),
+    ...(queueBatch ? { queueBatch } : {}),
+    why: "clock",
+    approval,
+  });
   currentApprovals.set(p, approval);
   const res = await fireRoutine(rt, slug, r.id, {
     cause: "probe",
@@ -2718,20 +2989,18 @@ async function checkProbeOnce(
         p.counters.wakes += 1;
         return null;
       },
+      counted: !!p.stall?.counted,
       reserved: async (run: RoutineRun) => {
         p.pending = {
-          run: run.id,
-          task: run.task,
-          cursorAfter,
-          seenAdd,
-          firedAt,
-          keys: toFire.map((f) => f.id),
-          ...(queueBatch ? { queueBatch } : {}),
-          why: "clock",
-          approval,
+          ...pendingOf(run),
+          told: {
+            skipped: triggerLines.length ? [...(p.skipped ?? [])] : [],
+            ...(p.gap && !p.gap.told ? { gap: true as const } : {}),
+          },
         };
         pendingSet = true;
         fired.task = run.task;
+        fired.run = run.id;
         await save(true);
       },
     },
@@ -2749,6 +3018,41 @@ async function checkProbeOnce(
   }
   p.updatedAt = iso(now);
   rt.bb.log.info(`probe ${slug}/${p.id}: ${toFire.length} new, run ${res.status}`);
+  const runs = rt.store.require(slug).routines.runs;
+  const ranRow = fired.run ? runs.find((x) => x.id === fired.run) : undefined;
+  if (ranRow?.neverStarted) {
+    // AGT-568: nothing started, so nothing the fired path records below holds.
+    if (p.pending?.run === ranRow.id) settlePending(rt, slug, p, now);
+    const next = Date.parse(p.stall?.nextAt ?? "") || now + MINUTE;
+    if (durable) await retryQueue(next);
+    else await save(true);
+    return { status: "held", note: res.note ?? "the run could not start" };
+  }
+  const prior = res.prior ? runs.find((x) => x.id === res.prior) : undefined;
+  if (!pendingSet && prior) {
+    // AGT-568: this batch's key is taken. A run that had a worker is the batch's own run:
+    // it settles the usual way. Anything else is unknown, and starts no second worker.
+    const task = prior.task ? rt.store.task(slug, prior.task) : undefined;
+    if (
+      prior.started ||
+      task?.threadId ||
+      prior.status === "reported" ||
+      prior.status === "quiet"
+    ) {
+      p.pending = pendingOf(prior);
+      settlePending(rt, slug, p, now);
+      endStall(p);
+      await closeStallLines(rt, slug, p);
+      p.retryAt = null;
+      if (durable) await retryQueue(p.pending ? Number.NaN : now + MINUTE);
+      else await save(true);
+      return { status: p.pending ? "waiting" : "quiet", note: "an earlier run has this batch" };
+    }
+    noteStall(p, "unconfirmed", now, now);
+    if (durable) await retryQueue(Date.parse(p.stall?.nextAt ?? ""));
+    else await save(true);
+    return { status: "held", note: res.note ?? "duplicate" };
+  }
   if (!pendingSet) {
     // Not started (busy, paused, blocked): the change waits; try again in a minute.
     p.retryAt = iso(now + MINUTE);
@@ -2765,6 +3069,11 @@ async function checkProbeOnce(
   // The run was told how many the classifier skipped since the last one.
   if (triggerLines.length && p.skipped?.length) p.skipped = [];
   p.classWait = null;
+  if (runRef && (ranRow?.started || rt.store.task(slug, runRef)?.threadId)) {
+    endStall(p);
+    delete p.lost;
+    await closeStallLines(rt, slug, p);
+  }
   await save(true);
   return { status: "fired", note: res.status };
 }
@@ -3109,6 +3418,8 @@ export interface ProbeView {
   };
   live: boolean;
   queue?: { count: number; since: string; next: string | null; wait: string };
+  /** AGT-568: the batch at the head cannot start. */
+  stall?: { since: string; next: string; why: string };
   /** AGT-353: the trigger rules and the classifier; null without a trigger (no model call). */
   trigger: {
     rules: number;
@@ -3231,14 +3542,18 @@ export function probeView(
       classFail: today ? (p.counters.classFail ?? 0) : 0,
     },
     live: !!p.pending,
+    ...(p.stall
+      ? { stall: { since: p.stall.since, next: p.stall.nextAt, why: stallWords(p.stall.cause) } }
+      : {}),
     ...(queued.length
       ? {
           queue: {
             count: queued.length,
             since: iso(Math.min(...queued.map((item) => item.enq))),
             next: p.queueDueAt ?? null,
-            wait:
-              p.pending && !p.queueDueAt
+            wait: p.stall
+              ? "cannot start"
+              : p.pending && !p.queueDueAt
                 ? "run live"
                 : globalCap(rt, now) > now
                   ? "limit"
@@ -3383,6 +3698,13 @@ export async function sweepProbes(
         })
         .catch((err) => rt.bb.log.warn(`probes sweep ${slug}: ${errMessage(err)}`));
     }
+    // AGT-568: the clocks of a jam run every tick, not at its next try.
+    for (const slug of rt.store.slugs())
+      for (const p of cachedProbes(rt, slug)?.probes ?? [])
+        if (p.stall || p.stallLines?.length || p.pending)
+          await rt.store
+            .run(slug, () => stallTick(rt, slug, p, now))
+            .catch((err) => rt.bb.log.warn(`probe jam ${slug}: ${errMessage(err)}`));
   } finally {
     sweeping = false;
   }
@@ -3398,13 +3720,15 @@ export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Pr
     // AGT-353: the batch's decision gets the run's outcome (the shadow numbers).
     const d = p.decisions?.find((x) => x.r === task.ref);
     if (d) d.o = probeRunOutcome(task);
+    await closeStallLines(rt, slug, p);
     await saveProbes(rt, slug);
-    await probeRunMetric(rt, slug, p.routineId, task, cause);
+    // A start that never happened is no run to measure.
+    if (!task.notStarted) await probeRunMetric(rt, slug, p.routineId, task, cause);
     if (
       streaming.has(rt) &&
       (p.queue?.length || p.sources.some((source) => source.kind !== "gmail"))
     )
-      queueStreamCheck(rt, slug, p);
+      queueStreamCheck(rt, slug, p, p.stall ? Date.parse(p.stall.nextAt) : Date.now());
   }
 }
 
@@ -3775,6 +4099,8 @@ export async function dropProbe(rt: Runtime, slug: string, routineId: string, no
     file.detachedPauses[routineId] = probe.paused;
   }
   file.probes = file.probes.filter((p) => p !== probe);
+  endStall(probe);
+  await closeStallLines(rt, slug, probe);
   await saveProbes(rt, slug, now);
   await rt.store.appendLog(slug, `probe removed from routine ${routineId}`);
 }
@@ -3845,7 +4171,10 @@ export function probeLine(
         ? ` · ${p.note}`
         : ""
       : ` · ${p.state}${p.note ? `: ${p.note}` : ""}`;
-  return `Probe: ${probeSummary(p)}, decision maker required · ${runs} probe runs in 24 h${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
+  const jam = p.stall
+    ? ` · cannot start since ${p.stall.since.slice(0, 16).replace("T", " ")} UTC: ${stallWords(p.stall.cause)}; tried again by itself`
+    : "";
+  return `Probe: ${probeSummary(p)}, decision maker required · ${runs} probe runs in 24 h${jam}${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
 }
 
 // ----- poke --------------------------------------------------------------------------------

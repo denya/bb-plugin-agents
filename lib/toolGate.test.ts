@@ -53,7 +53,7 @@ test('level: "error" appears only at the known fault sites', () => {
   const allowed: Record<string, number> = {
     "exchange.ts": 1, // ask(): delivery failed
     "migrate.ts": 2, // store migration failed
-    "probes.ts": 1, // a probe's source failed
+    "probes.ts": 2, // a probe's source failed, or its run cannot start (AGT-568)
     "routines.ts": 2, // a routine paused after failed runs, or its run cannot start
     // spawn refused by BB, a mixed turn lost the user's message, a turn failed,
     // handOffLater only when ask() threw, the desk watch's stuck turn (AGT-260)

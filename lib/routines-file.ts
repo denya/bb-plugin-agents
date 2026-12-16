@@ -2,6 +2,7 @@
 // A file that fails the check is never overwritten: the store keeps it aside.
 
 import { z } from "zod";
+import { START_CAUSES } from "./probeStall.ts";
 import type { RoutinesJson } from "./types.ts";
 
 export const emptyRoutines = (): RoutinesJson => ({
@@ -105,6 +106,11 @@ const run = z.object({
   status: z.enum(["reserved", "running", "reported", "quiet", "failed", "skipped", "missed"]),
   note: z.string().nullable(),
   neverStarted: z.literal(true).optional(),
+  startCause: z.enum(START_CAUSES).optional(),
+  started: z.literal(true).optional(),
+  counted: z.literal(true).optional(),
+  prevStartAt: iso.nullable().optional(),
+  tickets: z.array(z.string()).optional(),
 });
 
 const file = z.object({

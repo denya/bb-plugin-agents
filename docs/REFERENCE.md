@@ -450,6 +450,14 @@ Source events for a probe wait for five seconds of quiet, capped at twenty secon
 from the first event. Gmail checks on an interval and appears as polling.
 The live queue waits for 30 seconds of quiet and spaces decision batches at least one minute apart. Global hourly and daily dispatch limits replace the legacy per-routine limits. A skipped decision consumes classifier capacity and starts no worker.
 The probe row shows whether Telegram provides live text or archive snapshots.
+
+A batch whose run cannot start (no model, a limit, an expired sign-in, a
+refusal) stays queued. The plugin tries the same run again after 1, 5, then every
+15 minutes; `bb agents routine poke` tries at once. The probe row shows since when
+and why, the chat says so after 10 minutes, one push follows after 30, and
+`bb agents doctor` counts such jams. A start whose outcome is unknown waits until
+its thread is found or ruled out, so a batch never gets two workers.
+
 A Telegram writer can put `live-msgs.jsonl` next to `live-ids.log` and `latest.db`.
 Use mode 0600 and rotate at 5 MB. Append JSON lines with string `rowid`, `chat`,
 `msg`, ISO `at`, string `from`, Boolean `out`, string `media` and string `text`

@@ -16,6 +16,7 @@ import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { hookLeftovers, removeCommand, removeHookEntry } from "./hookCleanup.ts";
 import { pushState } from "./notifyLevel.ts";
 import { availablePluginSkills } from "./pluginSkills.ts";
+import { probeJams } from "./probes.ts";
 import { ALL_PLUGIN_SKILLS, httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
@@ -74,6 +75,8 @@ export interface DoctorFacts {
   agentsRoot: { path: string; exists: boolean; writable: boolean };
   agents: DoctorAgent[];
   bindings: { threads: number; missing: number };
+  /** AGT-568: probes whose new messages have waited over 10 minutes for a run that cannot start. */
+  probeJams?: number;
   /** AGT-324: leftovers of the removed protect hook in ~/.claude (0.5.13–0.5.18). */
   /** AGT-334: the removed protect hook: its settings entry, and its files (reported, never removed). */
   hookLeftovers: {
@@ -214,6 +217,13 @@ export function doctorText(f: DoctorFacts): string {
   out.push(
     `Thread bindings: ${f.bindings.threads} · to threads that are gone: ${f.bindings.missing}`,
   );
+  if (f.probeJams !== undefined) {
+    out.push(`Probes that cannot start a run for over 10 min: ${f.probeJams}`);
+    if (f.probeJams)
+      problems.push(
+        `${f.probeJams} probe(s) cannot start their run; the reason is in the agent's chat and on its Routines screen. They try again every 15 min.`,
+      );
+  }
   out.push(
     `protect hook leftovers in ~/.claude: ${f.hookLeftovers.found ? "settings entry found (fix: doctor --fix removes the entry only)" : "no settings entry"}${f.hookLeftovers.unreadable ? " · settings.json skipped (not JSON, a link that leads nowhere or not a plain file; left untouched)" : ""}`,
   );
@@ -460,6 +470,7 @@ export async function doctorFacts(
     agentsRoot: { path: redact(root), exists, writable },
     agents,
     bindings: { threads: bound.length, missing },
+    probeJams: probeJams(rt),
     hookLeftovers: {
       found: left.entry,
       unreadable: left.skip !== null,

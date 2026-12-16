@@ -251,6 +251,7 @@ import type {
   NoticeEntry,
   QuestionSettled,
   RecoveryCause,
+  RoutineRun,
   Settings,
   Task,
   TaskEntry,
@@ -2787,9 +2788,13 @@ export class Runtime {
     return out;
   }
 
-  async findOwnThreadByTicket(ticket: string): Promise<string | null | undefined> {
+  /** The thread of a ticket (or of any of several); null: none; undefined: the search failed and proves nothing. */
+  async findOwnThreadByTicket(
+    ticket: string | readonly string[],
+  ): Promise<string | null | undefined> {
+    const wanted = new Set<unknown>(typeof ticket === "string" ? [ticket] : ticket);
     try {
-      const hit = (await this.ownThreadMetadata()).find((m) => m.metadata.ticket === ticket);
+      const hit = (await this.ownThreadMetadata()).find((m) => wanted.has(m.metadata.ticket));
       return hit?.threadId ?? null;
     } catch (err) {
       this.bb.log.warn(`ticket search failed: ${errMessage(err)}`);
@@ -7025,6 +7030,13 @@ export class Runtime {
     }
   }
 
+  /** AGT-568: the run row of a probe run that never had a worker, or null. */
+  private probeFirstStart(slug: string, task: Task): RoutineRun | null {
+    if (!task.routine || task.threadId || task.handover || task.attempts?.length) return null;
+    const run = this.store.require(slug).routines.runs.find((x) => x.id === task.routine?.run);
+    return run?.cause === "probe" && !run.started ? run : null;
+  }
+
   /**
    * Spawns the worker of a task; returns an error sentence or null. Inside the
    * queue. `fromQueue`: started later by drain, with no front-desk turn to hear
@@ -7078,6 +7090,9 @@ export class Runtime {
     }
     const ticket = newTicket();
     const wasQueued = task.state === "queued";
+    // AGT-568: the first start of a probe run. A proven refusal leaves no failed
+    // work: the probe tries the batch again.
+    const probeStart = !!this.probeFirstStart(slug, task);
     markStarting(task, ticket);
     await this.store.saveTasks(slug);
     this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
@@ -7096,12 +7111,17 @@ export class Runtime {
         turnId: null,
         ...(permanent ? { permanent } : {}),
       });
+      if (probeStart)
+        task.notStarted = {
+          cause: !unavailable ? "plan" : unavailable.includes("at its limit") ? "limit" : "account",
+        };
       const failureKey = `${task.ref}:${task.revision}:plan-failed`;
       this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "failed", failureKey, {
-        text: plan,
-      });
+      if (!probeStart)
+        await this.taskEntry(slug, task, "failed", failureKey, {
+          text: plan,
+        });
       await this.startFailedFor(slug, task, fromQueue, `could not start: ${plan}`);
       return permanent ? `${plan} ${PERMANENT_START_NOTE}` : plan;
     }
@@ -7206,7 +7226,10 @@ export class Runtime {
         return null;
       }
       const status = httpStatus(err);
-      if (status === null) {
+      // AGT-568: for a probe run only a refusal (4xx, not a timeout) with a search
+      // that worked and found no thread proves that nothing started.
+      const refused = status !== null && status >= 400 && status < 500 && status !== 408;
+      if (status === null || (probeStart && (found === undefined || !refused))) {
         // Outcome unknown: stays starting; reconciliation settles it.
         return null;
       }
@@ -7218,12 +7241,14 @@ export class Runtime {
         turnId: null,
         ...(permanent ? { permanent } : {}),
       });
+      if (probeStart) task.notStarted = { cause: "refused" };
       const failureKey = `${task.ref}:${task.revision}:spawn-failed`;
       this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
-      await this.taskEntry(slug, task, "failed", failureKey, {
-        text: "could not start",
-      });
+      if (!probeStart)
+        await this.taskEntry(slug, task, "failed", failureKey, {
+          text: "could not start",
+        });
       await this.startFailedFor(slug, task, fromQueue, "could not start");
       return `could not start: ${errMessage(err)}${permanent ? ` ${PERMANENT_START_NOTE}` : ""}`;
     }
@@ -7625,6 +7650,14 @@ export class Runtime {
     task.handover = null;
     task.placeFrom = null;
     this.roles.set(threadId, { slug, role: "worker", ref: task.ref });
+    // AGT-568: the recorded proof that the batch of a probe run was started.
+    const run = task.routine
+      ? this.store.require(slug).routines.runs.find((x) => x.id === task.routine?.run)
+      : undefined;
+    if (run?.cause === "probe" && !run.started) {
+      run.started = true;
+      await this.store.saveRoutines(slug);
+    }
     try {
       const thread = await this.sdk.threads.get({ threadId });
       task.environmentId = thread.environmentId;
@@ -8717,6 +8750,41 @@ export class Runtime {
 
   // ----- reconcile -------------------------------------------------
 
+  /**
+   * A start whose outcome was unknown: the thread found by its ticket is
+   * attached; without one the start is given up two minutes after the spawn.
+   * Inside the queue. Returns what happened, or null while it is still open.
+   */
+  async settleLostStart(slug: string, task: Task, now = Date.now()): Promise<string | null> {
+    const ticket = task.spawnTicket;
+    if (!ticket) return null;
+    const found = await this.findOwnThreadByTicket(ticket);
+    // Reloaded while the lookup ran: the new instance settles it.
+    if (this.disposed) return null;
+    if (found) {
+      await this.attachWorker(slug, task, found);
+      return `attached «${task.title}» by its ticket`;
+    }
+    if (now - Date.parse(task.spawnTicketAt ?? nowIso()) <= SPAWN_TICKET_MS) return null;
+    const probeStart = !!this.probeFirstStart(slug, task);
+    // AGT-568: a failed search does not show that there is no thread.
+    if (probeStart && found === undefined) return null;
+    this.roles.dropTicket(ticket);
+    startFailed(task, { status: "failed", text: "could not start", turnId: null });
+    if (probeStart) task.notStarted = { cause: "lost", ticket };
+    const failureKey = `${task.ref}:${task.revision}:not-started`;
+    this.prepareFailure(slug, task, failureKey);
+    await this.store.saveTasks(slug);
+    if (!probeStart)
+      await this.taskEntry(slug, task, "failed", failureKey, {
+        text: "could not start",
+      });
+    await returnForEnded(this, slug, task, "could not start");
+    // AGT-36 (L6): a routine run that never started counts toward its errors in a row.
+    if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+    return `«${task.title}» could not start`;
+  }
+
   async reconcile(slug: string, full: boolean): Promise<string[]> {
     const notes: string[] = [];
     const record = this.store.require(slug);
@@ -8759,26 +8827,9 @@ export class Runtime {
     // 4. Tasks starting without a thread.
     for (const task of record.tasks.tasks) {
       if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
-      const found = await this.findOwnThreadByTicket(task.spawnTicket);
-      // Reloaded while the lookup ran: the new instance settles it.
+      const note = await this.settleLostStart(slug, task);
       if (this.disposed) return notes;
-      if (found) {
-        await this.attachWorker(slug, task, found);
-        notes.push(`attached «${task.title}» by its ticket`);
-      } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
-        this.roles.dropTicket(task.spawnTicket);
-        startFailed(task, { status: "failed", text: "could not start", turnId: null });
-        const failureKey = `${task.ref}:${task.revision}:not-started`;
-        this.prepareFailure(slug, task, failureKey);
-        await this.store.saveTasks(slug);
-        await this.taskEntry(slug, task, "failed", failureKey, {
-          text: "could not start",
-        });
-        await returnForEnded(this, slug, task, "could not start");
-        // AGT-36 (L6): a routine run that never started counts toward its errors in a row.
-        if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
-        notes.push(`«${task.title}» could not start`);
-      }
+      if (note) notes.push(note);
     }
     // 6. Pending reset (also on the schedule, for a clear whose outcome was
     // unknown without a restart). At start, one that did not happen is dropped.

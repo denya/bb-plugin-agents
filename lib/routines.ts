@@ -78,6 +78,7 @@ import {
   type Routine,
   type RoutineAction,
   type RoutineRun,
+  type StartCause,
   type Task,
   type TaskKind,
   type UserEntry,
@@ -1402,6 +1403,8 @@ export interface FireOptions {
   probe?: {
     admit: () => string | null;
     reserved: (run: RoutineRun) => void | Promise<void>;
+    /** AGT-568: this jam already added its one failure (an edit changes the slot). */
+    counted?: boolean;
   } | null;
 }
 
@@ -1423,6 +1426,8 @@ export interface FireResult {
   note: string | null;
   run: string | null;
   code?: FireCode;
+  /** With code "duplicate": the run that holds the slot. */
+  prior?: string;
 }
 
 const eventCause = (c: RoutineRun["cause"]) =>
@@ -1517,42 +1522,29 @@ export async function fireRoutine(
       "Use Run in the Routines panel for a manual run. Send events through an approved source and signal it with routine poke.",
       "blocked",
     );
-  const existing = file.runs.find((run) => {
-    if (run.slot !== slot || run.status === "skipped") return false;
-    // A fresh probe approval may replace a closed task rejected before thread creation.
-    if (
-      opts.cause === "probe" &&
-      run.cause === "probe" &&
-      run.status === "failed" &&
-      run.task &&
-      run.note?.endsWith("has no confirmed available account. No eligible fallback is available.")
-    ) {
-      const prior = rt.store.task(slug, run.task);
-      if (
-        prior?.state === "closed" &&
-        !prior.threadId &&
-        !prior.spawnTicket &&
-        !prior.attempts?.length &&
-        prior.routine?.run === run.id
-      )
-        return false;
-    }
-    return true;
-  });
+  // AGT-568 (D-136): a probe's batch starts again only as the run that provably
+  // never started, and only while no other run holds its key.
+  const onSlot = file.runs.filter((run) => run.slot === slot && run.status !== "skipped");
+  const only = onSlot.length === 1 ? onSlot[0] : undefined;
   const retry =
     opts.cause === "probe" &&
-    existing?.status === "failed" &&
-    existing.neverStarted &&
-    existing.task &&
-    !rt.store.task(slug, existing.task)
-      ? existing
+    only?.status === "failed" &&
+    only.neverStarted &&
+    only.task &&
+    !rt.store.task(slug, only.task)?.threadId
+      ? only
       : undefined;
+  const existing =
+    onSlot.find((run) => run.started || run.status !== "failed") ??
+    onSlot.find((run) => !run.neverStarted) ??
+    onSlot[0];
   if (existing && !retry)
     return {
       status: "duplicate",
       note: "That run already happened.",
       run: null,
       code: "duplicate",
+      prior: existing.id,
     };
   if (record.tasks.tasks.some((t) => t.routine?.id === r.id && (t.state === "queued" || isLive(t))))
     return skipped("The previous run is still running.", "busy");
@@ -1641,9 +1633,15 @@ export async function fireRoutine(
     retry.firedAt = iso(now);
     retry.note = null;
     delete retry.neverStarted;
+    delete retry.startCause;
+    // An empty record a crash left behind never stands beside the rebuilt one.
+    record.tasks.tasks = record.tasks.tasks.filter((t) => t.ref !== retry.task);
   }
-  if (opts.cause === "probe") await opts.probe?.reserved(run);
-  else file.charges.push({ at: iso(now), routine: r.id });
+  if (opts.cause === "probe") {
+    run.prevStartAt = r.lastStartAt ?? null;
+    if (opts.probe?.counted) run.counted = true;
+    await opts.probe?.reserved(run);
+  } else file.charges.push({ at: iso(now), routine: r.id });
   r.lastStartAt = iso(now);
   await rt.store.saveRoutines(slug, now);
   await rt.store.appendLog(slug, `routine fired «${r.title}» (${opts.cause})`);
@@ -1654,9 +1652,9 @@ export async function fireRoutine(
     const note = `could not start: ${errMessage(err)}`;
     run.status = "failed";
     run.note = note.slice(0, 300);
-    if (opts.cause === "probe") run.neverStarted = true;
+    if (opts.cause === "probe") markNeverStarted(r, run, "setup");
     if (err instanceof PermanentStartError) await pauseOnPermanent(rt, slug, r, note, null);
-    else await countFailure(rt, slug, r, note, null);
+    else await countFailure(rt, slug, r, note, null, run);
     await rt.store.saveRoutines(slug);
     rt.signal(slug, "routines");
     return { status: "failed", note, run: run.id, code: "start-failed" };
@@ -1679,6 +1677,41 @@ export async function fireRoutine(
       code: "start-failed",
     };
   return { status: task.state === "queued" ? "queued" : "started", note: null, run: run.id };
+}
+
+/**
+ * AGT-568 (D-136): the thread of a probe start given up as lost came up after all.
+ * The same run goes on with it; no second worker. Inside the queue. False: not now.
+ */
+export async function adoptLateStart(
+  rt: Runtime,
+  slug: string,
+  run: RoutineRun,
+  threadId: string,
+): Promise<boolean> {
+  const record = rt.store.require(slug);
+  const r = record.routines.routines.find((x) => x.id === run.routine);
+  if (!r || !run.task) return false;
+  let task: Task;
+  try {
+    task = await routineTask(rt, slug, r, run, run.task, null);
+  } catch (err) {
+    rt.bb.log.warn(`late start of «${r.title}»: ${errMessage(err)}`);
+    return false;
+  }
+  task.state = "starting";
+  task.startedAt = run.firedAt;
+  run.status = "running";
+  run.note = null;
+  delete run.neverStarted;
+  delete run.startCause;
+  delete run.tickets;
+  record.tasks.tasks.push(task);
+  r.lastStartAt = run.firedAt;
+  await rt.store.saveRoutines(slug);
+  await rt.attachWorker(slug, task, threadId);
+  await rt.store.appendLog(slug, `routine start found late «${r.title}»`);
+  return true;
 }
 
 /** The agent's role, notes, bindings and working state for a run, most stable first (AGT-511). */
@@ -2194,7 +2227,7 @@ export function hasNewerRun(rt: Runtime, slug: string, task: Task): boolean {
       x.task !== null &&
       x.task !== task.ref &&
       x.status !== "skipped" &&
-      !(x.status === "failed" && x.neverStarted) &&
+      !x.neverStarted &&
       Date.parse(x.firedAt) > Date.parse(mine.firedAt),
   );
 }
@@ -2233,14 +2266,28 @@ async function supersedeWaitingRuns(
 
 // ----- settle ----------------------------------------------------------------
 
+/** AGT-568 (D-136): the recorded fact that a probe run got no worker. Its start never happened. */
+function markNeverStarted(r: Routine | undefined, run: RoutineRun, cause: StartCause): void {
+  run.neverStarted = true;
+  run.startCause = cause;
+  if (r && run.prevStartAt !== undefined && r.lastStartAt === run.firedAt)
+    r.lastStartAt = run.prevStartAt;
+  delete run.prevStartAt;
+}
+
 async function countFailure(
   rt: Runtime,
   slug: string,
   r: Routine,
   note: string,
   task: Task | null,
+  run?: RoutineRun,
 ): Promise<void> {
-  r.failures += 1;
+  // AGT-568 (D-136): a probe's batch is one failure, however many times it is tried.
+  // The failure of a start that never happened still meets the limit of three below:
+  // exempting it loosens PRINCIPLES 14 and waits for the owner's word.
+  if (!run?.counted) r.failures += 1;
+  if (run?.cause === "probe") run.counted = true;
   if (r.failures < 3 || r.paused !== null) return;
   r.paused = "failures";
   r.pausedNote = note.slice(0, 200);
@@ -2311,6 +2358,7 @@ export async function settleRun(
   const run = file.runs.find((x) => x.id === task.routine?.run);
   if (!run || (run.status !== "reserved" && run.status !== "running")) return;
   const r = file.routines.find((x) => x.id === task.routine?.id);
+  if (run.cause === "probe" && task.threadId) run.started = true;
   switch (task.state) {
     case "queued":
     case "starting":
@@ -2333,7 +2381,7 @@ export async function settleRun(
       task.needsYou.dismissedAt = iso(now);
       await rt.store.saveTasks(slug);
       rt.signal(slug, "task");
-      if (r) await countFailure(rt, slug, r, run.note, task);
+      if (r) await countFailure(rt, slug, r, run.note, task, run);
       await rt.store.saveRoutines(slug);
       try {
         await closeTask(rt, slug, task.ref);
@@ -2354,9 +2402,14 @@ export async function settleRun(
     case "failed":
       run.status = "failed";
       run.note = (task.result?.text ?? "failed").slice(0, 300);
+      if (task.notStarted && run.cause === "probe" && !run.started) {
+        markNeverStarted(r, run, task.notStarted.cause);
+        if (task.notStarted.ticket)
+          run.tickets = [...(run.tickets ?? []), task.notStarted.ticket].slice(-10);
+      }
       // A start error no retry fixes pauses the routine now, not after 3 runs (B-053).
       if (r && task.result?.permanent) await pauseOnPermanent(rt, slug, r, run.note, task);
-      else if (r) await countFailure(rt, slug, r, run.note, task);
+      else if (r) await countFailure(rt, slug, r, run.note, task, run);
       break;
     case "stopped":
     case "closed":
@@ -2372,12 +2425,19 @@ export async function settleRun(
       if (task.stoppedFor === "approval") {
         run.status = "failed";
         run.note = "stopped: an approval was dismissed or went unanswered";
-        if (r) await countFailure(rt, slug, r, run.note, task);
+        if (r) await countFailure(rt, slug, r, run.note, task, run);
         break;
       }
       run.status = task.routine.quiet ? "quiet" : task.result ? "reported" : "skipped";
       run.note = task.result ? null : "stopped";
       break;
+  }
+  // AGT-568: no work exists, so none is listed: the batch is tried again by its probe,
+  // never by a Retry on an empty record.
+  if (run.neverStarted) {
+    const tasks = rt.store.require(slug).tasks;
+    tasks.tasks = tasks.tasks.filter((t) => t !== task);
+    await rt.store.saveTasks(slug);
   }
   await rt.store.saveRoutines(slug);
   // A quiet run leaves nothing behind: its thread is archived and the task closed.
@@ -2407,7 +2467,12 @@ async function settleOpen(rt: Runtime, slug: string, now: number): Promise<void>
       continue;
     }
     if (run.status === "reserved" && now - Date.parse(run.firedAt) < RESERVE_TIMEOUT) continue;
-    if (run.status === "reserved" && run.cause === "probe") run.neverStarted = true;
+    if (run.status === "reserved" && run.cause === "probe")
+      markNeverStarted(
+        record.routines.routines.find((x) => x.id === run.routine),
+        run,
+        "setup",
+      );
     run.status = run.status === "reserved" ? "failed" : "reported";
     run.note = run.status === "failed" ? "did not start" : "its work is no longer listed";
     await rt.store.saveRoutines(slug);

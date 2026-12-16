@@ -197,6 +197,13 @@ stays fast and cheap however long the topic lives.
     items outside scripts push under the agents root, out of workers' reach.
     The Inbox keeps up to 500 items for 7 days, with up to 2,000 characters each
     (AGT-354, AGT-371).
+    A probe's run that could not start at all (no model, a refusal, a failed
+    preparation) is tried again by itself as the same run, after 1, 5, then
+    every 15 minutes, and spends no probe limit. It starts again only on the
+    recorded proof that no worker existed; an unknown outcome waits. All the
+    tries of one jam count as one failure in a row. The chat says so after 10
+    minutes, one push follows after 30. An error a retry does not fix pauses
+    the routine at once (AGT-568, D-136).
 15. **Models are the user's choice.** A worker's model is, first match wins:
     (1) one the user picked for the message (or `agents_work` `modelOverride`);
     (2) one named in the task call, from the user's model-routing rules or
@@ -219,9 +226,10 @@ stays fast and cheap however long the topic lives.
     is in English; the front desk answers in the user's language, and the
     user's own words are passed on verbatim. Word lists that recognise the
     user's input (yes-words, stopwords, sensitive-data patterns) may hold other
-    languages. Exception: the line
-    over a card that waits on the user in the agent's chat is in the chat's
-    language (`lib/cardAsk.ts`).
+    languages. Exceptions, in the
+    chat's language: the line over a card that waits on the user in the agent's
+    chat (`lib/cardAsk.ts`), and the line and push about a routine that cannot
+    start (`lib/probeStall.ts`).
 18. **Full capability; exactly three bans** (owner, 2026-12-02). Agents,
     their workers and routine runs can do everything the user's own BB
     thread can. Exactly three things are refused without the user's own yes:
