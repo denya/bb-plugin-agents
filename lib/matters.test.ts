@@ -105,17 +105,17 @@ const start = (title: string, extra: Record<string, unknown> = {}) => ({
 });
 
 test("matterKey: case, punctuation and Unicode forms do not split a matter", () => {
-  expect(matterKey("ООО „Ромашка“ — NIE")).toBe(matterKey("ооо ромашка nie"));
-  expect(matterKey("Ivanov, NIE!")).toBe("ivanov nie");
+  expect(matterKey("ООО „Ромашка“ — Boiler")).toBe(matterKey("ооо ромашка boiler"));
+  expect(matterKey("Ivanov, Boiler!")).toBe("ivanov boiler");
   expect(matterKey("ﬁle Ｉｖａｎｏｖ")).toBe("file ivanov");
 });
 
 test("done 1: the same matter 30 days later, 25 one-offs between → one record, one thread, revision 2", async () => {
   const { rt, sends, rec } = await world();
   await userTurn(rt);
-  const first = await startTask(rt, "s", start("Ivanov: NIE form", { matter: "Ivanov NIE" }));
+  const first = await startTask(rt, "s", start("Ivanov: Boiler form", { matter: "Ivanov Boiler" }));
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
-  expect(task.matter).toMatchObject({ key: "ivanov nie", uses: 1 });
+  expect(task.matter).toMatchObject({ key: "ivanov boiler", uses: 1 });
   // It ran and finished a month ago.
   Object.assign(task, { state: "done", threadId: "thr_m1", finishedAt: ago(30 * DAY) });
   task.matter = { ...task.matter, lastUseAt: ago(30 * DAY) } as NonNullable<Task["matter"]>;
@@ -123,10 +123,10 @@ test("done 1: the same matter 30 days later, 25 one-offs between → one record,
   rt.pruneTasks("s");
   expect(rec.tasks.tasks.some((t) => t.ref === first.ref)).toBe(true);
   await userTurn(rt, "Иванов прислал паспорт");
-  const again = await startTask(rt, "s", start("Ivanov passport", { matter: "ivanov, NIE" }));
+  const again = await startTask(rt, "s", start("Ivanov passport", { matter: "ivanov, Boiler" }));
   expect(again.ref).toBe(first.ref);
   expect(again.note).toContain("Continued matter");
-  expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov nie")).toHaveLength(1);
+  expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov boiler")).toHaveLength(1);
   expect(sends.map((s) => s.threadId)).toEqual(["thr_m1"]);
   expect(task.revision).toBe(2);
   expect(task.matter?.uses).toBe(2);
@@ -167,13 +167,13 @@ test("done 7: use 1's grant does not carry to use 2", async () => {
   const first = await startTask(
     rt,
     "s",
-    start("Ivanov form", { matter: "Ivanov NIE", authorised: ["send the form to Ivanov"] }),
+    start("Ivanov form", { matter: "Ivanov Boiler", authorised: ["send the form to Ivanov"] }),
   );
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   expect(task.authorised).toEqual(["send the form to Ivanov"]);
   Object.assign(task, { state: "done", threadId: "thr_m1" });
   await userTurn(rt, "проверь ответ Иванова");
-  await startTask(rt, "s", start("Ivanov reply", { matter: "Ivanov NIE" }));
+  await startTask(rt, "s", start("Ivanov reply", { matter: "Ivanov Boiler" }));
   expect(task.authorised).toEqual([]);
   expect(sends[0]?.input[0]?.text).toContain("проверь ответ Иванова");
   expect(sends[0]?.input[0]?.text).not.toContain("Do Ivanov reply.");
@@ -183,11 +183,11 @@ test("done 7: use 1's grant does not carry to use 2", async () => {
 test("judge, image and unnamed work get no matter; an unnamed start of a known matter starts new work", async () => {
   const { rt, rec } = await world();
   await userTurn(rt);
-  const j = await startTask(rt, "s", start("Check", { kind: "judge", matter: "Ivanov NIE" }));
+  const j = await startTask(rt, "s", start("Check", { kind: "judge", matter: "Ivanov Boiler" }));
   expect(rec.tasks.tasks.find((t) => t.ref === j.ref)?.matter).toBeUndefined();
   const u = await startTask(rt, "s", start("Weather in Madrid"));
   expect(rec.tasks.tasks.find((t) => t.ref === u.ref)?.matter).toBeUndefined();
-  expect(findMatter(rec.tasks.tasks, "ivanov nie")).toBeNull();
+  expect(findMatter(rec.tasks.tasks, "ivanov boiler")).toBeNull();
 });
 
 // ----- step 2: the Matters block and the guard on matters ---------------------
@@ -273,13 +273,13 @@ async function world3() {
 test("AGT-557: five uses show nothing; a reason shows the thread at once, under its title", async () => {
   const { rt, updates, rec } = await world3();
   await userTurn(rt);
-  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov Boiler" }));
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   expect(updates).toEqual([]);
   Object.assign(task, { state: "done", threadId: "thr_m1" });
   for (const what of ["passport", "photo", "fee", "address"]) {
     await userTurn(rt, `дальше по Иванову: ${what}`);
-    await startTask(rt, "s", start(`Ivanov ${what}`, { matter: "Ivanov NIE" }));
+    await startTask(rt, "s", start(`Ivanov ${what}`, { matter: "Ivanov Boiler" }));
     task.state = "done";
   }
   expect(task.matter?.uses).toBe(5);
@@ -288,13 +288,13 @@ test("AGT-557: five uses show nothing; a reason shows the thread at once, under 
   const kept = await startTask(
     rt,
     "s",
-    start("Ivanov visit", { matter: "Ivanov NIE", keep: "you asked for it" }),
+    start("Ivanov visit", { matter: "Ivanov Boiler", keep: "you asked for it" }),
   );
   expect(updates).toEqual([
     {
       threadId: "thr_m1",
       visibility: "visible",
-      title: "Ivanov NIE",
+      title: "Ivanov Boiler",
       parentThreadId: null,
       sectionId: "sec_a",
     },
@@ -346,13 +346,13 @@ test("done 4: a tell on finished unnamed work from a later user turn keeps its c
 test("Hide keeps a matter's thread out of the sidebar on later uses; Show in BB brings it back", async () => {
   const { rt, updates, rec } = await world3();
   await userTurn(rt);
-  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov Boiler" }));
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   Object.assign(task, { state: "done", threadId: "thr_m1" });
   await setMatterThread(rt, "s", task.ref, false);
   expect(updates.at(-1)).toEqual({ threadId: "thr_m1", visibility: "hidden" });
   await userTurn(rt, "дальше");
-  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov Boiler" }));
   expect(updates).toHaveLength(1);
   await setMatterThread(rt, "s", task.ref, true);
   expect(updates.at(-1)).toMatchObject({ visibility: "visible", parentThreadId: null });
@@ -388,7 +388,7 @@ async function world4(thread: Record<string, unknown>, usedTokens: number | null
   rt.settings = { ...rt.settings, maxWorkers: 0 };
   const rec = rt.store.require("s");
   await userTurn(rt);
-  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov Boiler" }));
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   Object.assign(task, {
     state: "done",
@@ -402,9 +402,9 @@ async function world4(thread: Record<string, unknown>, usedTokens: number | null
 
 test("done 6 (AGT-339, D-032): a full thread is compacted in place, no new thread", async () => {
   const { rt, updates, sends, rec, task } = await world4({ status: "idle" }, 130_000);
-  const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov Boiler" }));
   expect(out.ref).toBe(task.ref);
-  expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov nie")).toHaveLength(1);
+  expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov boiler")).toHaveLength(1);
   expect(task.threadId).toBe("thr_m1");
   expect(task.matter?.prev).toBeUndefined();
   expect(sends).toEqual(["thr_m1"]);
@@ -413,7 +413,7 @@ test("done 6 (AGT-339, D-032): a full thread is compacted in place, no new threa
 
 test("done 6: under the limit reuse the thread unless the worker model or provider changes", async () => {
   const a = await world4({ status: "idle" }, 20_000);
-  await startTask(a.rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  await startTask(a.rt, "s", start("Ivanov passport", { matter: "Ivanov Boiler" }));
   expect(a.sends).toEqual(["thr_m1"]);
   expect(a.task.matter?.prev).toBeUndefined();
   const b = await world4({ status: "idle" }, 20_000);
@@ -438,7 +438,7 @@ test("AGT-237: a successor uses the stored matter title, capped at 300 character
   const out = await startTask(
     rt,
     "s",
-    start("Continue", { matter: "Ivanov NIE", provider: "codex" }),
+    start("Continue", { matter: "Ivanov Boiler", provider: "codex" }),
   );
   expect(out.ref).toBe(task.ref);
   const line = task.brief.split("\n").find((row) => row.startsWith("Part of: "));
@@ -449,7 +449,7 @@ test("AGT-511: a successor's brief starts with the agent's background, then the 
   const { rt, task } = await world4({ status: "idle" }, 20_000);
   await rt.store.writeFileText("s", "identity", "Agent for the Ivanov case.");
   const bg = await workerBackground(rt, "s");
-  await startTask(rt, "s", start("Continue", { matter: "Ivanov NIE", provider: "codex" }));
+  await startTask(rt, "s", start("Continue", { matter: "Ivanov Boiler", provider: "codex" }));
   expect(task.brief).toStartWith(`${bg}\n\n`);
   const words = task.brief.indexOf("дальше по Иванову");
   expect(words).toBeGreaterThan(bg.length);
@@ -458,11 +458,11 @@ test("AGT-511: a successor's brief starts with the agent's background, then the 
 
 test("done 5: an owner-archived matter thread closes the matter; the same key starts a new record with prev, the old thread untouched", async () => {
   const { rt, updates, sends, rec, task } = await world4({ status: "idle", archivedAt: 1 }, 1_000);
-  const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov Boiler" }));
   expect(out.ref).not.toBe(task.ref);
   expect(task.matter?.closedAt).toBeTruthy();
   const fresh = rec.tasks.tasks.find((t) => t.ref === out.ref) as Task;
-  expect(fresh.matter).toMatchObject({ key: "ivanov nie", prev: ["thr_m1"] });
+  expect(fresh.matter).toMatchObject({ key: "ivanov boiler", prev: ["thr_m1"] });
   expect(sends).toEqual([]);
   expect(updates).toEqual([]);
 });
@@ -800,7 +800,7 @@ describe("compaction", () => {
       brief: "Fill the form.",
       kind: "other",
       where: { mode: "scratch" },
-      matter: "Ivanov NIE",
+      matter: "Ivanov Boiler",
     });
     const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
     Object.assign(task, { state: "done", threadId: "thr_m1", provider: "claude-code", model: "w" });
@@ -812,7 +812,7 @@ describe("compaction", () => {
         brief: "Check the passport.",
         kind: "other",
         where: { mode: "scratch" },
-        matter: "Ivanov NIE",
+        matter: "Ivanov Boiler",
         ...extra,
       });
     return { rt, sends, spawned, task, use };
@@ -1253,12 +1253,16 @@ test("AGT-467: showing a matter the user already moved only renames its thread",
   rt.settings = { ...rt.settings, maxWorkers: 0 };
   const rec = rt.store.require("s");
   await userTurn(rt);
-  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov Boiler" }));
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   Object.assign(task, { state: "done", threadId: "thr_m1" });
   await userTurn(rt, "дальше по Иванову");
-  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE", keep: "you asked" }));
-  expect(updates).toEqual([{ threadId: "thr_m1", title: "Ivanov NIE" }]);
+  await startTask(
+    rt,
+    "s",
+    start("Ivanov passport", { matter: "Ivanov Boiler", keep: "you asked" }),
+  );
+  expect(updates).toEqual([{ threadId: "thr_m1", title: "Ivanov Boiler" }]);
   expect(task.matter?.shown).toBe(true);
 });
 
