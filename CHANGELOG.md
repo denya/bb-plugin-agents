@@ -24,7 +24,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - **Earlier work follows the model you set.** When you change an agent's worker model, its earlier work continues on the new one. A model chosen for one piece of work stays.
 - **Results reach the agent after a model switch.** Work finished after you move an agent to another provider is picked up at once, not at your next message.
 - **Your list holds only the threads you want.** A second message no longer puts an agent's work thread in BB's list. Write which work gets its own thread in the setting «Which work gets its own thread», or just ask. Such threads go into one sidebar section, and the Threads tab shows or hides each of them (AGT-557).
-- **Readable work threads.** A work thread shows your words, not the instructions around them. Its header says what the work is about, how it ended and whether it waits for you.
+- **Readable work threads.** A work thread shows your words, not the instructions around them. Its header says what the work is about, how it ended and whether it waits for you. A question with answer options has its buttons there.
 - **Tidy up once.** `bb agents tidy-threads` lists threads that an earlier version showed after a second message. `--apply` hides them, and `--undo` puts them back.
 
 ## 0.10.6 — 2026-12-16

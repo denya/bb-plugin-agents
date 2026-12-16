@@ -20,6 +20,7 @@ import { needsFullPath } from "./bans.ts";
 import {
   blockedEnvelope,
   blockedKey,
+  blockedOf,
   refusedAfterYes,
   refusedEnvelope,
   takeBlocked,
@@ -221,6 +222,7 @@ import {
   mixedTurn,
   newestSystemError,
   parseEnvelope,
+  questionChoices,
   reduceTurns,
   requestOrigin,
   runningTurn,
@@ -4571,11 +4573,19 @@ export class Runtime {
       const taken = takeBlocked(o.text);
       const fromText = parseEnvelope(taken.text);
       const cli = task.cliEnvelope?.rev === task.revision ? task.cliEnvelope : null;
+      const cliBlocked = cli?.blocked ? blockedOf(cli.blocked) : null;
+      if (cliBlocked) taken.blocked ??= cliBlocked;
       const parsed =
         fromText.status === null && cli
           ? {
               status: cli.status,
-              ...splitResultDetails(taken.text.trim()),
+              // AGT-557: lines written anyway still become buttons, never text.
+              ...(cli.status === "question" ? questionChoices(taken.text) : {}),
+              ...splitResultDetails(
+                cli.status === "question" ? questionChoices(taken.text).text : taken.text.trim(),
+              ),
+              ...(cli.options ? { options: cli.options } : {}),
+              ...(cli.action ? { action: cli.action } : {}),
               files: cli.files,
               ...(cli.sources.length ? { sources: cli.sources } : {}),
               ...(cli.status === "step" ? { stepKind: cli.stepKind ?? "other" } : {}),

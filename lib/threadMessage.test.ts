@@ -112,6 +112,7 @@ test("the thread's header: what waits on the user, how it ended, why it is in th
   } as unknown as Task;
   expect(threadHead(t)).toEqual({
     about: "Trip to Rome",
+    language: "English",
     state: "done",
     label: "Done",
     text: "Booked for 3 May.",
@@ -121,6 +122,8 @@ test("the thread's header: what waits on the user, how it ended, why it is in th
   expect(threadHead({ ...t, state: "needs_you", needsYou: asks } as unknown as Task)).toMatchObject(
     { state: "you", text: "Which hotel?" },
   );
+  const allow = { type: "approval", text: "approval: run `git push origin main`" };
+  expect(threadHead({ ...t, needsYou: allow } as unknown as Task).text).toBe("allow a command");
   const first = { ...t, language: undefined, brief: "x\n\nResult language: Russian" };
   expect(threadHead(first as unknown as Task).label).toBe("Готово");
   expect(threadHead({ ...t, state: "running" })).toMatchObject({ state: "work", text: "" });

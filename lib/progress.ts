@@ -7,6 +7,7 @@
 import { queueReturn } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { questionChoices } from "./turns.ts";
 import type { Task } from "./types.ts";
 
 export const PROGRESS_MAX_CHARS = 300;
@@ -73,7 +74,15 @@ export async function setCliEnvelope(
   rt: Runtime,
   slug: string,
   task: Task,
-  args: { status: string; files: string[]; sources: string[]; kind?: string | undefined },
+  args: {
+    status: string;
+    files: string[];
+    sources: string[];
+    kind?: string | undefined;
+    options?: string | undefined;
+    action?: string | undefined;
+    blocked?: string | undefined;
+  },
 ): Promise<void> {
   const status = args.status.toLowerCase();
   if (!["done", "question", "failed", "nothing", "step"].includes(status))
@@ -81,6 +90,14 @@ export async function setCliEnvelope(
   const kind = args.kind?.toLowerCase();
   if (kind && !["payment", "communicate", "physical", "other"].includes(kind))
     throw new Error("--kind is one of payment, communicate, physical, other.");
+  const one = (v: string | undefined) => v?.replace(/\s+/g, " ").trim() ?? "";
+  const asks = [args.options, args.action, args.blocked].some((v) => one(v));
+  if (asks && status !== "question")
+    throw new Error("--options, --action and --blocked belong to a question.");
+  const choices = questionChoices(`OPTIONS: ${one(args.options)}\nACTION: ${one(args.action)}`);
+  if (one(args.options) && !choices.options)
+    throw new Error("--options takes 2 to 4 short answers: 'A | B'.");
+  if (one(args.action) && !choices.options) throw new Error("--action needs --options.");
   task.cliEnvelope = {
     rev: task.revision,
     status: status as NonNullable<Task["cliEnvelope"]>["status"],
@@ -93,6 +110,9 @@ export async function setCliEnvelope(
       .filter((x) => /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(x))
       .slice(0, 50),
     ...(kind ? { stepKind: kind as NonNullable<Task["cliEnvelope"]>["stepKind"] } : {}),
+    ...(choices.options ? { options: choices.options } : {}),
+    ...(choices.action ? { action: choices.action } : {}),
+    ...(one(args.blocked) ? { blocked: one(args.blocked) } : {}),
   };
   await rt.store.saveTasks(slug);
 }

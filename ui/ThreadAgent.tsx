@@ -19,11 +19,13 @@ import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { agentMenuEntry } from "../lib/agentMenu.ts";
+import type { forThreads } from "../lib/bindings.ts";
+import { chatLabels } from "../lib/chatLanguage.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { rowMark } from "../lib/rowMark.ts";
 import { NO_SECTION, sectionMoveEntry, sectionMoveWrites } from "../lib/sectionMove.ts";
-import type { ThreadHead } from "../lib/threadHead.ts";
 import { Avatar, initials } from "./Avatar.tsx";
+import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { setPanelPart } from "./panelState.ts";
 import { PANEL_ID, useAgents } from "./shared.ts";
@@ -217,6 +219,8 @@ export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
   );
 }
 
+type WorkHeadData = NonNullable<Awaited<ReturnType<typeof forThreads>>[string]["head"]>;
+
 const HEAD_TONE = {
   you: "font-medium text-warning-text",
   work: "font-medium text-foreground",
@@ -224,37 +228,79 @@ const HEAD_TONE = {
   failed: "font-medium text-destructive-text",
 } as const;
 
-/** AGT-557: an agent's work thread says what it is about, how it ended and whether it waits. */
-function WorkHead({ head, worker }: { head: ThreadHead; worker: { slug: string; name: string } }) {
+/**
+ * AGT-557: an agent's work thread says what it is about, how it ended and whether
+ * it waits. The name shares only the first line; on a phone the question or the
+ * outcome takes two full lines, and the reason opens on a tap. A question with
+ * answer buttons has them here: BB draws the messages below.
+ */
+function WorkHead({
+  head,
+  worker,
+}: {
+  head: WorkHeadData;
+  worker: { slug: string; name: string };
+}) {
   const navigate = useBbNavigate();
   const [open, setOpen] = useState(false);
-  const clip = open ? "break-words" : "truncate";
+  const [error, setError] = useState("");
+  const toggle = () => setOpen(!open);
   return (
-    <div className="flex items-start gap-1 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+    <div className="border-b border-border px-3 py-1.5 text-xs leading-5 text-muted-foreground">
+      <div className="flex items-start gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={toggle}
+          className={`min-w-0 flex-1 text-left text-foreground ${open ? "break-words" : "truncate"}`}
+        >
+          {head.about}
+        </button>
+        <button
+          type="button"
+          title={worker.name}
+          className="max-w-[35%] shrink-0 truncate hover:text-foreground hover:underline"
+          onClick={() => {
+            setPanelPart(worker.slug, "threads");
+            navigate.toPluginPanel(PANEL_ID, { subPath: worker.slug });
+          }}
+        >
+          {worker.name}
+        </button>
+      </div>
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="min-w-0 flex-1 text-left leading-5"
+        onClick={toggle}
+        className="block w-full min-w-0 text-left"
       >
-        <span className={`block text-foreground ${clip}`}>{head.about}</span>
-        <span className={`block ${clip}`}>
+        <span className={open ? "block break-words" : "line-clamp-2 break-words"}>
           <span className={HEAD_TONE[head.state]}>{head.label}</span>
           {head.text ? `: ${head.text}` : null}
         </span>
-        {head.why ? <span className={`block ${clip}`}>{head.why}</span> : null}
+        {head.why ? (
+          <span
+            className={
+              open ? "block break-words" : head.text ? "hidden truncate sm:block" : "block truncate"
+            }
+          >
+            {head.why}
+          </span>
+        ) : null}
       </button>
-      <button
-        type="button"
-        title={worker.name}
-        className="max-w-[35%] shrink-0 truncate leading-5 hover:text-foreground hover:underline"
-        onClick={() => {
-          setPanelPart(worker.slug, "threads");
-          navigate.toPluginPanel(PANEL_ID, { subPath: worker.slug });
-        }}
-      >
-        {worker.name}
-      </button>
+      {head.ask ? (
+        <div className="pb-1 text-foreground">
+          <ChoiceCard
+            slug={head.ask.slug}
+            choice={head.ask.choice}
+            labels={chatLabels(head.language).choice}
+            showQuestion={false}
+            onOther={() => undefined}
+            onError={setError}
+          />
+          {error ? <div className="pt-1 text-destructive-text">{error}</div> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

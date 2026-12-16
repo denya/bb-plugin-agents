@@ -254,7 +254,7 @@ const LANGUAGE_WINDOW = 50;
 
 /** How a worker writes in a thread the user reads. */
 const LASTING =
-  "This work is a lasting matter: the user reads its thread. Write your result for a person, with no STATUS:, KIND:, FILES: or SOURCES: lines. Instead, right before your final message, run `bb agents result done` (or question, failed, nothing; a step only the user can do: `bb agents result step --kind payment|communicate|physical|other`), adding `--files a,b` for files you made and `--sources id,id` for message ids you report.";
+  "This work is a lasting matter: the user reads its thread. Write your result for a person, with no STATUS:, KIND:, FILES:, SOURCES:, OPTIONS:, ACTION: or BLOCKED: lines, whatever your standing rules say. Instead, right before your final message, run `bb agents result done` (or question, failed, nothing; a step only the user can do: `bb agents result step --kind payment|communicate|physical|other`). A question with a choice: `bb agents result question --options 'A | B'`, plus `--action '<the exact action>'` for an outside action and `--blocked 'host|dir|step <value>'` for a blocked step: the user gets buttons. Add `--files a,b` for files you made and `--sources id,id` for message ids you report.";
 
 /** Texts of the user's own latest messages in an agent's chat, oldest first. */
 export function recentUserTexts(rt: Runtime, slug: string): string[] {

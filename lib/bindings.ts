@@ -2,10 +2,11 @@
 // written inside one global queue; agent folders are touched only through
 // their own queues, never while another agent's queue is held.
 
+import { choiceView } from "./choices.ts";
 import { forgetRoute, isRoutedOpen } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { type ThreadHead, threadHead, threadTasks } from "./threadHead.ts";
-import type { AgentJson, Task, ThreadBinding } from "./types.ts";
+import type { AgentJson, ChoiceView, Task, ThreadBinding } from "./types.ts";
 import { waitingOfAgent } from "./waiting.ts";
 import { type MatterRow, matterRows, workerThreads } from "./workerThreads.ts";
 import { workerOwners } from "./workerVisibility.ts";
@@ -506,6 +507,29 @@ export function onThreadGone(rt: Runtime, threadId: string): Promise<void> {
   });
 }
 
+/** AGT-557: the open card with answer buttons of a work's question; BB shows approvals itself. */
+function openChoice(rt: Runtime, slug: string, task: Task): ThreadChoice | null {
+  const id = task.needsYou?.questionId;
+  if (task.state !== "needs_you" || !id) return null;
+  for (const at of [slug, ...rt.store.slugs().filter((s) => s !== slug)])
+    for (const c of rt.store.get(at)?.exchanges.choices ?? []) {
+      const f = c.from;
+      const mine =
+        f.kind === "task"
+          ? at === slug && f.task === task.ref && f.questionId === id
+          : f.kind === "held" && f.owner === slug && f.task === task.ref && f.held === id;
+      if (mine && c.state === "open" && c.options.length && !c.detail)
+        return { slug: at, choice: choiceView(c) };
+    }
+  return null;
+}
+
+export interface ThreadChoice {
+  /** The agent whose record the card is: a tap goes there. */
+  slug: string;
+  choice: ChoiceView;
+}
+
 /** bindings.forThreads (keyed): what a thread's surfaces draw. */
 export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
   const listed = threadIds.length
@@ -529,7 +553,7 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       /** The agent whose work thread this is (a task's worker), or null. */
       worker: { slug: string; name: string } | null;
       /** AGT-557: the header of a work thread; null for any other thread. */
-      head: ThreadHead | null;
+      head: (ThreadHead & { ask?: ThreadChoice }) | null;
       /** AGT-321: BB keeps it out of its list (visibility hidden). */
       hidden: boolean;
     }
@@ -545,7 +569,9 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       work.set(slug, byThread);
     }
     const task = byThread.get(id);
-    return task ? threadHead(task) : null;
+    if (!task) return null;
+    const ask = openChoice(rt, slug, task);
+    return { ...threadHead(task), ...(ask ? { ask } : {}) };
   };
   for (const id of threadIds) {
     const maker = owners.get(id) ?? rt.roles.get(id)?.slug;
