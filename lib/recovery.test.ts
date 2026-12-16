@@ -1127,6 +1127,51 @@ test("manual retry skips booked Fable, survives one Neon rejection and remembers
   rt.dispose();
 });
 
+test("AGT-558: inherited work follows the setting: a reserve while its limit lasts, the setting again after it; Retry too", async () => {
+  const { rt, task, store, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
+  const { workerChoice } = await import("./tasks.ts");
+  const astra = { provider: "codex", model: "gpt-6.3-astra", reasoning: "medium" };
+  Object.assign(task, { ...astra, modelSource: "agent", state: "failed", workingModel: astra });
+  store.require("s").agent.workerModel = {
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+    reasoning: "medium",
+  };
+  rt.settings.fallbackChain = "claude-code/claude-opus-5-5,acp-antigravity/gemini-4-neon";
+  const path = `${store.root}/limits.json`;
+  await Bun.write(path, JSON.stringify({ "claude-code": Date.now() + 3600000 }));
+  for (let i = 0; i < 2; i++)
+    expect(await workerChoice(rt, "s", task)).toMatchObject({
+      model: "gemini-4-neon",
+      source: "agent",
+    });
+  await Bun.write(path, "{}");
+  expect(await workerChoice(rt, "s", task)).toMatchObject({
+    model: "claude-opus-5-5",
+    source: "agent",
+  });
+  await retryTask(rt, "s", task.ref);
+  expect(calls.spawn.map((x) => x.model)).toEqual(["claude-opus-5-5"]);
+  expect(task.modelSource).toBe("agent");
+  rt.dispose();
+});
+
+test("AGT-558: Retry of work with a chosen model stays on it", async () => {
+  const { rt, task, store, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
+  const astra = { provider: "codex", model: "gpt-6.3-astra", reasoning: "medium" };
+  Object.assign(task, { ...astra, modelSource: "explicit", workerModelPin: astra });
+  task.state = "failed";
+  store.require("s").agent.workerModel = {
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+    reasoning: "medium",
+  };
+  await retryTask(rt, "s", task.ref);
+  expect(calls.spawn).toEqual([]);
+  expect(task).toMatchObject({ model: "gpt-6.3-astra", modelSource: "explicit" });
+  rt.dispose();
+});
+
 test("14:00 sign-in failure fences cached usage across reload and resumes once after confirmed login", async () => {
   const { rt, task, store, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
   rt.settings.fallbackChain = "claude-code/claude-opus-5-5";

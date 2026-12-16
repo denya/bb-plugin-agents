@@ -17,6 +17,8 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 - **Your yes is enough.** A command you approved goes to a worker at once. An agent no longer asks again or sends you to a terminal because the plugin declined the command in its chat.
 - **Fewer approval cards.** A worker deleting files in its own work folder no longer needs your approval.
+- **Earlier work follows the model you set.** When you change an agent's worker model, its earlier work continues on the new one. A model chosen for one piece of work stays.
+- **Results reach the agent after a model switch.** Work finished after you move an agent to another provider is picked up at once, not at your next message.
 
 ## 0.10.6 — 2026-12-16
 

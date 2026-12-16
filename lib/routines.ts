@@ -2097,6 +2097,16 @@ async function routineTask(
     model: choice.model,
     modelLabel: choice.label,
     modelSource: choice.source,
+    // AGT-558: the routine names its own model: a choice, as in startTask.
+    ...(choice.source === "explicit"
+      ? {
+          workerModelPin: {
+            provider: choice.provider,
+            model: choice.model,
+            reasoning: r.action.reasoning?.trim() ?? "",
+          },
+        }
+      : {}),
     ...(choice.note ? { recoveryNote: choice.note } : {}),
     reasoning:
       r.action.reasoning?.trim() ||

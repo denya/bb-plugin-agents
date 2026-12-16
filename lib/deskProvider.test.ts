@@ -8,7 +8,7 @@ import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
 import { Store } from "./store.ts";
 import { startTask } from "./tasks.ts";
-import type { ModelPick, PublicEntry, Task, UserEntry } from "./types.ts";
+import type { ModelPick, Task, UserEntry } from "./types.ts";
 
 const SOL: ModelPick = {
   provider: "codex",
@@ -330,7 +330,7 @@ test("Retry selects the exact failed user request behind a later wake and is ide
   rt.dispose();
 });
 
-test("an incompatible held wake keeps its key and shows a pending question without touching the result", async () => {
+test("AGT-558: a held wake goes once to a new session after the provider changed, its result untouched", async () => {
   const { rt, store, spawns, sends, world, chooseCodex } = await setup();
   const task = {
     ref: "t_aaaaaa",
@@ -348,15 +348,14 @@ test("an incompatible held wake keeps its key and shows a pending question witho
   await store.run("s", () => rt.drainOutbox("s"));
   expect(task.wakeDelivery).toMatchObject({
     key: "wake:t_aaaaaa:1:card",
-    delivery: "failed",
     held: false,
   });
+  expect(task.wakeDelivery?.delivery).not.toBe("failed");
   expect(task.result?.text).toBe("Which date?");
-  const questions = store
-    .view("s")
-    .filter((e: PublicEntry) => e.kind === "task" && e.event === "needs_you");
-  expect(questions).toHaveLength(1);
-  expect(spawns).toHaveLength(0);
+  expect(spawns.map((s) => s.providerId)).toEqual(["codex"]);
+  expect(JSON.stringify(spawns[0]?.input)).toContain("wake:t_aaaaaa:1:card");
+  await store.run("s", () => rt.drainOutbox("s"));
+  expect(spawns).toHaveLength(1);
   expect(sends).toHaveLength(0);
   rt.dispose();
 });
@@ -460,7 +459,7 @@ test("a desk model is checked against the catalog; a refused one changes nothing
   expect(rt.store.require("s").agent.model).toBeNull();
 });
 
-test("wake keeps the thread's model on the same provider, and fails cleanly when the desk setting switches provider", async () => {
+test("wake keeps the thread's model on the same provider, and starts one new session when the desk setting switches provider", async () => {
   const { rt, sends, spawns, store, chooseCodex } = await setup();
   const task = { ref: "t_cccccc", revision: 1, title: "R" } as never;
   store.require("s").tasks.tasks = [task];
@@ -473,9 +472,46 @@ test("wake keeps the thread's model on the same provider, and fails cleanly when
   const switched = { ref: "t_dddddd", revision: 1, title: "R2" } as Task;
   store.require("s").tasks.tasks = [switched];
   await rt.sendWake("s", switched);
-  expect(switched.wakeDelivery).toMatchObject({ delivery: "failed", held: false });
-  expect(spawns).toHaveLength(0);
+  await rt.sendWake("s", switched);
+  expect(switched.wakeDelivery?.held).toBe(false);
+  expect(switched.wakeDelivery?.delivery).not.toBe("failed");
+  expect(spawns.map((s) => [s.providerId, s.model])).toEqual([["codex", "gpt-6.1-terra"]]);
   expect(sends).toHaveLength(1);
+  const fd = store.require("s").agent.frontDesk;
+  expect(fd.threadId).toBe("thr_new1");
+  expect(fd.route?.pending).toBeFalsy();
+  // A changed setting is no usage limit: no failover notice.
+  expect(JSON.stringify(store.view("s"))).not.toContain("usage limit");
+  rt.dispose();
+});
+
+test("AGT-558: a wake waits, not fails, while an earlier delivery in the old session is unconfirmed", async () => {
+  const { rt, spawns, store, world, chooseCodex } = await setup();
+  const earlier = { ref: "t_eeeeee", revision: 1, title: "Earlier" } as Task;
+  const next = { ref: "t_ffffff", revision: 1, title: "Next" } as Task;
+  store.require("s").tasks.tasks = [earlier, next];
+  earlier.wakeDelivery = {
+    key: "wake:t_eeeeee:1",
+    delivery: "uncertain",
+    queuedMessageId: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+    intentSeq: 0,
+    held: false,
+  };
+  chooseCodex();
+  const read = { id: "thr_fd", providerId: "claude-code", status: "idle", queuedMessageCount: 0 };
+  const inner = rt as unknown as { reconcileDeskBeforeSwitch: () => Promise<boolean> };
+  const reconcile = spyOn(inner, "reconcileDeskBeforeSwitch").mockResolvedValue(false);
+  world.status = "idle";
+  await rt.sendWake("s", next, undefined, read as never);
+  expect(next.wakeDelivery).toMatchObject({ delivery: "pending", held: true });
+  expect(spawns).toHaveLength(0);
+  reconcile.mockRestore();
+  await store.run("s", () => rt.drainOutbox("s", false));
+  expect(spawns.map((s) => s.providerId)).toEqual(["codex"]);
+  expect(next.wakeDelivery?.held).toBe(false);
   rt.dispose();
 });
 

@@ -71,6 +71,7 @@ async function world() {
     provider: "codex",
     model: "m-cheap",
     modelSource: "explicit",
+    workerModelPin: { provider: "codex", model: "m-cheap", reasoning: "medium" },
     modelLabel: "M-Cheap",
     reasoning: "medium",
     where: { mode: "scratch" },

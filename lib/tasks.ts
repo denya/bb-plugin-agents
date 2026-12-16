@@ -1395,14 +1395,21 @@ type WorkerChoice = {
   note?: string;
 };
 
-/** Exported for tests. */
-export async function workerChoice(
+/**
+ * AGT-558 (D-124): the model was chosen for this very work. Anything else is
+ * inherited: each continuation and retry reads the agent's current setting.
+ */
+export const choseOwnModel = (task: Task): boolean =>
+  !!(task.pick || task.workerModelPin || task.strictModel);
+
+/** The model the next turn of this work asks for, before any usage limit. */
+async function wantedWorker(
   rt: Runtime,
   slug: string,
   task: Task,
   override?: PendingTell["modelOverride"],
 ): Promise<WorkerChoice> {
-  // Continue the accepted model, even if an earlier selection hit a limit.
+  // A chosen model goes on as accepted, even if an earlier selection hit a limit.
   const current = { provider: task.provider, model: task.model, reasoning: task.reasoning ?? "" };
   const switched =
     task.attempts?.some(
@@ -1410,15 +1417,10 @@ export async function workerChoice(
     ) ||
     (task.workerModelPin &&
       (task.workerModelPin.model !== task.model || task.workerModelPin.provider !== task.provider));
-  const agentPin =
-    (task.modelSource === "agent" || task.modelSource === "default") && task.model ? current : null;
-  const pin =
-    task.workingModel ??
-    (switched && !task.strictModel
-      ? current
-      : (task.pick ??
-        task.workerModelPin ??
-        (task.modelSource === "explicit" ? current : agentPin)));
+  const pin = choseOwnModel(task)
+    ? (task.workingModel ??
+      (switched && !task.strictModel ? current : (task.pick ?? task.workerModelPin ?? current)))
+    : null;
   const selected =
     override && (override.provider || override.model)
       ? override
@@ -1437,14 +1439,9 @@ export async function workerChoice(
     { slug, requireCatalog: true },
   );
   if ("error" in choice) throw new Error(choice.error);
-  const resolved: WorkerChoice = {
+  return {
     ...choice,
-    source:
-      !override && task.pick
-        ? "pick"
-        : !(override?.provider || override?.model) && pin === agentPin && agentPin
-          ? task.modelSource
-          : choice.source,
+    source: !override && task.pick ? "pick" : choice.source,
     reasoning:
       (selected?.reasoning ||
         defaultReasoning(
@@ -1455,11 +1452,40 @@ export async function workerChoice(
       choice.defaultReasoning ??
       null,
   };
-  const candidate = { ...task, ...resolved, modelLabel: resolved.label, attempts: [] };
+}
+
+/** The wanted model, or its first free reserve; `unavailable` says why there is neither. */
+async function availableWorker(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  override?: PendingTell["modelOverride"],
+) {
+  const wanted = await wantedWorker(rt, slug, task, override);
+  const { provider, model, label, reasoning } = wanted;
+  const candidate: Task = {
+    ...task,
+    provider,
+    model,
+    modelLabel: label,
+    reasoning,
+    attempts: [],
+  };
   const unavailable = await rt.avoidBookedModel(candidate);
+  return { wanted, candidate, unavailable };
+}
+
+/** Exported for tests. */
+export async function workerChoice(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  override?: PendingTell["modelOverride"],
+): Promise<WorkerChoice> {
+  const { wanted, candidate, unavailable } = await availableWorker(rt, slug, task, override);
   if (unavailable) throw new Error(unavailable);
   return {
-    ...resolved,
+    ...wanted,
     provider: candidate.provider,
     model: candidate.model,
     label: candidate.modelLabel,
@@ -3291,6 +3317,12 @@ export async function retryTask(
     throw new Error("That work is still starting; its outcome is being checked.");
   }
   if (!task.threadId) {
+    // AGT-558: work that never started takes the current setting too; if the setting
+    // cannot be read now, the start itself reports it.
+    if (!choseOwnModel(task) && !task.routine && !task.fromRoutine) {
+      const wanted = await wantedWorker(rt, slug, task).catch(() => null);
+      if (wanted) applyWorkerChoice(task, wanted);
+    }
     requeue(task);
     await rt.store.saveTasks(slug);
     // AGT-308: a retry is the user's own click (tasks.retry): it never waits for a slot.
@@ -3306,32 +3338,13 @@ export async function retryTask(
     !task.fromRoutine
   ) {
     if (task.pendingTell || thread.queuedMessageCount > 0) return { state: task.state };
-    const current = task.workingModel ?? task;
-    const selected = await resolveModel(
-      rt,
-      {
-        kind: task.kind,
-        where: task.where,
-        provider: current.provider,
-        model: current.model,
-        reasoning: current.reasoning || undefined,
-      },
-      { requireCatalog: true },
-    );
-    if ("error" in selected) throw new Error(selected.error);
-    const candidate = {
-      ...task,
-      provider: selected.provider,
-      model: selected.model,
-      modelLabel: selected.label,
-      reasoning: current.reasoning || null,
-      attempts: [],
-    };
-    const wait = await rt.avoidBookedModel(candidate);
-    if (wait || candidate.provider !== task.provider || candidate.model !== task.model) {
-      await rt.retryOnReserve(slug, task, candidate, wait);
+    const { wanted, candidate, unavailable } = await availableWorker(rt, slug, task);
+    if (wanted.source) task.modelSource = wanted.source;
+    if (unavailable || candidate.provider !== task.provider || candidate.model !== task.model) {
+      await rt.retryOnReserve(slug, task, candidate, unavailable);
       return { state: task.state };
     }
+    task.reasoning = candidate.reasoning;
   }
   if (thread.status === "error") {
     await syncSessionMode(

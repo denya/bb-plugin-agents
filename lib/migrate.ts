@@ -138,6 +138,19 @@ export async function migrateAgent(
     await store.saveAgent(slug);
     done.push("retired composer pick");
   }
+  // AGT-558 (D-124): an "explicit" without a recorded choice. Continuations used to relabel
+  // inherited models; work that never finished a turn was really started on that model.
+  let relabelled = 0;
+  for (const t of record.tasks.tasks) {
+    if (t.modelSource !== "explicit" || t.pick || t.workerModelPin || t.strictModel) continue;
+    if (t.workingModel) t.modelSource = "agent";
+    else t.workerModelPin = { provider: t.provider, model: t.model, reasoning: t.reasoning ?? "" };
+    relabelled += 1;
+  }
+  if (relabelled) {
+    await store.saveTasks(slug);
+    done.push(`model source of ${relabelled} task(s)`);
+  }
   if (Array.isArray(legacy.areas) && legacy.areas.length === 0) {
     delete legacy.areas;
     await store.saveAgent(slug);

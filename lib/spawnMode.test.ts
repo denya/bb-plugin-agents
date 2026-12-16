@@ -269,6 +269,7 @@ describe("a told or retried worker gets its mode back", () => {
       provider,
       model: MODEL[provider]?.model,
       modelSource: "explicit",
+      workerModelPin: { provider, model: MODEL[provider]?.model, reasoning: "" },
       reasoning: null,
       where: { mode: "scratch" },
       brief: "b",

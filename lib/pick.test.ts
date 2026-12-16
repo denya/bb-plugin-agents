@@ -165,6 +165,7 @@ test("follow-ups use the worker model with any desk pick", async () => {
     modelSource: "explicit",
     modelLabel: "Sonnet 5.5",
     reasoning: "low",
+    workerModelPin: { provider: "claude-code", model: "claude-sonnet-5-5", reasoning: "low" },
     where: { mode: "scratch" },
     route: undefined,
   } as unknown as Task;
