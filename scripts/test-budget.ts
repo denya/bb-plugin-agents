@@ -159,7 +159,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-564: +6 for the clean chat's leftovers: one result per work, stopped work (its line and
 // who stopped it), settled approvals, the list preview, one language for every page.
 // AGT-563: +5 for a probe run's quiet answer: no record, part recorded, in doubt, `done`, scheduled.
-const TEST_CEILING = 2041;
+// AGT-561: +19 for independent checks that see the pages and always end: the fingerprint
+// shared with the ingest script, page files and their limits, the narrow read rule and the
+// copies, each ending of a check, recovery after a reload, drafts, the run's line, a case thread.
+const TEST_CEILING = 2060;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
