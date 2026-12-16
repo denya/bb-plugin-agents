@@ -46,6 +46,9 @@ export interface MatterRow {
   projectId: string | null;
   at: string;
   uses: number;
+  /** AGT-557: its thread stands in BB's list, and why, in the user's words. */
+  shown?: boolean;
+  keep?: string;
   threadKept?: string;
   filesMissing?: boolean;
 }
@@ -67,6 +70,8 @@ export function matterRows(tasks: readonly Task[]): { open: MatterRow[]; archive
       projectId: t.projectId,
       at: t.matter.lastUseAt ?? whenOf(t),
       uses: t.matter.uses ?? 1,
+      ...(t.matter.shown ? { shown: true } : {}),
+      ...(t.matter.keep ? { keep: t.matter.keep } : {}),
       ...(t.matter.threadKept ? { threadKept: t.matter.threadKept } : {}),
       ...(t.matter.filesMissing ? { filesMissing: true } : {}),
     };

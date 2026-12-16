@@ -83,6 +83,7 @@ import { type ImportRow, importItems, importRoutines, updateSpec } from "./routi
 import type { Runtime } from "./runtime.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
+import { applyTidy, planTidy, type TidyRow, undoTidy } from "./tidyThreads.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
 import type { ExchangeRef, PublicEntry, Task, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
@@ -2628,6 +2629,51 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           .map((r) => `${r.ok ? "ok  " : "FAIL"} ${r.source}: ${r.detail}`)
           .join("\n");
         return out(options.json, rows, text);
+      },
+    }),
+    "tidy-threads": cliCommand({
+      summary:
+        "List the agents' threads that stand in BB's list only because of a second message; --apply hides them (nothing is deleted or archived), --undo <file> puts them back",
+      options: {
+        apply: { type: "boolean" as const, description: "Hide them and save where each stood" },
+        keep: {
+          type: "string" as const,
+          description: "Thread ids to leave alone, comma-separated",
+        },
+        undo: { type: "string" as const, description: "The file --apply saved" },
+        only: { type: "string" as const, description: "With --undo: only these thread ids" },
+        json,
+      },
+      run: async ({ options }) => {
+        const ids = (v: unknown) =>
+          new Set(
+            String(v ?? "")
+              .split(/[\s,]+/)
+              .filter(Boolean),
+          );
+        const problems = (failed: string[]) =>
+          failed.length ? `\nFailed:\n${failed.join("\n")}` : "";
+        if (options.undo) {
+          const res = await undoTidy(rt, String(options.undo), ids(options.only));
+          return out(options.json, res, `Back in BB's list: ${res.shown}.${problems(res.failed)}`);
+        }
+        const rows = await planTidy(rt, ids(options.keep));
+        if (options.apply) {
+          const res = await applyTidy(rt, rows);
+          return out(
+            options.json,
+            res,
+            `Hidden: ${res.hidden}. Undo: bb agents tidy-threads --undo ${res.file}${problems(res.failed)}`,
+          );
+        }
+        const line = (r: TidyRow) => `${r.agent} · «${r.title}»${r.stays ? ` · ${r.stays}` : ""}`;
+        const go = rows.filter((r) => !r.stays);
+        const stay = rows.filter((r) => r.stays);
+        return out(
+          options.json,
+          rows,
+          `To hide: ${go.length}\n${go.map(line).join("\n")}\n\nStay: ${stay.length}\n${stay.map(line).join("\n")}`,
+        );
       },
     }),
     threads: cliCommand({

@@ -82,6 +82,16 @@ const CHAT_LABELS = {
     requestReturned: "Запрос возвращён",
     /** AGT-556: the agent's own note; a request that points at its card comment. */
     note: "заметка",
+    routine: "Рутина",
+    /** AGT-557: the header of a work thread. */
+    head: {
+      you: "Ждёт вас",
+      work: "В работе",
+      done: "Готово",
+      failed: "Не получилось",
+      stopped: "Остановлено",
+      why: "В списке BB, потому что",
+    },
     cardRequest: "запрос",
     cardResult: {
       ok: "Готово",
@@ -133,6 +143,15 @@ const CHAT_LABELS = {
     requestReturned: "Solicitud devuelta",
     /** AGT-556: the agent's own note; a request that points at its card comment. */
     note: "nota",
+    routine: "Rutina",
+    head: {
+      you: "Te espera",
+      work: "En curso",
+      done: "Hecho",
+      failed: "No ha salido",
+      stopped: "Detenido",
+      why: "En la lista de BB porque",
+    },
     cardRequest: "solicitud",
     cardResult: {
       ok: "Listo",
@@ -184,6 +203,15 @@ const CHAT_LABELS = {
     requestReturned: "Request returned",
     /** AGT-556: the agent's own note; a request that points at its card comment. */
     note: "note",
+    routine: "Routine",
+    head: {
+      you: "Waits for you",
+      work: "Working",
+      done: "Done",
+      failed: "Failed",
+      stopped: "Stopped",
+      why: "In BB's list because",
+    },
     cardRequest: "request",
     cardResult: {
       ok: "Done",

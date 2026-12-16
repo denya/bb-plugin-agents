@@ -33,7 +33,12 @@ type Row = { content?: unknown; createdAt?: unknown };
 
 /** The first non-empty text line of a queued row, cut at 120 characters. */
 export function queuedRowText(row: Row | undefined): string {
-  const content = Array.isArray(row?.content) ? row.content : [];
+  const all: unknown[] = Array.isArray(row?.content) ? row.content : [];
+  // AGT-557: the part the thread shows, not the instruction behind it.
+  const open = all.filter(
+    (i) => (i as { visibility?: unknown } | null)?.visibility !== "agent-only",
+  );
+  const content = open.length ? open : all;
   for (const item of content) {
     if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "text") continue;
     const text = (item as { text?: unknown }).text;

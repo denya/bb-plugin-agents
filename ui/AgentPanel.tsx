@@ -1260,6 +1260,8 @@ interface MatterItem {
   project: string;
   at: string;
   uses: number;
+  shown?: boolean;
+  keep?: string;
   threadKept?: string;
   filesMissing?: boolean;
 }
@@ -1270,11 +1272,14 @@ function MatterRows({
   onOpen,
   action,
   onAction,
+  onShow,
 }: {
   rows: MatterItem[];
   onOpen: (threadId: string) => void;
   action: "Archive" | "Unarchive";
   onAction: (ref: string) => void;
+  /** AGT-557: puts the thread in BB's list or takes it out. */
+  onShow?: (ref: string, show: boolean) => void;
 }) {
   return (
     <ul className="divide-y divide-border">
@@ -1300,9 +1305,26 @@ function MatterRows({
                     {m.uses > 1 ? ` · ${m.uses}×` : ""}
                   </span>
                 </span>
+                {m.shown && m.keep ? (
+                  <span className="mt-0.5 block break-words text-xs text-muted-foreground">
+                    In BB's list: {m.keep}
+                  </span>
+                ) : null}
               </span>
               <StateChip state={m.state} />
             </button>
+            {onShow && m.threadId ? (
+              <button
+                type="button"
+                aria-label={`${m.shown ? "Hide from BB" : "Show in BB"}: ${m.title}`}
+                title={m.shown ? "Hide from BB" : "Show in BB"}
+                onClick={() => onShow(m.ref, !m.shown)}
+                className={`grid size-8 shrink-0 place-items-center rounded hover:bg-secondary hover:text-foreground ${m.shown ? "text-foreground" : "text-muted-foreground/50"}`}
+                aria-pressed={!!m.shown}
+              >
+                <Icon name="agents-eye" className="size-4" />
+              </button>
+            ) : null}
             <button
               type="button"
               aria-label={`${action} ${m.title}`}
@@ -1355,7 +1377,7 @@ function ThreadsTab({ agent }: { agent: AgentSummary }) {
     <>
       <Section
         title="Matters"
-        hint="Clients, cases and projects this agent keeps coming back to. Each goes on in its own thread."
+        hint="Subjects this agent keeps coming back to. Each goes on in its own thread, out of BB's list unless you show it."
       >
         {open.length ? (
           <MatterRows
@@ -1363,6 +1385,9 @@ function ThreadsTab({ agent }: { agent: AgentSummary }) {
             onOpen={go}
             action="Archive"
             onAction={(ref) => setArchived(ref, true)}
+            onShow={(task, keep) =>
+              void act(() => rpc.call("tasks.matterThread", { slug: agent.slug, task, keep }))
+            }
           />
         ) : (
           <p className="text-xs text-muted-foreground">None yet.</p>

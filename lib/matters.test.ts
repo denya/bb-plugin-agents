@@ -8,6 +8,7 @@ import { workUserSource } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick, waitFor } from "./fakes.ts";
 import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
 import { setMatterArchived, startTask, tellTask } from "./tasks.ts";
+import { applyTidy, planTidy, undoTidy } from "./tidyThreads.ts";
 import type { Task } from "./types.ts";
 import { workerBackground } from "./workBrief.ts";
 import { matterRows } from "./workerThreads.ts";
@@ -252,7 +253,7 @@ test("no reuse window is left in lib", async () => {
   }
 });
 
-// ----- step 3: the matter's thread shows from use 2; Keep as thread / Hide ----
+// ----- step 3: only a reason shows the matter's thread (AGT-557); Show / Hide ----
 
 import { setMatterThread } from "./tasks.ts";
 
@@ -263,32 +264,59 @@ async function world3() {
       send: async () => ({}),
       update: async (a: Record<string, unknown>) => updates.push(a),
     },
-    catalog,
+    { ...catalog, threadSections: { list: async () => [{ id: "sec_a", name: "Agents" }] } },
   );
   rt.settings = { ...rt.settings, maxWorkers: 0 };
   return { rt, updates, rec: rt.store.require("s") };
 }
 
-test("done 4: use 2 shows the thread under its title, once; an unnamed start stays hidden", async () => {
+test("AGT-557: five uses show nothing; a reason shows the thread at once, under its title", async () => {
   const { rt, updates, rec } = await world3();
   await userTurn(rt);
   const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   expect(updates).toEqual([]);
   Object.assign(task, { state: "done", threadId: "thr_m1" });
-  await userTurn(rt, "дальше по Иванову");
-  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  for (const what of ["passport", "photo", "fee", "address"]) {
+    await userTurn(rt, `дальше по Иванову: ${what}`);
+    await startTask(rt, "s", start(`Ivanov ${what}`, { matter: "Ivanov NIE" }));
+    task.state = "done";
+  }
+  expect(task.matter?.uses).toBe(5);
+  expect(updates).toEqual([]);
+  await userTurn(rt, "сделай постоянный тред");
+  const kept = await startTask(
+    rt,
+    "s",
+    start("Ivanov visit", { matter: "Ivanov NIE", keep: "you asked for it" }),
+  );
   expect(updates).toEqual([
-    { threadId: "thr_m1", visibility: "visible", title: "Ivanov NIE", parentThreadId: null },
+    {
+      threadId: "thr_m1",
+      visibility: "visible",
+      title: "Ivanov NIE",
+      parentThreadId: null,
+      sectionId: "sec_a",
+    },
   ]);
-  expect(task.matter?.shown).toBe(true);
-  task.state = "done";
-  await userTurn(rt, "и ещё");
-  await startTask(rt, "s", start("Ivanov photo", { matter: "Ivanov NIE" }));
-  expect(updates).toHaveLength(1);
+  expect(task.matter).toMatchObject({ shown: true, keep: "you asked for it" });
+  expect(kept.note).toContain("you asked for it");
   const u = await startTask(rt, "s", start("Weather"));
   expect(rec.tasks.tasks.find((t) => t.ref === u.ref)?.matter).toBeUndefined();
   expect(updates).toHaveLength(1);
+});
+
+test("AGT-557: another agent's shown thread is the one this subject goes on in", async () => {
+  const { rt, rec } = await world3();
+  await rt.store.create({ ...structuredClone(rec.agent), slug: "other", name: "Other" }, "");
+  const theirs = unnamed(1);
+  theirs.matter = { key: "trip", title: "Trip", uses: 1, lastUseAt: ago(1), shown: true };
+  rt.store.require("other").tasks.tasks.push(theirs);
+  await userTurn(rt);
+  await expect(
+    startTask(rt, "s", start("Book a hotel", { matter: "Trip", keep: "every trip" })),
+  ).rejects.toThrow(/«Trip» already has its thread with the agent «Other»/);
+  expect(rec.tasks.tasks).toEqual([]);
 });
 
 test("AGT-411: a matter's new use replaces the previous follow-up source", async () => {
@@ -303,7 +331,7 @@ test("AGT-411: a matter's new use replaces the previous follow-up source", async
   expect(workUserSource(rt, "s", task)?.user).toMatchObject({ entryId: task.turn, text: current });
 });
 
-test("done 4: a tell on finished unnamed work from a later user turn makes it a matter and shows it", async () => {
+test("done 4: a tell on finished unnamed work from a later user turn keeps its context and shows nothing", async () => {
   const { rt, updates, rec } = await world3();
   const t = unnamed(1);
   t.title = "Petrova: TIE appointment";
@@ -312,10 +340,10 @@ test("done 4: a tell on finished unnamed work from a later user turn makes it a 
   await userTurn(rt, "что там с Петровой");
   await tellTask(rt, "s", { ref: t.ref, message: "Check the appointment again.", mode: "queue" });
   expect(t.matter).toMatchObject({ key: "petrova tie appointment", uses: 2 });
-  expect(updates[0]).toMatchObject({ threadId: t.threadId, visibility: "visible" });
+  expect(updates).toEqual([]);
 });
 
-test("Hide keeps a matter's thread out of the sidebar on later uses; Keep as thread brings it back", async () => {
+test("Hide keeps a matter's thread out of the sidebar on later uses; Show in BB brings it back", async () => {
   const { rt, updates, rec } = await world3();
   await userTurn(rt);
   const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
@@ -459,7 +487,7 @@ test("prune archives the worker thread of pruned work; a routed message's thread
   expect(archived).toEqual(["thr_w1", "thr_w2"]);
 });
 
-test("AGT-380: opening into an agent section uses its current name without moving placed threads", async () => {
+test("AGT-557: shown threads of every agent go to the one section; placed threads stay", async () => {
   const personal = { id: "sec_personal", name: "Personal" };
   const sections = [personal];
   const positions = new Map<string, string>([["thr_u2", "sec_manual"]]);
@@ -490,15 +518,13 @@ test("AGT-380: opening into an agent section uses its current name without movin
   const sandbox = unnamed(4);
   rec.tasks.tasks.push(first, moved, third, sandbox);
   await setMatterThread(rt, "s", first.ref, true);
-  expect(positions.get("thr_u1")).toBe(personal.id);
+  // The agent's own group is called like a section of the user's: not used.
+  expect(positions.get("thr_u1")).toBe("sec_created");
   await setMatterThread(rt, "s", moved.ref, true);
   expect(positions.get("thr_u2")).toBe("sec_manual");
-  const section = store.sections.sections[0];
-  if (!section) throw new Error("expected a section");
-  section.name = "Family";
   await setMatterThread(rt, "s", third.ref, true);
   expect(positions.get("thr_u3")).toBe("sec_created");
-  expect(sections.map((s) => s.name)).toEqual(["Personal", "Family"]);
+  expect(sections.map((s) => s.name)).toEqual(["Personal", "Agents"]);
   rec.agent.quietTest = true;
   await setMatterThread(rt, "s", sandbox.ref, true);
   expect(positions.has("thr_u4")).toBe(false);
@@ -513,7 +539,7 @@ test("AGT-380: backfill places only open shown matters without a section, once",
       }),
       update: async (a: (typeof updates)[number]) => updates.push(a),
     },
-    { threadSections: { list: async () => [{ id: "sec_f", name: "Family" }] } },
+    { threadSections: { list: async () => [{ id: "sec_f", name: "Agents" }] } },
   );
   const rec = store.require("s");
   rec.agent.sectionId = "s_f";
@@ -1208,7 +1234,7 @@ describe("browser matter", () => {
   });
 });
 
-test("AGT-467: use 2 of a matter the user already moved only renames its thread", async () => {
+test("AGT-467: showing a matter the user already moved only renames its thread", async () => {
   const updates: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime(
     {
@@ -1231,7 +1257,7 @@ test("AGT-467: use 2 of a matter the user already moved only renames its thread"
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   Object.assign(task, { state: "done", threadId: "thr_m1" });
   await userTurn(rt, "дальше по Иванову");
-  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE", keep: "you asked" }));
   expect(updates).toEqual([{ threadId: "thr_m1", title: "Ivanov NIE" }]);
   expect(task.matter?.shown).toBe(true);
 });
@@ -1298,4 +1324,61 @@ test("AGT-467: reopening a shown matter shows its thread again and sets no secti
   updates.length = 0;
   expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
   expect(updates).toEqual([{ threadId: "thr_u60", visibility: "visible" }]);
+});
+
+test("AGT-557: tidy-threads hides only what a second message showed, and its file undoes it", async () => {
+  const at = new Map<string, { visibility: string; sectionId: string | null; pinnedAt?: number }>();
+  for (const [i, sectionId] of ["sec_f", "sec_mine", null, "sec_f", null].entries())
+    at.set(`thr_u${i + 1}`, {
+      visibility: "visible",
+      sectionId,
+      ...(i === 2 ? { pinnedAt: 1 } : {}),
+    });
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({ id: threadId, ...at.get(threadId) }),
+      update: async ({ threadId, ...to }: { threadId: string; visibility: string }) =>
+        at.set(threadId, { ...(at.get(threadId) as { sectionId: null }), ...to }),
+    },
+    {
+      threadSections: {
+        list: async () => [
+          { id: "sec_f", name: "Family" },
+          { id: "sec_mine", name: "Mine" },
+        ],
+      },
+    },
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_f";
+  store.sections.sections = [{ id: "s_f", name: "Family", collapsed: false }];
+  for (let i = 1; i <= 5; i++) {
+    const t = unnamed(i);
+    t.matter = {
+      key: t.ref,
+      title: i === 5 ? "Named" : t.title,
+      uses: 2,
+      lastUseAt: ago(1),
+      shown: true,
+    };
+    rec.tasks.tasks.push(t);
+  }
+  const before = structuredClone([...at]);
+  const rows = await planTidy(rt, new Set(["thr_u4"]));
+  expect(rows.map((r) => r.stays)).toEqual([
+    undefined,
+    "moved to Mine",
+    "pinned",
+    "you keep it",
+    "a subject its agent named",
+  ]);
+  const { file, hidden } = await applyTidy(rt, rows);
+  expect(hidden).toBe(1);
+  expect(at.get("thr_u1")).toEqual({ visibility: "hidden", sectionId: null });
+  const m = rec.tasks.tasks[0]?.matter;
+  // A later reason may show it: the user never refused it.
+  expect([m?.shown, m?.hidden]).toEqual([false, undefined]);
+  expect(await undoTidy(rt, file, new Set())).toEqual({ shown: 1, failed: [] });
+  expect([...at]).toEqual(before);
+  expect(m?.shown).toBe(true);
 });

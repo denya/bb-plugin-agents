@@ -4,7 +4,8 @@
 
 import { forgetRoute, isRoutedOpen } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
-import type { AgentJson, ThreadBinding } from "./types.ts";
+import { type ThreadHead, threadHead, threadTasks } from "./threadHead.ts";
+import type { AgentJson, Task, ThreadBinding } from "./types.ts";
 import { waitingOfAgent } from "./waiting.ts";
 import { type MatterRow, matterRows, workerThreads } from "./workerThreads.ts";
 import { workerOwners } from "./workerVisibility.ts";
@@ -527,12 +528,27 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       hereWorking: boolean;
       /** The agent whose work thread this is (a task's worker), or null. */
       worker: { slug: string; name: string } | null;
+      /** AGT-557: the header of a work thread; null for any other thread. */
+      head: ThreadHead | null;
       /** AGT-321: BB keeps it out of its list (visibility hidden). */
       hidden: boolean;
     }
   > = {};
   const owners = workerOwners(rt);
+  const work = new Map<string, Map<string, Task>>();
+  const headOf = (id: string, slug: string | undefined) => {
+    const tasks = slug ? rt.store.get(slug)?.tasks.tasks : undefined;
+    if (!slug || !tasks) return null;
+    let byThread = work.get(slug);
+    if (!byThread) {
+      byThread = threadTasks(tasks);
+      work.set(slug, byThread);
+    }
+    const task = byThread.get(id);
+    return task ? threadHead(task) : null;
+  };
   for (const id of threadIds) {
+    const maker = owners.get(id) ?? rt.roles.get(id)?.slug;
     const t = listed.get(id);
     const slug = boundAgent(rt, id);
     const rec = slug ? rt.store.require(slug) : null;
@@ -554,7 +570,8 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
         : false,
       // AGT-299: every thread the plugin made for an agent (its chat and work
       // threads, also those whose task left the list) names the agent.
-      worker: workerOf(rt, owners.get(id) ?? rt.roles.get(id)?.slug),
+      worker: workerOf(rt, maker),
+      head: headOf(id, maker),
       hidden: !!t?.visibility && t.visibility !== "visible",
     };
   }

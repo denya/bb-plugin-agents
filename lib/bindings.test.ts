@@ -114,12 +114,12 @@ test("the owner binds new root threads only; existing ones only on request", asy
 });
 
 const titles = [
-  { id: "thr_vnz", title: "ВНЖ · Иванов" },
+  { id: "thr_trip", title: "Поездка · Иванов" },
   { id: "thr_prod", title: "Иванов — продление" },
 ];
 const base = (over: Partial<DecideInput>): DecideInput => ({
   turn: { entryId: "c_000010", sender: "user", text: "документы по Иванову", replyThreadId: null },
-  threadId: "thr_vnz",
+  threadId: "thr_trip",
   whyNot: null,
   key: "иванов",
   confirmed: false,
@@ -134,12 +134,12 @@ test("Bound beats the title rule; two bound ask; another agent's thread asks", (
     mine: new Map(m),
     other: new Map<string, string>(),
   });
-  expect(decide(base({ bound: mine([["thr_vnz", "user"]]) }))).toMatchObject({
+  expect(decide(base({ bound: mine([["thr_trip", "user"]]) }))).toMatchObject({
     send: true,
     rule: "bound",
     teach: true,
   });
-  expect(decide(base({ bound: mine([["thr_vnz", "project"]]) }))).toMatchObject({
+  expect(decide(base({ bound: mine([["thr_trip", "project"]]) }))).toMatchObject({
     send: true,
     rule: "bound",
     teach: false,
@@ -148,25 +148,30 @@ test("Bound beats the title rule; two bound ask; another agent's thread asks", (
     decide(
       base({
         bound: mine([
-          ["thr_vnz", "user"],
+          ["thr_trip", "user"],
           ["thr_prod", "user"],
         ]),
       }),
     ),
-  ).toEqual({ ask: true, candidates: ["thr_vnz", "thr_prod"] });
+  ).toEqual({ ask: true, candidates: ["thr_trip", "thr_prod"] });
   const otherOwned = {
     mine: new Map<string, "user">(),
-    other: new Map([["thr_vnz", "Home"]]),
+    other: new Map([["thr_trip", "Home"]]),
   };
   expect(
     decide(base({ titles: [titles[0] as { id: string; title: string }], bound: otherOwned })),
   ).toEqual({
     ask: true,
-    candidates: ["thr_vnz"],
+    candidates: ["thr_trip"],
   });
   // After "None" the route is forgotten by setThread; without a binding the title rule asks again.
   const routes = emptyRoutesFile();
-  recordRoute(routes, { threadId: "thr_vnz", title: "ВНЖ · Иванов", key: "иванов", teach: false });
+  recordRoute(routes, {
+    threadId: "thr_trip",
+    title: "Поездка · Иванов",
+    key: "иванов",
+    teach: false,
+  });
   expect(decide(base({ routes: routes.routes }))).toHaveProperty("ask");
 });
 

@@ -431,7 +431,7 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.takeBack": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
-  // B-168: a matter's thread in the sidebar («Keep as thread») or out of it («Hide»).
+  // AGT-557: a matter's thread in BB's list («Show in BB») or out of it («Hide from BB»).
   "tasks.matterThread": {
     input: z.object({ slug, task: z.string(), keep: z.boolean() }).strict(),
     output: ok,

@@ -34,6 +34,8 @@ export const testSettings: Settings = {
   sinkAgent: "",
   superDelegatesForNew: "",
   ownerName: "",
+  threadRules: "",
+  threadSection: "Agents",
   workerMemoryHint: "",
   routineRunFile: false,
   routineTimezone: "Europe/Madrid",

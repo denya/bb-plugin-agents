@@ -208,7 +208,11 @@ test.each(["tell", "named"] as const)(
       model: "sol",
       reasoningLevel: "medium",
       input: [
-        expect.objectContaining({ text: expect.stringContaining("Review the new item.") }),
+        expect.objectContaining({
+          text: expect.stringContaining("Review the new item."),
+          visibility: "agent-only",
+        }),
+        { type: "text", text: "Review the new item.", mentions: [] },
         expect.objectContaining({ path: "/tmp/fake-receipt.txt" }),
       ],
     });

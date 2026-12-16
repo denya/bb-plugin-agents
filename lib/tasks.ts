@@ -11,6 +11,7 @@ import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
+import { chatLabels } from "./chatLanguage.ts";
 import { approvedStepOf } from "./choices.ts";
 import {
   bindPlace,
@@ -73,12 +74,16 @@ import {
   findMatter,
   hideMatterThread,
   isOpenMatter,
+  keepMatter,
+  keepNote,
   lastClosedMatter,
   matterApplies,
   matterKey,
   promoteToMatter,
+  replaceMatterThread,
   type SuccessorWhy,
   showMatterThread,
+  shownElsewhere,
   successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
@@ -90,6 +95,7 @@ import {
 } from "./ownerContinuation.ts";
 import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
+import { plainLine } from "./plainLine.ts";
 import { loadProbes } from "./probes.ts";
 import { tellAsUserAnswer } from "./questionRoute.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
@@ -125,6 +131,7 @@ import {
   stopLive,
   stopUnstarted,
 } from "./taskLife.ts";
+import { joinWords, shownWords, workerText } from "./threadMessage.ts";
 import { turnAuthority } from "./turnAuthority.ts";
 import {
   charCount,
@@ -230,6 +237,8 @@ export interface StartArgs {
   strictModel?: boolean | undefined;
   /** B-168: the lasting matter (client, person, case, project) this work is about. */
   matter?: string | undefined;
+  /** AGT-557: why this work's thread stands in the user's BB list, in their words. */
+  keep?: string | undefined;
   /** A standing order to go on item after item (lib/chain.ts). */
   chain?: boolean | undefined;
   /** B-148: a second model checks the result before the card. */
@@ -584,6 +593,18 @@ function approvedStepField(rt: Runtime, slug: string): Pick<Task, "approvedStep"
     e?.sender.kind === "user" ? { agent: slug, entryId: e.id } : userSourceOfTurn(rt, slug);
   const step = approvedStepOf(rt, src);
   return step ? { approvedStep: step } : {};
+}
+
+/** AGT-557: what the worker's thread shows of this turn's instruction. */
+function turnWords(rt: Runtime, slug: string, ctx: HandoffContext, what: string): string {
+  const s = turnEntry(rt, slug)?.sender;
+  const turn =
+    s?.kind === "user"
+      ? { kind: "user" as const }
+      : s?.kind === "agent"
+        ? { kind: "agent" as const, slug: s.slug }
+        : null;
+  return shownWords(rt, slug, turn, ctx.userSource?.text, what);
 }
 
 function requireWorkInstruction(text: string, ctx: HandoffContext) {
@@ -953,6 +974,36 @@ export async function startTask(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
+  if (!args.keep?.trim()) return startTaskInner(rt, slug, args);
+  const tasks = rt.store.require(slug).tasks.tasks;
+  const title = args.matter?.trim() || args.title;
+  const key = matterKey(title);
+  const known = key ? findMatter(tasks, key) : null;
+  const before = known && { ...known.matter };
+  // One subject, one thread in BB's list: another agent's shown thread goes on there.
+  const other = known || !key || args.separate ? null : shownElsewhere(rt, slug, key);
+  // That agent asked for this work itself: it runs, but no second thread is shown.
+  const asked = other && exchangeOfTurn(rt, slug)?.chain.includes(other.slug);
+  if (other && !asked)
+    throw new Error(
+      `Refused: «${other.title}» already has its thread with the agent «${other.name}». Pass this on with agents_ask to «${other.name}», so it goes on there; or start with separate: true if this is different work.`,
+    );
+  const out = await startTaskInner(rt, slug, {
+    ...args,
+    matter: title,
+    keep: other ? undefined : args.keep,
+  });
+  const note = other
+    ? `«${other.title}» already has its thread with «${other.name}»; this work stays out of BB's list.`
+    : keepNote(rt.store.task(slug, out.ref) ?? null, before ?? undefined);
+  return note ? { ...out, note: [out.note, note].filter(Boolean).join(" ") } : out;
+}
+
+async function startTaskInner(
+  rt: Runtime,
+  slug: string,
+  args: StartArgs,
+): Promise<{ ref: string; state: string; note?: string }> {
   const ctx = workerHandoffContext(rt, slug);
   requireWorkInstruction(args.brief, ctx);
   // AGT-133: no new work under the emergency pause.
@@ -1080,6 +1131,7 @@ export async function startTask(
               }
             : {}),
           matterUse: true,
+          ...(args.keep ? { keep: args.keep } : {}),
           context: ctx,
           ...(boardCard ? { card: boardCard } : {}),
         });
@@ -1285,6 +1337,7 @@ export async function startTask(
       : {}),
     wakeDelivery: null,
     brief,
+    words: turnWords(rt, slug, ctx, args.title),
     ...(brief.includes(`./${workDir}/`) ? { workDir } : {}),
     ...approvedStepField(rt, slug),
     lastInstruction: null,
@@ -1298,6 +1351,7 @@ export async function startTask(
     finishedAt: null,
     closedAt: null,
   };
+  if (args.keep) keepMatter(task, args.keep);
   // Owner 02.12: one at a time is fine, ten in the queue is not. The same work
   // already waiting or running is not queued twice, and the queue is capped.
   const same = (b: string) => b.replace(/\.\/work-[\w-]+\//g, "");
@@ -1582,6 +1636,7 @@ async function stageWorkerContinuation(
   old: string,
   choice: WorkerChoice,
   text: string,
+  words: string | undefined,
   files: HeldFile[],
   finish: () => void,
   override?: PendingTell["modelOverride"],
@@ -1614,6 +1669,7 @@ async function stageWorkerContinuation(
   try {
     finish();
     task.brief = brief;
+    if (words) task.words = words;
     task.attachments = attachments;
     task.handover = {
       brief: task.brief,
@@ -1621,10 +1677,7 @@ async function stageWorkerContinuation(
       projectId: task.projectId,
       environmentId: task.routine || task.fromRoutine ? null : task.environmentId,
     };
-    if (task.matter) {
-      task.matter.prev = [...(task.matter.prev ?? []), old];
-      task.matter.shown = false;
-    }
+    if (task.matter) replaceMatterThread(task.matter, old);
     applyWorkerChoice(task, choice, override);
     task.revision += 1;
     task.startedAt = null;
@@ -1742,6 +1795,8 @@ async function tellTaskInner(
      * use's own; nothing granted for an earlier use carries over.
      */
     matterUse?: boolean | undefined;
+    /** AGT-557: why this work's thread stands in the user's BB list. */
+    keep?: string | undefined;
     context?: HandoffContext | undefined;
     card?: string | undefined;
     /** true: a standing order to go on item after item; false: ends it (lib/chain.ts). */
@@ -1894,6 +1949,7 @@ async function tellTaskInner(
       args.matterUse,
       args.section,
       card,
+      ...(args.keep ? [args.keep] : []),
     ]),
   );
   const pending = task.pendingTell;
@@ -1941,6 +1997,11 @@ async function tellTaskInner(
       await showInSection(rt.sdk, task.threadId, section);
     task.section = section;
   }
+  // AGT-557: like a section, the place in BB's list does not wait for the delivery.
+  if (args.keep && keepMatter(task, args.keep))
+    await showMatterThread(rt, slug, task).catch((e) =>
+      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
+    );
   const records = rt.attachmentRecords(slug);
   const unknownFiles = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknownFiles.length)
@@ -2005,6 +2066,7 @@ async function tellTaskInner(
     attachments: args.attachments ?? [],
   };
   let text = workText;
+  let words: string | undefined = turnWords(rt, slug, ctx, note || task.title);
   if (review) {
     const { entry, x, item } = review;
     const mark = startMark(rt, slug);
@@ -2013,6 +2075,7 @@ async function tellTaskInner(
       ...(previousQueue ?? []),
       {
         text,
+        words,
         files,
         from: x.asker,
         at: new Date().toISOString(),
@@ -2126,6 +2189,7 @@ async function tellTaskInner(
     task.tellTurn = tellTurn;
     setChain();
     task.brief = brief;
+    task.words = joinWords(task.words, words);
     rememberFollowup(task, followup);
     await rt.store.saveTasks(slug);
     return { state: task.state };
@@ -2151,7 +2215,7 @@ async function tellTaskInner(
       grant();
       setChain();
     }
-    holdTell(rt, slug, task, text, files);
+    holdTell(rt, slug, task, text, files, words);
     if (continuation && task.pendingTell) task.pendingTell.instruction = instructionMark(previous);
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     if (override && task.pendingTell) task.pendingTell.modelOverride = override;
@@ -2169,7 +2233,7 @@ async function tellTaskInner(
   await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
   const heldCompact = held?.compactFirst;
-  ({ text, files } = withHeld(task, text, files));
+  ({ text, files, words } = withHeld(task, text, files, words));
   const compactFirst = !!args.compactFirst || !!heldCompact;
   const wasRunning = task.state === "running";
   const priorTell = workInstructionTurn(task);
@@ -2184,6 +2248,7 @@ async function tellTaskInner(
       threadId,
       choice,
       text,
+      words,
       files,
       () => {
         task.pendingTell = null;
@@ -2202,6 +2267,7 @@ async function tellTaskInner(
   }
   const sending: PendingTell = {
     text,
+    ...(words ? { words } : {}),
     files,
     from: held?.from ?? slug,
     at: new Date().toISOString(),
@@ -2228,11 +2294,8 @@ async function tellTaskInner(
   rememberTellTurn(task, delivery, tellTurn, priorTell);
   setChain();
   rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
+  // AGT-557: its record and context stay; a second message shows nothing in BB's list.
   if (promote) promoteToMatter(task);
-  if (task.matter && task.matter.uses >= 2)
-    await showMatterThread(rt, slug, task).catch((e) =>
-      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
-    );
   rememberFollowup(task, followup);
   // AGT-370: a queued follow-up is visible on the work's line, read from BB's queue.
   if (args.mode === "queue") await settleQueuedTells(rt, slug, task, false);
@@ -2282,13 +2345,21 @@ export const HELD_NOTE =
   "This agent's workers are at its limit: the follow-up waits and reaches the worker when a slot frees. Tell the user it waits, not that it was sent.";
 
 /** Keeps an agent's follow-up on the task; a newer one is appended, never dropped. */
-function holdTell(rt: Runtime, slug: string, task: Task, text: string, files: HeldFile[]): void {
+function holdTell(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  text: string,
+  files: HeldFile[],
+  words: string | undefined,
+): void {
   const e = turnEntry(rt, slug);
   const from = e?.sender.kind === "agent" ? e.sender.slug : slug;
   const prev = task.pendingTell;
   task.pendingTell = {
     ...prev,
     text: prev ? `${prev.text}\n\n---\n\n${text}` : text,
+    words: joinWords(prev?.words, words),
     files: [...(prev?.files ?? []), ...files],
     from,
     at: new Date().toISOString(),
@@ -2341,10 +2412,12 @@ function withHeld(
   task: Task,
   text: string,
   files: HeldFile[],
-): { text: string; files: HeldFile[] } {
+  words: string | undefined,
+): { text: string; files: HeldFile[]; words: string | undefined } {
   const p = task.pendingTell;
-  if (!p) return { text, files };
+  if (!p) return { text, files, words };
   return {
+    words: joinWords(p.words, words),
     text: `Held while workers were busy:\n${p.text}\n\n---\n\n${text}`,
     files: [...p.files, ...files],
   };
@@ -2408,9 +2481,10 @@ function rejectedFollowup(err: unknown): boolean {
   return status !== null && status >= 400 && status < 500 && status !== 408;
 }
 
-function workerFollowupInput(p: PendingTell, key: string) {
+function workerFollowupInput(rt: Runtime, p: PendingTell, key: string) {
   return [
-    { type: "text" as const, text: p.text, mentions: [] },
+    // The owner's verified continuation keeps its exact shape (ownerContinuationDispatchRefusal).
+    ...workerText(rt, p.text, p.ownerContinuation ? undefined : p.words),
     {
       type: "text" as const,
       text: `<agents-key>${key}</agents-key>`,
@@ -2471,7 +2545,7 @@ async function sendWorkerFollowup(
       model: choice.model,
       ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
       ...(p.compactFirst ? { compactFirst: true as const } : {}),
-      input: workerFollowupInput(p, key),
+      input: workerFollowupInput(rt, p, key),
     });
     return { delivery, key };
   } catch (err) {
@@ -2509,7 +2583,7 @@ export async function reconcileWorkerFollowup(
     );
   if (!delivered) return false;
   // An edited queue row can retain its key, but it no longer carries the original approval.
-  const expected = queuedContentHash(workerFollowupInput(p, sent.key));
+  const expected = queuedContentHash(workerFollowupInput(rt, p, sent.key));
   const unchanged = expected !== null && expected === queuedContentHash(delivered.input);
   if (p.instruction?.review) {
     if (unchanged && expected) await acceptReviewInput(rt, slug, task, p, sent.key, expected);
@@ -2703,6 +2777,7 @@ export async function deliverHeld(
       threadId,
       choice,
       p.text,
+      p.words,
       p.files,
       () => {
         task.pendingTell = null;
@@ -2729,7 +2804,7 @@ export async function deliverHeld(
     if (proof && delivery.delivery === "queued") return false;
     if (review) {
       if (delivery?.delivery === "queued") return false;
-      const hash = queuedContentHash(workerFollowupInput(p, key));
+      const hash = queuedContentHash(workerFollowupInput(rt, p, key));
       if (!hash) return false;
       await acceptReviewInput(rt, slug, task, p, key, hash);
       return true;
@@ -2768,9 +2843,11 @@ export async function answerWorkQuestion(
   slug: string,
   task: Task,
   text: string,
-  opts: { fromUser?: boolean } = {},
+  /** `shown`: what the thread shows of it; by default its first line. */
+  opts: { fromUser?: boolean; shown?: string } = {},
 ): Promise<void> {
   if (!task.threadId) throw new Error("That work has no thread any more.");
+  const words = opts.shown ?? plainLine(text, 200);
   if (task.pendingTell?.submitted)
     throw new Error("Delivery of the previous follow-up is still being verified.");
   refuseIfBrowserBusy(rt, slug, task);
@@ -2779,7 +2856,7 @@ export async function answerWorkQuestion(
   // AGT-308: an agent's answer is agent work: it waits for a slot like any.
   // AGT-376 (3): the user's own answer goes at once, like their own message.
   if (!opts.fromUser && revivable(task) && atLimit(rt, slug)) {
-    holdTell(rt, slug, task, full, []);
+    holdTell(rt, slug, task, full, [], words);
     rememberInstruction(task, text);
     delete task.lastTellHash;
     delete task.lastTellEarlierHashes;
@@ -2789,7 +2866,7 @@ export async function answerWorkQuestion(
   }
   await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
-  const out = withHeld(task, full, []);
+  const out = withHeld(task, full, [], words);
   await syncSessionMode(
     rt,
     task.threadId,
@@ -2806,6 +2883,7 @@ export async function answerWorkQuestion(
       ? {
           ...held,
           text: out.text,
+          ...(out.words ? { words: out.words } : {}),
           files: out.files,
           submitted: { threadId, key, afterSeq: task.eventCursor ?? 0 },
         }
@@ -2828,8 +2906,8 @@ export async function answerWorkQuestion(
       ...(held?.compactFirst ? { compactFirst: true as const } : {}),
       input:
         sending && key
-          ? workerFollowupInput(sending, key)
-          : [{ type: "text", text: out.text, mentions: [] }, ...out.files],
+          ? workerFollowupInput(rt, sending, key)
+          : [...workerText(rt, out.text, out.words), ...out.files],
     });
     rememberTellTurn(task, delivery, null);
     task.pendingTell = null;
@@ -3373,7 +3451,7 @@ export async function retryTask(
       mode: "auto",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: [{ type: "text", text, mentions: [] }],
+      input: workerText(rt, text, chatLabels(agentLanguage(rt, slug, text)).retry),
     });
     await markRevived(rt, slug, task);
     return { state: task.state };
@@ -3556,7 +3634,7 @@ export async function remember(
   };
 }
 
-/** B-168: «Keep as thread» / «Hide» on a matter's card. Inside the agent queue. */
+/** «Show in BB» / «Hide from BB» in the Threads tab (AGT-557). Inside the agent queue. */
 export async function setMatterThread(
   rt: Runtime,
   slug: string,
@@ -3567,9 +3645,8 @@ export async function setMatterThread(
   if (!task.threadId) throw new Error("That work has no thread yet.");
   if (task.matter?.closedAt) throw new Error("That matter is archived.");
   if (keep) {
-    if (!task.matter && !promoteToMatter(task))
-      throw new Error("Only work about a matter can be kept as a thread.");
-    if (task.matter && task.matter.uses < 2) task.matter.uses = Math.max(task.matter.uses, 1);
+    if (!task.matter?.keep && !keepMatter(task, "you chose «Show in BB»"))
+      throw new Error("This work cannot have its own thread in BB's list.");
     await showMatterThread(rt, slug, task, "keep");
   } else {
     if (!task.matter) throw new Error("That work is not kept as a thread.");
@@ -3775,6 +3852,7 @@ async function startSuccessor(
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
+  task.words = turnWords(rt, slug, ctx, args.title);
   if (brief.includes(`./${workDir}/`)) task.workDir = workDir;
   else delete task.workDir;
   delete task.approvedStep;
@@ -3793,10 +3871,10 @@ async function startSuccessor(
       .catch((e) => rt.bb.log.warn(`hide old matter thread ${old}: ${String(e)}`));
   rt.roles.delete(old);
   const exchange = exchangeOfTurn(rt, slug);
-  task.matter.prev = [...(task.matter.prev ?? []), old];
+  replaceMatterThread(task.matter, old);
   task.matter.uses += 1;
   task.matter.lastUseAt = new Date().toISOString();
-  task.matter.shown = false;
+  if (args.keep) keepMatter(task, args.keep);
   task.authorised = [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))];
   task.turn = record.agent.frontDesk.turnEntryId ?? null;
   delete task.tellTurn;
