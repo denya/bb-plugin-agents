@@ -208,6 +208,50 @@ const base = (t: string | undefined) => unquote(t ?? "").replace(/^.*\//, "");
 const args = (toks: string[]) => toks.slice(1).filter((t) => !t.startsWith("-"));
 const DELETER = /^(rm|rmdir|shred|unlink|trash|srm)$/;
 
+/** Commands that only read local files or print: they send, publish and delete nothing. */
+const READER =
+  /^(cd|ls|cat|head|tail|wc|cmp|diff|grep|rg|stat|file|du|cut|tr|uniq|jq|shasum|basename|dirname|realpath|readlink|pwd|echo|printf|true|test|\[|done|fi)$/;
+
+/**
+ * AGT-559: every part of the command is a known reader, so a name in it («cmp
+ * scripts/telegram-probe.py») is only a file that is read, never a script that sends.
+ * Fails closed: a substitution, a heredoc, a write to a file, a variable set or run as a
+ * command, or any command not listed here leaves the command to the checks below.
+ */
+function readOnly(command: string): boolean {
+  // Quoted text aside: what could hide or run another command is never a plain read.
+  const bare = command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "Q");
+  if (/["'\\()]|\$Q|<<|(^|\s)#/.test(bare) || /`|\$\(|\$\{\w*[^\w}]/.test(command)) return false;
+  const text = command.replace(
+    /\s?[012]?>&[12](?=[\s;|&]|$)|\s[012&]?>\s?\/dev\/null(?=[\s;|&]|$)/g,
+    " ",
+  );
+  return segments(text).every(({ text: seg }) => {
+    const toks = tokens(seg);
+    while (/^(do|then|else)$/.test(toks[0] ?? "")) toks.shift();
+    const [cmd, ...rest] = toks;
+    if (!cmd) return true;
+    const plain = seg.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
+    if (plain.includes(">") || rest.some((t) => /^--(pre|hostname-bin|output)/.test(unquote(t))))
+      return false;
+    if (cmd === "for") return /^\w+$/.test(rest[0] ?? "") && rest[1] === "in";
+    if (cmd === "launchctl") return /^(print|list)$/.test(rest[0] ?? "");
+    if (cmd === "sed")
+      return (
+        rest[0] === "-n" &&
+        /^['"]?[\d,$]+p['"]?$/.test(rest[1] ?? "") &&
+        !rest.slice(2).some((t) => unquote(t).startsWith("-"))
+      );
+    if (cmd === "sqlite3")
+      return (
+        rest[0] === "-readonly" &&
+        !rest.slice(1).some((t) => unquote(t).startsWith("-")) &&
+        !/(^|["'\s])\.[a-z]|load_extension|writefile|edit\s*\(/i.test(seg)
+      );
+    return READER.test(cmd);
+  });
+}
+
 /** The bans one shell command names, read from its structure. */
 export function commandBans(
   command: string,
@@ -215,6 +259,7 @@ export function commandBans(
   depth = 0,
   work: string | null = null,
 ): Grant[] {
+  if (readOnly(command)) return [];
   const out: Grant[] = [];
   // SQL that removes a table's data, wherever it is written.
   if (
@@ -558,6 +603,25 @@ function toolCommand(details: string | null): string | null {
   return null;
 }
 
+/** The whole command of an «approval: run …» card, also across lines; null when unread. */
+function runCommand(cardText: string): string | null {
+  // AGT-519: the summary line's code span may use more backticks; the raw
+  // command is always on «Full command:». Older records: one backtick pair.
+  const full = field(`\n${cardText}`, "\nFull command: ");
+  if (full !== null) return full;
+  if (!cardText.startsWith("approval: run `")) return null;
+  const body = cardText.slice("approval: run `".length);
+  const stop = MARKERS.map((m) => body.indexOf(m)).filter((i) => i >= 0);
+  const shown = body.slice(0, stop.length ? Math.min(...stop) : body.length);
+  return shown.endsWith("`") ? shown.slice(0, -1) : null;
+}
+
+/** AGT-559: the card's command only reads files, by its structure: no model has to judge it. */
+export function cardReadOnly(cardText: string): boolean {
+  const command = cardText.startsWith("approval: run ") ? runCommand(cardText) : null;
+  return command !== null && readOnly(command);
+}
+
 /**
  * A worker's approval card, as the plugin stores it (runtime.ts cardDetail): the
  * command or tool, its folder, the provider's reason. Null when it cannot be read:
@@ -568,18 +632,8 @@ export function cardBans(cardText: string, work: string | null = null): Grant[] 
   const cwd = field(t, "\nIn: ")?.trim() || null;
   const out: Grant[] = [];
   if (cardText.startsWith("approval: run ")) {
-    // The whole command, also across lines: the full one when the card has it.
-    // AGT-519: the summary line's code span may use more backticks; the raw
-    // command is always on «Full command:». Older records: one backtick pair.
-    let command = field(t, "\nFull command: ");
-    if (command === null) {
-      if (!cardText.startsWith("approval: run `")) return null;
-      const body = cardText.slice("approval: run `".length);
-      const stop = MARKERS.map((m) => body.indexOf(m)).filter((i) => i >= 0);
-      const shown = body.slice(0, stop.length ? Math.min(...stop) : body.length);
-      if (!shown.endsWith("`")) return null;
-      command = shown.slice(0, -1);
-    }
+    const command = runCommand(cardText);
+    if (command === null) return null;
     out.push(...commandBans(command, cwd, 0, work));
     return uniq(out);
   }
