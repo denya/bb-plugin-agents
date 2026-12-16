@@ -177,7 +177,10 @@ import { testPlan } from "./test-area.ts";
 // and when, the count of failures; one test of the old manual close went.
 // AGT-559: +1 for a text given to another program, which sets no variable of the command.
 // AGT-563: +2 for a case whose queue is empty: it stays its agent's, the next update arrives.
-const TEST_CEILING = 2132;
+// AGT-572 (D-138): +15 for updates of a case without a thread (lib/caseOpen.test.ts): one thread
+// opened once, also after a lost answer; an event told twice; release and restore; the brief
+// and the commands.
+const TEST_CEILING = 2147;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
