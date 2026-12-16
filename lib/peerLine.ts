@@ -2,8 +2,8 @@
 // request: otherwise it multiplies spam endlessly). No Node imports: the
 // page uses this. The summary is a cheap heuristic, never a model call.
 
-import type { Verdict } from "./cardComment.ts";
 import type { PublicEntry } from "./types.ts";
+import type { Verdict } from "./verdictLine.ts";
 
 /** Longest summary kept; the row cuts it further to its width. */
 export const PEER_SUMMARY_MAX = 160;
@@ -94,6 +94,22 @@ export function cardResult(e: PublicEntry): { card: string; verdict: Verdict } |
     : null;
 }
 
+/**
+ * AGT-556 (D5.4): a request that points at its card comment («Card AGT-1, comment
+ * 01… (REQUEST) by «…»: bb tasks show AGT-1»), as this agent sent it or as it
+ * arrived. The chat shows «AGT-1 · request»; the opened row keeps the whole text.
+ */
+export function cardRequest(e: PublicEntry): { card: string } | null {
+  if (e.kind === "user") {
+    if (e.sender.kind !== "agent" || e.sender.returnOf) return null;
+  } else if (e.kind !== "relay") return null;
+  const match =
+    /^(?:[^:\n]{1,60} (?:asks|просит):\s*)?Card ([A-Z][A-Z0-9]*-\d+), comment \S+ \(REQUEST\) by «[^»]+»/.exec(
+      e.text,
+    );
+  return match?.[1] ? { card: match[1] } : null;
+}
+
 export function returnedResult(entry: PublicEntry): boolean {
   return (
     (entry.kind === "user" &&
@@ -123,6 +139,9 @@ function agentOnlyReturn(e: PublicEntry): boolean {
  * the user's own messages, replies and results for the user, task cards that
  * need the user, and anything else that is not traffic between agents.
  * AGT-504: a message with a card for the user never folds.
+ * AGT-556 (D7): a pointer at a card comment («AGT-1 · changes needed») carries
+ * no content of its own (the agent's own reply does), so it always folds, also
+ * as the return of a request the user started.
  */
 export function peerFold(
   e: PublicEntry,
@@ -130,13 +149,16 @@ export function peerFold(
 ): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
   if (e.kind === "agent") {
     if (e.choice) return null;
-    if (e.audience === "internal" && !e.answers) return { from: "self", tag: null, title: null };
+    // AGT-556 (D5.3): the agent's own note, not a message from «another thread».
+    if (e.audience === "internal" && !e.answers) return { from: "self", tag: "note", title: null };
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
-  if ("forUser" in e && e.forUser) return null;
-  if (isRequestReturn(e)) return null;
-  if (returnedResult(e) && !agentOnlyReturn(e)) return null;
+  if (!cardResult(e)) {
+    if ("forUser" in e && e.forUser) return null;
+    if (isRequestReturn(e)) return null;
+    if (returnedResult(e) && !agentOnlyReturn(e)) return null;
+  }
   if (e.kind === "relay")
     return { from: e.dir === "out" ? "self" : "peer", tag: null, title: e.title };
   if (e.kind === "user") {

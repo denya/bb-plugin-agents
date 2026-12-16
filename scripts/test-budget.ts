@@ -149,7 +149,11 @@ import { testPlan } from "./test-area.ts";
 // with and without a resumed turn, a message in an ended run).
 // AGT-558 (D-124): +5 for inherited models: a task that kept an old model, a recorded choice,
 // a wake that waits for the desk's new session, a manual retry and the load migration.
-const TEST_CEILING = 2010;
+// AGT-556: +12 for the clean chat: ten cover its two layers and the one «Activity»
+// block (lib/chatTier.test.ts: a busy stretch that is seven rows, what never
+// folds, card pointers, the VERDICT line, decisions, notices, a day change), one an
+// answer block that never crosses the user's message, one a pending card its task moved past.
+const TEST_CEILING = 2022;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

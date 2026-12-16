@@ -4058,8 +4058,27 @@ export class Runtime {
     return compacted ? "on" : "full";
   }
 
-  private markResultCard(task: Task, entryId: string): void {
+  private async markResultCard(slug: string, task: Task, entryId: string): Promise<void> {
+    // AGT-556 (D3): a task holds one card. The one this replaces can no longer
+    // be settled by its wake, so it shows in full now.
+    if (task.resultCard?.entryId !== entryId) await this.releaseResultCard(slug, task);
     task.resultCard = { entryId, revision: task.revision, compact: "pending" };
+  }
+
+  /**
+   * AGT-556 (D3, amends D-070): a pending result card the task has moved past
+   * (a newer result took its place, or a later revision wrote an entry) shows
+   * in full at once, as after a restart (releasePendingCards), instead of
+   * «Agent is reading the result…» until the plugin reloads. No push: the
+   * work goes on and its next outcome notifies. A full card never folds again.
+   */
+  private async releaseResultCard(slug: string, task: Task): Promise<void> {
+    const card = task.resultCard;
+    if (card?.compact !== "pending") return;
+    card.compact = "full";
+    await this.store.patch(slug, card.entryId, { compact: null });
+    this.signal(slug, "task");
+    await this.store.saveTasks(slug);
   }
 
   /**
@@ -4296,6 +4315,9 @@ export class Runtime {
         : {}),
       eventKey: key,
     })) as TaskEntry | null;
+    // AGT-556 (D3): the task wrote an entry of a later revision than its pending card.
+    if (added && task.resultCard && task.resultCard.revision < task.revision)
+      await this.releaseResultCard(slug, task);
     // AGT-406: a failure of the user's work is pushed once, in the chat's
     // language (work another agent asked for goes back to it, not the phone).
     // A routine's run is quiet: its third failure pauses it and that pushes.
@@ -4749,7 +4771,7 @@ export class Runtime {
           ranMs,
           ...(pending ? { compact: "pending" as const } : {}),
         });
-        if (entry && pending) this.markResultCard(task, entry.id);
+        if (entry && pending) await this.markResultCard(slug, task, entry.id);
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);
@@ -4923,7 +4945,7 @@ export class Runtime {
           ranMs,
           ...(pending ? { compact: "pending" as const } : {}),
         });
-        if (entry && pending) this.markResultCard(task, entry.id);
+        if (entry && pending) await this.markResultCard(slug, task, entry.id);
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);

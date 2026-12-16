@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { elapsed } from "../ui/format.ts";
 import {
   queuedLabel,
+  runningItems,
   runningPhaseBadge,
   stackQueuedLabel,
   stackSummary,
@@ -22,6 +23,15 @@ test("AGT-438: the stack sums the queue of every item, hidden ones included", ()
     queuedTotal: 3,
     queuedWorkers: 2,
   });
+  // AGT-556: why a work was restarted travels with its tray line.
+  const live = { ref: "a", title: "t", threadId: null, modelLabel: "M", state: "running" };
+  const at = { createdAt: "2026-12-03T10:00:00Z", startedAt: null, routed: null };
+  expect(
+    runningItems([
+      { ...live, ...at, recoveryNote: "restarted on another model" },
+      { ...live, ...at, ref: "b" },
+    ] as never).map((i) => i.note),
+  ).toEqual(["restarted on another model", null]);
   // The stack's queue label.
   expect(stackQueuedLabel(stackSummary([{ queued: 0 }, { queued: 0 }]))).toBe("");
   expect(stackQueuedLabel(stackSummary([{ queued: 0 }, { queued: 2 }]))).toBe(queuedLabel(2));
@@ -83,13 +93,17 @@ test("AGT-438 v2 / AGT-528: a work's state never prints its command and drops re
   // The tray of AGT-438, not the old bar with its "+N more working" line.
   expect(chat).not.toContain("more working");
   expect(chat).toContain(["Open worker: $", "{i.title}"].join(""));
-  expect(chat).toContain(["Open worker: $", "{entry.title}"].join(""));
+  // AGT-556: running work is drawn once, in the tray, where its Stop lives; the
+  // feed has no row of its own for it.
+  expect(chat).not.toContain(["Open worker: $", "{entry.title}"].join(""));
   // The state and time cell of a tray line is shown at every width; model is always on the subline.
   const row = chat.slice(
     chat.indexOf("function RunningRow("),
     chat.indexOf("// ----- a worker's card"),
   );
   expect(row).toContain("runningPhaseBadge(");
+  expect(row).toMatch(/void onStop\(\)/);
+  expect(row).toContain("i.note");
   expect(row).not.toContain("min-[400px]:inline");
   expect(row).not.toMatch(/hidden shrink-0 tabular-nums/);
   // Special phase badge never truncates (shrink-0).

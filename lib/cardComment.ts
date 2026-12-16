@@ -10,6 +10,7 @@ import { findOnPath, firstExecutable, MAC_BB } from "./bbPath.ts";
 
 import { cardKey } from "./cardKey.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
+import { statedVerdict, type Verdict, withoutVerdictLine } from "./verdictLine.ts";
 
 export { cardKey } from "./cardKey.ts";
 
@@ -330,12 +331,7 @@ export function setCardIo(next: CardIo): void {
   io = next;
 }
 
-export const VERDICTS = ["ok", "changes", "blocked", "question", "info"] as const;
-export type Verdict = (typeof VERDICTS)[number];
-
-// AGT-333 (CTO spec 03.12): reviewers write «VERDICT: NOT OK — …», «Verdict: OK (0C/0H)»,
-// put the line under a heading, or give no verdict and list a critical finding. The
-// parser reads what they write; a blocker never becomes a routine note.
+export { statedVerdict, VERDICTS, type Verdict } from "./verdictLine.ts";
 
 /** Strength order: blocked > changes > question > ok > info (info: no verdict given). */
 const RANK: Record<Verdict, number> = { info: 0, ok: 1, question: 2, changes: 3, blocked: 4 };
@@ -343,43 +339,6 @@ const RANK: Record<Verdict, number> = { info: 0, ok: 1, question: 2, changes: 3,
 /** The strongest verdict of a list (`info` when empty). */
 export function strongest(vs: readonly Verdict[]): Verdict {
   return vs.reduce<Verdict>((a, b) => (RANK[b] > RANK[a] ? b : a), "info");
-}
-
-/** A word ends here: the end, a space or punctuation (works for Cyrillic too). */
-const END = String.raw`(?=$|[\s,.;!?*_)])`;
-const WORDS: Array<[RegExp, Verdict]> = [
-  [
-    new RegExp(
-      String.raw`^(not\s+ok|nok|no-go|no\s+go|fail\S*|block\S*|reject\S*|critical|не\s+ок|не\s+ok|блок\S*)${END}`,
-    ),
-    "blocked",
-  ],
-  [new RegExp(String.raw`^(request(ed)?\s+changes|needs?\s+changes|changes)${END}`), "changes"],
-  [new RegExp(`^(ok|okay|pass(ed)?|approved?|lgtm|ок)${END}`), "ok"],
-  [new RegExp(`^question${END}`), "question"],
-  [new RegExp(`^info${END}`), "info"],
-];
-
-/** The verdict a text states on a `VERDICT:` line in its first 5 non-empty lines; null when none. */
-export function statedVerdict(text: string): Verdict | null {
-  const lines = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 5);
-  for (const line of lines) {
-    const m = /^[#>*_\s-]*verdict\s*\**\s*:\s*\**\s*(.*)$/i.exec(line);
-    if (!m) continue;
-    const word = (m[1] ?? "")
-      .split(/\s[—–-]\s|[:(·]/)[0]
-      ?.replace(/[*_`]/g, "")
-      .trim()
-      .toLowerCase();
-    if (!word) return "info";
-    for (const [re, v] of WORDS) if (re.test(word)) return v;
-    return "info";
-  }
-  return null;
 }
 
 /** A list item (`1.`, `2)`, `-`, `*`) that carries a severity: a finding line. */
@@ -409,20 +368,6 @@ export function verdictOf(text: string): Verdict {
   if (found.some((l) => CRITICAL.test(l))) return "blocked";
   if (found.some((l) => HIGH.test(l))) return "changes";
   return "info";
-}
-
-/** The text without its leading VERDICT line (the plugin writes its own head). */
-function withoutVerdictLine(text: string): string {
-  const lines = text.trim().split("\n");
-  const first = lines.findIndex((l) => l.trim());
-  if (first >= 0 && statedVerdict(lines[first] ?? "") !== null) {
-    const rest = lines
-      .slice(first + 1)
-      .join("\n")
-      .trim();
-    return rest;
-  }
-  return text.trim();
 }
 
 /**

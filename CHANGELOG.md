@@ -15,6 +15,10 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 ## Unreleased
 
+- **A clean chat.** Your messages and the agent's answers stay in view. Everything else (messages between agents, results of work an agent asked for, notes, card pointers, status lines) folds into one line, «Activity · N», that opens in place. What waits on you and what failed for you never folds (AGT-556).
+- **Answers under the question.** A reply no longer joins an older answer above your latest message.
+- **No stale spinners.** Running work shows once, in the tray above the composer, with its Stop button. A finished result no longer says the agent is still reading it.
+- **Quieter lines.** An answered question becomes one line with your choice. The `VERDICT:` line of a report and raw card pointers are not shown. Long titles are cut instead of running into the time.
 - **Your yes is enough.** A command you approved goes to a worker at once. An agent no longer asks again or sends you to a terminal because the plugin declined the command in its chat.
 - **Fewer approval cards.** A worker deleting files in its own work folder no longer needs your approval.
 - **Earlier work follows the model you set.** When you change an agent's worker model, its earlier work continues on the new one. A model chosen for one piece of work stays.

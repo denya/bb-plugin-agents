@@ -70,11 +70,22 @@ import {
   settleIn,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
+import {
+  chatTier,
+  latestTaskEntries,
+  oneLineResult,
+  READING_MAX_MS,
+  readingNow,
+  runsNow,
+  tierContext,
+  userDecided,
+} from "../lib/chatTier.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
 import { deskStatusLabel, type LiveStatus } from "../lib/liveStatus.ts";
 import type { TaskView } from "../lib/ops.ts";
 import {
   answeredAsks,
+  cardRequest,
   cardResult,
   duplicateReturnEntries,
   isRequestReturn,
@@ -94,11 +105,11 @@ import {
   type StackSummary,
   stackQueuedLabel,
   stackSummary,
-  workStateLine,
 } from "../lib/runningBar.ts";
 import { splitResultDetails } from "../lib/turns.ts";
 import type {
   Avatar as AvatarValue,
+  ChoiceView,
   FileLinkRecord,
   NoticeEntry,
   PublicEntry,
@@ -119,7 +130,7 @@ import {
   nextDivider,
   unreadEntries,
 } from "../lib/unread.ts";
-import { needsCardLive } from "../lib/waiting.ts";
+import { shownResult } from "../lib/verdictLine.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { ChatRows, type RowAccess } from "./ChatRows.tsx";
@@ -893,37 +904,65 @@ function AgentMessage({
   );
 }
 
+/** A text on one line, cut to `max` characters. */
+const oneLineText = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+};
+
 // ----- AGT-448: a result whose content the desk's reply carries ------------------
 
 /**
- * One 44 px line: status, title, run time, the tracker card, files and Open.
+ * One line (44 px under a finger): status, title, run time, the tracker card, files and Open.
  * A tap on the line shows the whole result card in place (its own folding, AGT-447).
+ * AGT-556: also the line of a result, review or failure that is not the user's
+ * (work another agent asked for). Nothing on the line is drawn over anything
+ * else: the title and the label after it give way (truncate), the card chip,
+ * files, run time and the time keep their width at the right edge.
  */
 function CompactResult({
   entry,
   boardCard,
   unread,
+  latest,
+  suffix,
   onOpen,
+  onRetry,
   children,
 }: {
   entry: TaskEntry;
   boardCard?: string | undefined;
   unread?: boolean | undefined;
+  /** The entry is its task's newest: only then «reading» can still be true. */
+  latest: boolean;
+  /** «blocked», «changes», «question»: the verdict the result states. */
+  suffix?: string | undefined;
   onOpen?: (() => void) | undefined;
+  onRetry?: (() => void) | undefined;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const pending = entry.compact === "pending";
+  // AGT-556 (D3): a card its wake never settled stops «reading» by itself.
+  const [now, setNow] = useState(() => Date.now());
+  const reading = readingNow(entry, latest, now);
+  useEffect(() => {
+    if (!reading) return;
+    const left = Date.parse(entry.ts) + READING_MAX_MS - Date.now();
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, left) + 50);
+    return () => clearTimeout(timer);
+  }, [reading, entry.ts]);
+  const failed = entry.event === "failed";
   const files = entry.files?.length ?? 0;
   return (
     <div
       className={`@container my-0.5 ${open ? "" : tint(unread)}`}
       data-entry={open ? undefined : entry.id}
       data-unread={!open && unread ? "1" : undefined}
+      data-compact-result=""
     >
       <div
-        className="flex min-h-11 min-w-0 items-center gap-1 text-sm"
+        className="flex min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 items-center gap-1 text-sm"
         title={entry.model ? `Worker: ${entry.model}` : undefined}
       >
         <button
@@ -932,19 +971,21 @@ function CompactResult({
           aria-controls={id}
           aria-label={open ? "Hide result" : "Show result"}
           onClick={() => setOpen(!open)}
-          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Icon
             name={open ? "ChevronDown" : "ChevronRight"}
             className="size-3.5 shrink-0 text-muted-foreground"
             aria-hidden
           />
-          {pending ? (
+          {reading ? (
             <Icon
               name="Spinner"
               className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
               aria-hidden
             />
+          ) : failed ? (
+            <Icon name="CircleX" className="size-3.5 shrink-0 text-destructive-text" aria-hidden />
           ) : (
             <Icon
               name="Check"
@@ -959,51 +1000,154 @@ function CompactResult({
             type="button"
             aria-label={`Open thread: ${entry.title}`}
             onClick={onOpen}
-            className={`flex min-h-11 min-w-0 items-center gap-0.5 rounded font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${HEADER_TONE.work}`}
+            data-part="title"
+            className={`flex min-h-8 min-w-12 items-center gap-0.5 rounded font-medium hover:underline [@media(pointer:coarse)]:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${HEADER_TONE.work}`}
           >
             <span className="truncate">{entry.title}</span>
             <Icon name="ChevronRight" className="size-3.5 shrink-0" aria-hidden />
           </button>
         ) : (
-          <span className={`min-w-0 truncate font-medium ${HEADER_TONE.work}`}>{entry.title}</span>
+          <span data-part="title" className={`min-w-12 truncate font-medium ${HEADER_TONE.work}`}>
+            {entry.title}
+          </span>
         )}
+        {/* The outcome is a short word: the title gives way to it first, down to
+            a few letters, and only then the outcome itself is cut. */}
+        {failed || suffix ? (
+          <span
+            data-part="outcome"
+            className="flex min-w-0 shrink-[0.0001] items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            {failed ? <span className="shrink-0 text-destructive-text">· failed</span> : null}
+            {suffix ? <span className="min-w-0 truncate">· {suffix}</span> : null}
+          </span>
+        ) : null}
+        {/* What is left of the line toggles too. It clips: a label never leaves it. */}
         <button
           type="button"
           tabIndex={-1}
           aria-hidden
           onClick={() => setOpen(!open)}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left hover:bg-state-hover"
+          data-part="label"
+          className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-md px-1 text-left text-xs text-muted-foreground hover:bg-state-hover [@media(pointer:coarse)]:min-h-11"
         >
-          {pending ? (
-            <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
+          {reading ? (
+            <span className="hidden min-w-0 truncate @sm:block">
               · Agent is reading the result…
-            </span>
-          ) : null}
-          {boardCard ? (
-            <span className="shrink-0 rounded border border-border px-1 font-mono text-xs text-muted-foreground">
-              {boardCard}
-            </span>
-          ) : null}
-          {files > 0 ? (
-            <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
-              <Icon name="File" className="size-3" aria-hidden />
-              {files}
             </span>
           ) : null}
         </button>
         {/* AGT-501: run time and the time at the right edge, while folded;
             the full card below has its own header. */}
         {!open ? (
-          <span className="flex shrink-0 items-center gap-1.5 pr-0 text-xs text-muted-foreground">
-            {!pending && entry.ranMs !== undefined ? (
-              <span className="tabular-nums">{runTime(entry.ranMs)}</span>
+          <span
+            data-part="meta"
+            className="flex shrink-0 items-center gap-1.5 pr-0 text-xs text-muted-foreground"
+          >
+            {boardCard ? (
+              <span className="hidden rounded border border-border px-1 font-mono @sm:inline">
+                {boardCard}
+              </span>
             ) : null}
-
+            {files > 0 ? (
+              <span className="inline-flex items-center gap-0.5">
+                <Icon name="File" className="size-3" aria-hidden />
+                {files}
+              </span>
+            ) : null}
+            {onRetry ? (
+              <button
+                type="button"
+                className="rounded px-1 hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:py-3"
+                onClick={onRetry}
+              >
+                Retry
+              </button>
+            ) : null}
+            {!reading && entry.ranMs !== undefined ? (
+              <span className="hidden tabular-nums @sm:inline">{runTime(entry.ranMs)}</span>
+            ) : null}
             <TimeStamp ts={entry.ts} />
           </span>
         ) : null}
       </div>
       <div id={id}>{open ? children : null}</div>
+    </div>
+  );
+}
+
+// ----- AGT-556 (D5.2): the user's decision on a question, one line ----------------
+
+/**
+ * «✓ You chose: «Allow» · <the action> · time». The question the user answered
+ * shows on a tap, with the card as it closed. One row instead of a «question ·
+ * answered by the user» line next to a «You chose» frame.
+ */
+function DecisionLine({
+  slug,
+  entry,
+  choice,
+  labels,
+  onOpen,
+  onError,
+}: {
+  slug: string;
+  entry: TaskEntry;
+  choice: ChoiceView;
+  labels: ReturnType<typeof chatLabels>["choice"];
+  onOpen?: (() => void) | undefined;
+  onError: (text: string) => void;
+}) {
+  const [shown, setShown] = useState(false);
+  const id = useId();
+  const picked =
+    choice.chosen && choice.chosen.option >= 0 ? choice.options[choice.chosen.option] : undefined;
+  const typed = choice.text ? oneLineText(choice.text, 80) : "";
+  const label =
+    choice.state === "chosen" && picked
+      ? labels.chosen(picked.label)
+      : typed
+        ? labels.answered(typed)
+        : labels.text;
+  return (
+    <div className="@container my-1 min-w-0" data-entry={entry.id} data-decision="">
+      <button
+        type="button"
+        aria-expanded={shown}
+        aria-controls={id}
+        onClick={() => setShown((v) => !v)}
+        className="flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-sm hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11"
+      >
+        <Icon name="Check" className="size-3.5 shrink-0 text-success" aria-hidden />
+        <span className="min-w-0 max-w-[70%] shrink-0 truncate font-medium">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          {choice.action ? `· ${choice.action}` : ""}
+        </span>
+        <span className="flex shrink-0 items-center text-xs text-muted-foreground">
+          <TimeStamp ts={choice.chosen?.at || entry.ts} />
+        </span>
+      </button>
+      <div id={id}>
+        {shown ? (
+          <div className="ml-2 border-l border-border pl-2">
+            <MessageHeader
+              title={entry.title}
+              tone="work"
+              suffix="· question"
+              ts={entry.ts}
+              open={onOpen ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
+            />
+            <ChoiceCard
+              slug={slug}
+              choice={choice}
+              labels={labels}
+              showQuestion
+              onOther={() => undefined}
+              onError={onError}
+            />
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1015,6 +1159,7 @@ const FOLD_TAG: Record<string, string> = {
   answer: "answer",
   result: "result",
   failed: "failed",
+  note: "note",
 };
 
 /** The one-line row of a message between agents; a button that opens it. */
@@ -1027,6 +1172,8 @@ function PeerLine({
   outgoing,
   avatar,
   tag,
+  tagLabel,
+  solo,
   summary,
   ts,
   starred,
@@ -1043,6 +1190,10 @@ function PeerLine({
   outgoing: boolean;
   avatar: { slug: string; name: string; avatar: AvatarValue | null } | null;
   tag: string | null;
+  /** The tag's word in the chat's language, when it has one. */
+  tagLabel?: string | undefined;
+  /** AGT-556: the agent's own note: its name alone, no arrow to anyone. */
+  solo?: boolean | undefined;
   summary: string;
   ts: string;
   starred: boolean;
@@ -1073,9 +1224,11 @@ function PeerLine({
             time, so the summary keeps room: "→ Juniper", "Juniper →". */}
         <span
           className="max-w-[40%] shrink-0 truncate font-medium text-foreground/80"
-          title={outgoing ? `${self} → ${other}` : `${other} → ${self}`}
+          title={solo ? other : outgoing ? `${self} → ${other}` : `${other} → ${self}`}
         >
-          {outgoing ? (
+          {solo ? (
+            other
+          ) : outgoing ? (
             <>
               <span className="hidden @lg:inline">{self} </span>→ {other}
             </>
@@ -1089,7 +1242,7 @@ function PeerLine({
           <span
             className={`shrink-0 rounded px-1 text-[11px] ${tag === "failed" ? "text-destructive-text" : "bg-secondary"}`}
           >
-            {FOLD_TAG[tag] ?? tag}
+            {tagLabel ?? FOLD_TAG[tag] ?? tag}
           </span>
         ) : null}
         <span className="min-w-0 flex-1 truncate">{open ? "" : summary}</span>
@@ -1118,7 +1271,9 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
     : entry.askedUser
       ? // AGT-504: the user answers it on the card in the front desk's chat.
         `question → you, in ${entry.askedOf}'s chat · waiting`
-      : `question → ${entry.askedOf} · waiting`;
+      : entry.askedOf
+        ? `question → ${entry.askedOf} · waiting`
+        : "question";
   const btn =
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   return (
@@ -1230,7 +1385,6 @@ function StatusLine({
   entry,
   task,
   live,
-  onStop,
   onRetry,
   onOpen,
   onTakeBack,
@@ -1240,8 +1394,6 @@ function StatusLine({
   task: TaskView | undefined;
   /** A needs_you line the task still waits on (lib/waiting.ts needsCardLive). */
   live: boolean;
-  /** Resolves to the task's state after the call, or null when the call failed. */
-  onStop: () => Promise<string | null>;
   onRetry: () => void;
   onOpen: () => void;
   onTakeBack: () => void;
@@ -1251,15 +1403,11 @@ function StatusLine({
   // A needs_you line that no longer waits: dismissed, or settled in the thread.
   const settled = entry.event === "needs_you" && !live;
   const settledLabel = task?.needsDismissed ? "dismissed" : "answered";
-  const running = entry.event === "started" || entry.event === "queued";
+  // AGT-556 (D2): work runs only while its task says so; a «started» line whose
+  // task ended, or whose record is gone, has no spinner and no timer.
+  const running = (entry.event === "started" || entry.event === "queued") && runsNow(task);
   const clock = running ? use(ChatActivity) : null;
-  const activity = clock?.statuses[entry.task]?.activity;
   const routed = entry.link ?? null;
-  // A stop can take up to 20 s: the control says so until the task's state
-  // changes or the call fails (H5).
-  const [stopping, setStopping] = useState(false);
-  const taskState = task?.state;
-  useEffect(() => setStopping(false), [taskState]);
   const btn =
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   if (routed) {
@@ -1313,7 +1461,8 @@ function StatusLine({
       </div>
     );
   }
-  // A finished or waiting line; a running one is drawn below on its own.
+  // A finished or waiting line. AGT-556: running work has no line in the chat:
+  // the tray above the composer shows it, with Stop (lib/chatTier.ts).
   const label = entry.askedBy
     ? "question asked"
     : entry.event === "stopped"
@@ -1323,79 +1472,9 @@ function StatusLine({
         : entry.needsType === "approval"
           ? "approval needed"
           : "question in the work";
-  // B-146/B-147: why it was restarted, moved to another model or ended. A running
-  // work's live detail is left out: it carries the worker's command (AGT-438 v2).
-  const note = running ? task?.recoveryNote : entry.event === "stopped" ? entry.text : null;
-  const quiet = running && activity?.phase === "quiet";
+  // B-146/B-147: why it was stopped.
+  const note = entry.event === "stopped" ? entry.text : null;
   const openable = Boolean(entry.thread || task?.threadId);
-  if (running) {
-    // AGT-438 v2: one line, as in the tray: title · state · time · Stop · ›.
-    // The state never comes from the live label (the command); no model here,
-    // the tray and the composer show it.
-    const state = workStateLine(
-      entry.event === "queued" ? "queued" : task?.state,
-      activity?.phase,
-      task?.startedAt ? elapsed(task.startedAt, clock?.now) : "",
-    );
-    const queued = task?.queued?.count ? queuedLabel(task.queued.count) : "";
-    return (
-      <div className="my-2 text-xs text-muted-foreground" data-entry={entry.id}>
-        <div className="flex min-h-8 items-center gap-2">
-          <Icon
-            name={quiet || entry.event === "queued" ? "Clock" : "Spinner"}
-            className={`size-3.5 shrink-0 ${quiet || entry.event === "queued" ? "" : "animate-spin"}`}
-          />
-          <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={entry.title}>
-            {entry.title}
-          </span>
-          <span className="shrink-0 tabular-nums">{state}</span>
-          {queued ? (
-            <span
-              className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
-              role="img"
-              aria-label={queued}
-              title={queued}
-            >
-              <Icon name="MessageSquare" className="size-3" />
-              {task?.queued?.count}
-            </span>
-          ) : null}
-          <span className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              // 44 px to the touch, the line's height unchanged (D2).
-              className={`${btn} disabled:hover:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:-my-3.5 [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-3.5`}
-              disabled={stopping}
-              onClick={() => {
-                setStopping(true);
-                const before = taskState;
-                void onStop().then((after) => {
-                  // The call failed, or it is over and nothing changed (the work
-                  // was not running any more, or is still stopping): the control
-                  // comes back. A changed state reaches this line with the next data.
-                  if (after === null || after === before) setStopping(false);
-                });
-              }}
-            >
-              {stopping ? "stopping…" : "Stop"}
-            </button>
-            {openable ? (
-              <button
-                type="button"
-                aria-label={`Open worker: ${entry.title}`}
-                onClick={onOpen}
-                className="flex size-8 items-center justify-center rounded text-foreground hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:-my-1.5 [@media(hover:none)_and_(pointer:coarse)]:size-11"
-              >
-                <Icon name="ChevronRight" className="size-[18px]" />
-              </button>
-            ) : null}
-            <TimeStamp ts={entry.ts} />
-          </span>
-        </div>
-        {note ? <div className="whitespace-normal break-words pl-[22px]">{note}</div> : null}
-      </div>
-    );
-  }
   return (
     <div
       className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
@@ -1445,10 +1524,13 @@ function StatusLine({
 function RunningBar({
   items,
   onOpen,
+  onStop,
   onResize,
 }: {
   items: readonly RunningItem[];
   onOpen: (i: RunningItem) => void;
+  /** AGT-556: Stop lives here. Resolves to the task's state after the call, null when it failed. */
+  onStop: (i: RunningItem) => Promise<string | null>;
   /** The tray is about to change its height (the chat keeps its place). */
   onResize?: () => void;
 }) {
@@ -1483,6 +1565,7 @@ function RunningBar({
       stack={opts.stackHead && !open ? summary : null}
       onExpand={opts.stackHead && !open ? () => toggle(true) : null}
       onOpen={() => onOpen(i)}
+      onStop={() => onStop(i)}
     />
   );
   return (
@@ -1555,6 +1638,7 @@ function RunningRow({
   stack,
   onExpand,
   onOpen,
+  onStop,
 }: {
   item: RunningItem;
   activity: LiveStatus | undefined;
@@ -1564,12 +1648,20 @@ function RunningRow({
   stack: StackSummary | null;
   onExpand: (() => void) | null;
   onOpen: () => void;
+  onStop: () => Promise<string | null>;
 }) {
+  // A stop can take up to 20 s: the control says so until the task's state
+  // changes or the call fails (H5).
+  const [stopping, setStopping] = useState(false);
+  const taskState = i.state;
+  useEffect(() => setStopping(false), [taskState]);
   const waiting = i.state === "queued" || activity?.phase === "quiet";
   const queued = stack ? stack.queuedTotal : i.queued;
   const queuedText = stack ? stackQueuedLabel(stack) : queuedLabel(i.queued);
   const time = i.state !== "queued" && i.startedAt ? elapsed(i.startedAt, now) : "";
   const phaseBadge = runningPhaseBadge(i.state, activity?.phase);
+  // The collapsed stack's line stands for several works: no single note or Stop on it.
+  const note = stack ? null : i.note;
   const body = (
     <>
       <Icon
@@ -1607,7 +1699,7 @@ function RunningRow({
             </span>
           ) : null}
         </span>
-        {i.modelLabel || phaseBadge ? (
+        {i.modelLabel || phaseBadge || note ? (
           <span className="flex min-w-0 items-center gap-[5px] text-[11px] leading-[14px] text-muted-foreground/80">
             {i.modelLabel ? <span className="min-w-0 truncate">{i.modelLabel}</span> : null}
             {phaseBadge ? (
@@ -1617,6 +1709,12 @@ function RunningRow({
                 {i.modelLabel ? `· ${phaseBadge.label}` : phaseBadge.label}
               </span>
             ) : null}
+            {/* AGT-556: why it was restarted or moved to another model, after the model. */}
+            {note ? (
+              <span className="min-w-0 flex-1 truncate" title={note}>
+                {i.modelLabel || phaseBadge ? `· ${note}` : note}
+              </span>
+            ) : null}
           </span>
         ) : null}
       </span>
@@ -1624,7 +1722,9 @@ function RunningRow({
   );
   const bodyClass = "flex min-w-0 flex-1 items-center gap-2 py-[5px] pl-2.5 pr-1.5";
   return (
-    <div className={`flex min-h-[42px] items-stretch ${top ? "" : "border-t border-border"}`}>
+    <div
+      className={`flex min-h-[42px] items-stretch [@media(pointer:coarse)]:min-h-11 ${top ? "" : "border-t border-border"}`}
+    >
       {onExpand && stack ? (
         <button
           type="button"
@@ -1638,11 +1738,32 @@ function RunningRow({
       ) : (
         <div className={bodyClass}>{body}</div>
       )}
+      {stack ? null : (
+        <button
+          type="button"
+          aria-label={`Stop: ${i.title}`}
+          disabled={stopping}
+          onClick={() => {
+            setStopping(true);
+            const before = taskState;
+            void onStop().then((after) => {
+              // The call failed, or it is over and nothing changed (the work
+              // was not running any more, or is still stopping): the control
+              // comes back. A changed state reaches this line with the next data.
+              if (after === null || after === before) setStopping(false);
+            });
+          }}
+          // 44 px to the touch (AGT-556 acceptance 12).
+          className="flex min-w-11 shrink-0 items-center justify-center border-l border-border px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:hover:bg-transparent"
+        >
+          {stopping ? "stopping…" : "Stop"}
+        </button>
+      )}
       <button
         type="button"
         aria-label={`Open worker: ${i.title}`}
         onClick={onOpen}
-        className="flex w-9 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:bg-state-hover hover:text-foreground"
+        className="flex w-9 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:w-11"
       >
         <Icon name="ChevronRight" className="size-[18px]" />
       </button>
@@ -2120,11 +2241,8 @@ export function AgentChat({
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const answered = useMemo(() => answeredAsks(entries), [entries]);
-  const latestOfTask = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
-    return m;
-  }, [entries]);
+  // AGT-556 (D2): the parts of an answer block count (lib/chatTier.ts).
+  const latestOfTask = useMemo(() => latestTaskEntries(entries), [entries]);
   // AGT-121: when the user last wrote; a «reply to check» before that was answered.
   const lastUserTs = useMemo(() => {
     let ts = "";
@@ -3108,13 +3226,35 @@ export function AgentChat({
   const duplicateReturns = duplicateReturnEntries(entries);
   const memberAt = new Map<number, string>();
   const stackMeta = new Map<string, StackMember>();
+  const waitingIds = new Set(waiting.flatMap((i) => (i.entryId ? [i.entryId] : [])));
+  // AGT-556 (D1): only the newest block of a root lists what still runs for it.
+  const newestOfRoot = new Map<string, string>();
+  for (const x of entries)
+    if ((x.kind === "task" || x.kind === "agent") && x.answer)
+      newestOfRoot.set(x.answer.root, x.id);
   for (const original of entries) {
     if (duplicateReturns.has(original.id)) continue;
+    // A pointer at a card comment: «AGT-1 · changes needed», «AGT-1 · request».
     const card = cardResult(original);
-    const e =
-      card && (original.kind === "user" || original.kind === "relay")
-        ? { ...original, text: `${card.card} · ${copy.cardResult[card.verdict]}` }
-        : original;
+    const request = card ? null : cardRequest(original);
+    const pointer = card
+      ? `${card.card} · ${copy.cardResult[card.verdict]}`
+      : request
+        ? `${request.card} · ${copy.cardRequest}`
+        : null;
+    // AGT-556 (D5.1): a leading VERDICT line is protocol between agents. The
+    // chat shows the text without it; the stored entry never changes.
+    const stated =
+      original.kind !== "notice" &&
+      !(original.kind === "user" && original.sender.kind === "user") &&
+      typeof original.text === "string"
+        ? shownResult(original.text)
+        : null;
+    const e = stated?.verdict ? ({ ...original, text: stated.text } as typeof original) : original;
+    const verdictSuffix =
+      stated?.verdict && stated.verdict !== "ok" && stated.verdict !== "info"
+        ? copy.cardResult[stated.verdict]
+        : undefined;
     const day = dayLabel(e.ts);
     if (day && day !== lastDay) {
       lastDay = day;
@@ -3144,6 +3284,39 @@ export function AgentChat({
       );
     }
     const isUnread = unreadIds.has(e.id);
+    // AGT-556: talk stays in sight, activity folds into the run's one block.
+    const ctx = tierContext(e, { tasks: taskByRef, latestOfTask, waiting: waitingIds, answered });
+    const task = e.kind === "task" ? taskByRef.get(e.task) : undefined;
+    const latest = ctx.latest;
+    // Yellow only while the task still waits on this card (B-044).
+    const live = ctx.needsLive;
+    const tier = chatTier(e, ctx);
+    if (tier === "hidden") continue;
+    const entryStart = rows.length;
+    /** What the block's head shows of this entry, when it is activity. */
+    const meta = (m: {
+      name?: string;
+      work?: string;
+      avatar?: StackMember["avatar"];
+      summary: string;
+      failed?: boolean;
+    }) =>
+      stackMeta.set(e.id, {
+        id: e.id,
+        name: m.name ?? "",
+        work: m.work,
+        avatar: m.avatar ?? null,
+        ts: e.ts,
+        summary: m.summary,
+        failed: m.failed ?? false,
+        starred: starred.has(`e:${e.id}`),
+        unread: isUnread,
+      });
+    /** Every row this entry drew belongs to the block, an opened one too. */
+    const member = () => {
+      if (tier !== "activity") return;
+      for (let i = entryStart; i < rows.length; i++) memberAt.set(i, e.id);
+    };
     if (e.parts && (e.kind === "task" || e.kind === "agent")) {
       rows.push(
         <div
@@ -3158,11 +3331,12 @@ export function AgentChat({
             pending={(tasks.data?.tasks ?? []).filter(
               (t) =>
                 t.answerRoot === e.answer?.root &&
+                newestOfRoot.get(t.answerRoot ?? "") === e.id &&
                 ["starting", "running", "queued", "needs_you"].includes(t.state),
             )}
             body={(p) => (
               <div className={CONTAIN}>
-                <WorkResultText slug={slug} text={p.text ?? ""} vis={p.vis} />
+                <WorkResultText slug={slug} text={shownResult(p.text ?? "").text} vis={p.vis} />
                 <TechnicalDetails slug={slug} details={p.details} label={copy.technicalDetails} />
               </div>
             )}
@@ -3186,7 +3360,9 @@ export function AgentChat({
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
-                  onClick={() => void copyToClipboard({ text: plainText(p.text ?? "") })}
+                  onClick={() =>
+                    void copyToClipboard({ text: plainText(shownResult(p.text ?? "").text) })
+                  }
                 >
                   Copy
                 </button>
@@ -3212,17 +3388,10 @@ export function AgentChat({
           : e.kind === "user" && e.sender.kind === "agent"
             ? e.sender.slug
             : null;
-      stackMeta.set(e.id, {
-        id: e.id,
+      meta({
         name: peerSlug ? (peers.get(peerSlug)?.name ?? peerSlug) : "",
-        avatar: null,
-        ts: e.ts,
         summary: [copy.requestReturned, subject].filter(Boolean).join(" · "),
-        failed: false,
-        starred: false,
-        unread: isUnread,
       });
-      memberAt.set(rows.length, e.id);
       rows.push(
         <div key={e.id} data-entry={e.id} data-unread={isUnread ? "1" : undefined}>
           <Notice
@@ -3237,6 +3406,7 @@ export function AgentChat({
           />
         </div>,
       );
+      member();
       continue;
     }
     // Messages between agents fold to one line; a click opens the whole one.
@@ -3251,27 +3421,30 @@ export function AgentChat({
             ? e.sender.slug
             : (fold.peer ?? null);
       const peer = peerSlug ? peers.get(peerSlug) : undefined;
+      // AGT-556 (D5.3): the agent's own note carries its name, not «Another thread».
+      const note = e.kind === "agent" && !peerSlug;
       const other =
         e.kind === "task"
           ? (e.link?.title ?? e.title)
           : peerSlug
             ? (peer?.name ?? peerSlug)
-            : e.kind === "user" && e.sender.kind === "cli"
-              ? "Command line"
-              : "Another thread";
+            : note
+              ? agentName
+              : e.kind === "user" && e.sender.kind === "cli"
+                ? "Command line"
+                : "Another thread";
       const text = "text" in e && typeof e.text === "string" ? e.text : "";
-      const title = !card && fold.title ? `${fold.title}: ` : "";
-      stackMeta.set(e.id, {
-        id: e.id,
-        name: other,
+      const title = fold.title ? `${fold.title}: ` : "";
+      // A pointer says all it has on the line; the opened row keeps the whole text.
+      const summary = pointer ?? `${title}${peerSummary(text)}`;
+      meta({
+        name: note ? "" : other,
+        ...(e.kind === "task" ? { work: other } : {}),
         avatar: peerSlug
           ? { slug: peerSlug, name: peer?.name ?? peerSlug, avatar: peer?.avatar ?? null }
           : null,
-        ts: e.ts,
-        summary: `${title}${peerSummary(text)}`,
+        summary,
         failed: fold.tag === "failed",
-        starred: starred.has(`e:${e.id}`),
-        unread: isUnread,
       });
       return (
         <PeerLine
@@ -3287,8 +3460,10 @@ export function AgentChat({
               ? { slug: peerSlug, name: peer?.name ?? peerSlug, avatar: peer?.avatar ?? null }
               : null
           }
-          tag={card ? null : fold.tag}
-          summary={open ? "" : `${title}${peerSummary(text)}`}
+          tag={pointer ? null : fold.tag}
+          tagLabel={fold.tag === "note" ? copy.note : undefined}
+          solo={note}
+          summary={open ? "" : summary}
           ts={e.ts}
           starred={starred.has(`e:${e.id}`)}
           unread={open ? false : isUnread}
@@ -3299,7 +3474,7 @@ export function AgentChat({
     };
     if (fold && !opened.has(e.id)) {
       rows.push(foldLine(false));
-      memberAt.set(rows.length - 1, e.id);
+      member();
       continue;
     }
     if (e.kind === "user" && e.sender.kind === "agent") {
@@ -3319,6 +3494,7 @@ export function AgentChat({
           header={{
             title: `${ret ? (peer?.name ?? e.sender.slug) : copy.from(peer?.name ?? e.sender.slug)}${ret?.title ? ` · ${ret.title}` : ""}`,
             tone: "peer",
+            suffix: verdictSuffix ? `· ${verdictSuffix}` : undefined,
             lead: (
               <Avatar
                 slug={e.sender.slug}
@@ -3359,6 +3535,7 @@ export function AgentChat({
                 ? `→ ${peer?.name ?? e.peer}`
                 : `${peer?.name ?? e.peer}${e.title ? ` · ${e.title}` : ""}`,
             tone: "peer",
+            suffix: verdictSuffix ? `· ${verdictSuffix}` : undefined,
             lead:
               e.dir === "out" ? null : (
                 <Avatar
@@ -3444,28 +3621,48 @@ export function AgentChat({
       );
     } else if (e.kind === "task" && e.cardId) {
       // A worker's card: shown whether or not it is the task's newest entry (B-078).
-      const task = taskByRef.get(e.task);
-      const live = cardLive(e, task);
+      const waitsHere = cardLive(e, task);
       const thread = task?.threadId ?? e.thread;
+      if (tier === "activity") meta({ work: e.title, summary: e.text ?? e.title });
       rows.push(
         <CardAsk
           key={e.id}
           entry={e}
           task={task}
-          live={live}
-          expanded={live && (cardOpen[e.id] ?? e.id === newestLiveCard)}
+          live={waitsHere}
+          expanded={waitsHere && (cardOpen[e.id] ?? e.id === newestLiveCard)}
           onToggle={() =>
             setCardOpen((m) => ({ ...m, [e.id]: !(m[e.id] ?? e.id === newestLiveCard) }))
           }
           onOpen={() => open(e.task, e.title, thread)}
         />,
       );
+    } else if (e.kind === "task" && e.choice && userDecided(e.choice)) {
+      // AGT-556 (D5.2): a question the user answered is one line: their decision.
+      const thread = task?.threadId ?? e.thread;
+      rows.push(
+        <DecisionLine
+          key={e.id}
+          slug={slug}
+          entry={e}
+          choice={e.choice}
+          labels={copy.choice}
+          onOpen={thread ? () => open(e.task, e.title, thread) : undefined}
+          onError={(text) => say(text)}
+        />,
+      );
     } else if (e.kind === "task") {
-      const task = taskByRef.get(e.task);
-      const latest = latestOfTask.get(e.task) === e.id;
-      // Yellow only while the task still waits on this card (B-044).
-      const live = needsCardLive(e, task, latestOfTask.get(e.task) ?? null);
-      if (isMessageTask(e)) {
+      if (tier === "activity" && e.event === "needs_you" && isMessageTask(e)) {
+        // A question or step of work the user did not ask for: a quiet line.
+        meta({ work: e.title, summary: peerSummary(e.text ?? "") });
+        rows.push(
+          <QuestionLine
+            key={e.id}
+            entry={e}
+            onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
+          />,
+        );
+      } else if (isMessageTask(e)) {
         const suffix =
           e.event === "review"
             ? latest && e.ts > lastUserTs
@@ -3493,7 +3690,9 @@ export function AgentChat({
         const header: MessageHeaderProps = {
           title: link ? `↗ ${link.title}` : e.title,
           tone: live ? "warning" : "work",
-          suffix: suffix.trim() || undefined,
+          suffix:
+            [suffix.trim(), verdictSuffix ? `· ${verdictSuffix}` : ""].filter(Boolean).join(" ") ||
+            undefined,
           failed: e.event === "failed",
           // AGT-501: the model and matter on hover or a tap, never as a line.
           details: link
@@ -3580,16 +3779,31 @@ export function AgentChat({
             onReply={() => replyTo(e)}
           />
         );
+        // AGT-448 (D-070): the desk's reply carries this result; the card is one line.
+        // AGT-556 (D6): so is a result, review or failure that is not the user's.
+        const line = oneLineResult(e);
+        if (line && tier === "activity")
+          meta({
+            name: e.returnedTo ?? "",
+            work: e.title,
+            summary: peerSummary(e.text ?? ""),
+            failed: e.event === "failed",
+          });
         rows.push(
-          // AGT-448 (D-070): the desk's reply carries this result; the card is one line.
-          (e.event === "result" || e.event === "review") &&
-            (e.compact === "pending" || e.compact === "on") ? (
+          line ? (
             <CompactResult
               key={e.id}
               entry={e}
               boardCard={task?.boardCard}
               unread={isUnread}
+              latest={latest}
+              suffix={verdictSuffix}
               onOpen={thread ? () => open(e.task, e.title, thread) : undefined}
+              onRetry={
+                canManage && e.event === "failed"
+                  ? () => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))
+                  : undefined
+              }
             >
               {message}
             </CompactResult>
@@ -3600,6 +3814,8 @@ export function AgentChat({
       } else if (e.event === "needs_you" && (e.settled || e.askedOf)) {
         // B-142: a question that went to the asking agent, or is settled: one
         // quiet line, shown wherever it sits (not only as the task's newest).
+        if (tier === "activity")
+          meta({ name: e.askedOf ?? "", work: e.title, summary: peerSummary(e.text ?? "") });
         rows.push(
           <QuestionLine
             key={e.id}
@@ -3608,19 +3824,14 @@ export function AgentChat({
           />,
         );
       } else if (latest && e.event !== "closed") {
+        if (tier === "activity")
+          meta({ work: e.link?.title ?? e.title, summary: e.text ?? e.event });
         rows.push(
           <StatusLine
             key={e.id}
             entry={e}
             task={task}
             live={live}
-            onStop={async () => {
-              let after: string | null = null;
-              const ok = await act(async () => {
-                after = (await rpc.call("tasks.stop", { slug, task: e.task })).state;
-              });
-              return ok ? after : null;
-            }}
             onRetry={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
             onTakeBack={() => void act(() => rpc.call("tasks.takeBack", { slug, task: e.task }))}
@@ -3632,8 +3843,16 @@ export function AgentChat({
       // A settled system line (an approval already answered, a turn the user
       // stopped) is noise in the agent chat: only lines that still
       // ask for something, or report an error, show.
-      if (!e.settled && !(e.level === "info" && e.text === "The agent was stopped."))
-        rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
+      // AGT-556: one that only informs is activity; an error or a pending
+      // action stays in sight (lib/chatTier.ts hides the settled ones).
+      if (tier === "activity") {
+        meta({ summary: e.text });
+        rows.push(
+          <div key={e.id} data-entry={e.id}>
+            <Notice entry={e} onAction={onNotice} />
+          </div>,
+        );
+      } else rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
     }
     const pending = waiting.find(
       (i) => i.entryId === e.id && i.type !== "choice" && i.type !== "step",
@@ -3654,7 +3873,13 @@ export function AgentChat({
         </button>,
       );
     // AGT-496: a question with answer buttons, under the message that asks it.
-    if ((e.kind === "agent" || e.kind === "task") && e.choice) {
+    // AGT-556 (D5.2): a task's question the user decided is the decision line
+    // above; one settled without them is a quiet line that says how it ended.
+    if (
+      (e.kind === "agent" || e.kind === "task") &&
+      e.choice &&
+      !(e.kind === "task" && (userDecided(e.choice) || tier === "activity"))
+    ) {
       rows.push(
         <ChoiceCard
           key={`${e.id}:choice`}
@@ -3667,10 +3892,8 @@ export function AgentChat({
         />,
       );
     }
-    if (fold && rows.length > foldStart) {
-      rows.push(foldLine(true, rows.splice(foldStart)));
-      memberAt.set(rows.length - 1, e.id);
-    }
+    if (fold && rows.length > foldStart) rows.push(foldLine(true, rows.splice(foldStart)));
+    member();
   }
   // B-206: two or more messages between agents in a row fold into one stack.
   // Rows that render nothing are not items, so they never break a run.
@@ -3832,6 +4055,13 @@ export function AgentChat({
             items={running}
             onResize={keepEndOnTray}
             onOpen={(i) => open(i.ref, i.title, i.threadId)}
+            onStop={async (i) => {
+              let after: string | null = null;
+              const ok = await act(async () => {
+                after = (await rpc.call("tasks.stop", { slug, task: i.ref })).state;
+              });
+              return ok ? after : null;
+            }}
           />
           {win || toEnd || showNewBelow || (jump && liveCount > 0) ? (
             <nav
