@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
-import { fixtureClassifier, fixtureTrigger, tgArchive } from "./probe-fixtures.ts";
+import { fastSql, fixtureClassifier, fixtureTrigger, tgArchive } from "./probe-fixtures.ts";
+import { readTgTexts } from "./probe-sources.ts";
 import {
   loadProbes,
   type ProbeArgs,
@@ -108,7 +109,7 @@ async function setup() {
     await probeRunSettled(f.rt, slug, task);
   };
   const live = tgLivePath(tg.path);
-  const push = async (text: string, at: number) => {
+  const push = async (text: string, at: number, extra: Record<string, unknown> = {}) => {
     const companion = parseLiveLines(text).map(({ chat, msg, at }) =>
       JSON.stringify({
         rowid: msg,
@@ -117,7 +118,9 @@ async function setup() {
         at: iso(at),
         from: "fixture",
         out: false,
+        media: "",
         text: "Synthetic evidence",
+        ...extra,
       }),
     );
     if (companion.length)
@@ -223,6 +226,59 @@ describe("live stream", () => {
     expect((await probeOf(f.rt)).cursor[`tg:${f.tg.path}:100`]).toBe("2");
   });
 
+  test("AGT-560: a file's type reaches the decision maker from the live row as from the archive, once", async () => {
+    const f = await watching();
+    f.tg.db.run("ALTER TABLE messages ADD COLUMN media_type TEXT");
+    const prompts: string[] = [];
+    const answer = f.rt.classify;
+    f.rt.classify = async (...args) => {
+      prompts.push(args[1]);
+      return (answer as NonNullable<typeof answer>)(...args);
+    };
+    const archive = async (msg: number, at: number, media: string, text: string, seen: number) => {
+      f.tg.add(100, msg, at, 0, text);
+      f.tg.db.run("UPDATE messages SET media_type = ? WHERE message_id = ?", [media, msg]);
+      await f.tg.touch(seen);
+    };
+    const last = () =>
+      prompts
+        .at(-1)
+        ?.split("\n")
+        .find((x) => x.startsWith("m1 |")) ?? "";
+    const cases = [
+      { media: "photo", text: "", want: "[attachment: photo]" },
+      { media: "document", text: "my caption", want: "[attachment: document] my caption" },
+    ];
+    let at = T0 + 2 * MINUTE;
+    for (const [i, c] of cases.entries()) {
+      const msg = 2 + i;
+      await f.push(line(900 + i, 100, msg, at - 110_000), at, { media: c.media, text: c.text });
+      await sweepProbes(f.rt, at + 20_000);
+      expect(f.spawned).toHaveLength(i + 1);
+      expect(last()).toContain(c.want);
+      await finish(f.rt, runs(f.rt)[i] as Task);
+      // The snapshot brings the same message: no second decision and no second run.
+      await archive(msg, at - 110_000, c.media, c.text, at + 19 * MINUTE);
+      await sweepProbes(f.rt, at + 20 * MINUTE);
+      expect([prompts.length, f.spawned.length]).toEqual([i + 1, i + 1]);
+      const [row] = await readTgTexts(
+        { kind: "tg-archive", path: f.tg.path, chatIds: ["100"], staleMinutes: 30 },
+        [`100|${msg}`],
+        fastSql(),
+      );
+      expect(row?.text.trim()).toBe(c.want);
+      at += 40 * MINUTE;
+    }
+    // A row of the old writer, caption or not, waits for the archive and gets its label there.
+    await f.push(line(910, 100, 4, at - 110_000), at, { media: undefined, text: "old caption" });
+    await sweepProbes(f.rt, at + 20_000);
+    expect(prompts).toHaveLength(2);
+    await archive(4, at - 110_000, "document", "old caption", at + 2 * MINUTE);
+    await sweepProbes(f.rt, at + 20 * MINUTE);
+    expect(prompts).toHaveLength(3);
+    expect(last()).toContain("[attachment: document] old caption");
+  });
+
   test("a forged huge message_id never moves the cursor; real messages later still wake", async () => {
     const f = await watching();
     await f.push(line(901, 100, 999999999, T0 + 10_000), T0 + 2 * MINUTE);
@@ -296,6 +352,7 @@ test("live text only matches known IDs and timestamps for this account", () => {
     at,
     from: "sender",
     out: false,
+    media: "",
     text: "Synthetic evidence",
   };
   const expected = new Map([["100|9", Date.parse(at)]]);
@@ -309,4 +366,16 @@ test("live text only matches known IDs and timestamps for this account", () => {
     .join("\n");
   expect([...parseLiveTexts(`${rows}\n{partial`, expected)]).toEqual([["100|9", row]]);
   expect(parseLiveTexts(JSON.stringify(row), new Map()).size).toBe(0);
+  // AGT-560: an empty text passes with or without a type; no `media` key or a bad one never does.
+  const { media: _, ...old } = row;
+  for (const item of [
+    { ...row, text: "" },
+    { ...row, media: "photo", text: "" },
+  ])
+    expect(parseLiveTexts(JSON.stringify(item), expected).get("100|9")).toEqual(item);
+  for (const bad of [
+    old,
+    ...["none", "a b", "photo\n", null, 1].map((media) => ({ ...row, media })),
+  ])
+    expect(parseLiveTexts(`${JSON.stringify(bad)}\n{}`, expected).size).toBe(0);
 });

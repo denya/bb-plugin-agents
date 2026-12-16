@@ -18,6 +18,7 @@ import { basename, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { INBOX_BATCH, INBOX_BATCH_CHARS, INBOX_NAME, INBOX_TEXT_MAX, readInbox } from "./inbox.ts";
 import type { ProbeMessage } from "./probe-queue.ts";
+import { tgText } from "./tgLive.ts";
 
 /** A WhatsApp MCP message store (messages.db), watched chats by JID. */
 export interface WaSource {
@@ -1165,15 +1166,12 @@ export async function readTgTexts(
       },
     );
     for (const r of rows) {
-      const media = String(r.media_type ?? "");
-      const prefix =
-        /^[\w-]{1,32}$/.test(media) && media !== "none" ? `[attachment: ${media}] ` : "";
       out.push({
         id: `${r.chat_id}|${r.message_id}`,
         chat: String(r.chat_title ?? ""),
         from: String(r.sender_name ?? ""),
         at: String(r.message_date ?? ""),
-        text: prefix + String(r.t ?? ""),
+        text: tgText(r.media_type, String(r.t ?? "")),
         out: Number(r.o ?? 0) === 1,
       });
     }

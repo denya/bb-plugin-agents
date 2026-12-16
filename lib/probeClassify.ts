@@ -33,7 +33,7 @@ import {
 import type { ClassRecord, Probe, ProbesJson } from "./probes.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
-import { readTgLiveTexts } from "./tgLive.ts";
+import { readTgLiveTexts, tgText } from "./tgLive.ts";
 import type { PromptOutcome } from "./verify.ts";
 
 export type Classify = (
@@ -324,7 +324,7 @@ export async function classifyBatch(
           chat: row.chat,
           from: row.from,
           at: row.at,
-          text: row.text,
+          text: tgText(row.media, row.text),
           out: row.out,
         });
     }

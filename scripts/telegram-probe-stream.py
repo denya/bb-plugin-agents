@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import sqlite3
@@ -19,8 +20,11 @@ FILE_LIMIT = 5 * 1024 * 1024
 FLAGS = (select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_RENAME |
          select.KQ_NOTE_DELETE | select.KQ_NOTE_ATTRIB) if hasattr(select, "kqueue") else 0
 QUERY = """SELECT id, chat_id, message_id, message_date, sender_name, is_outgoing, message_text,
-                  chat_type = 'dm'
+                  chat_type = 'dm', media_type
            FROM messages WHERE id > ? ORDER BY id LIMIT 200"""
+NO_MEDIA_QUERY = QUERY.replace(", media_type", ", ''")
+# AGT-560: the same rule as tgMedia in lib/tgLive.ts.
+MEDIA = re.compile(r"[A-Za-z0-9_-]{1,32}")
 # AGT-509: the plugin writes the watch list next to the archive copy.
 WATCH_FILE = "live-watch.json"
 WATCH_LIMIT = 256 * 1024
@@ -52,14 +56,29 @@ def publish(value):
     print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 
+def media_kind(value):
+    """The attachment type, or "" for a message without one."""
+    return value if isinstance(value, str) and value != "none" and MEDIA.fullmatch(value) else ""
+
+
+def next_rows(conn, mark):
+    try:
+        return conn.execute(QUERY, (mark,)).fetchall()
+    except sqlite3.OperationalError as error:
+        # An archive without the column still streams, with no attachment types.
+        if not re.search(r"no such column: .*media_type", str(error), re.IGNORECASE):
+            raise
+        return conn.execute(NO_MEDIA_QUERY, (mark,)).fetchall()
+
+
 def committed_rows(db, mark, watched):
     floor = datetime.now(timezone.utc) - timedelta(hours=24)
     with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
         while True:
-            rows = conn.execute(QUERY, (mark,)).fetchall()
+            rows = next_rows(conn, mark)
             if not rows:
                 return mark
-            for rowid, chat, msg, date, sender, outgoing, text, private in rows:
+            for rowid, chat, msg, date, sender, outgoing, text, private, media in rows:
                 mark = rowid
                 if not watched.wants(chat, private):
                     continue
@@ -73,7 +92,8 @@ def committed_rows(db, mark, watched):
                     continue
                 publish({"rowid": str(rowid), "chat": str(chat), "msg": str(msg),
                          "at": at.isoformat(), "from": (sender or "")[:200],
-                         "out": bool(outgoing), "dm": bool(private), "text": (text or "")[:4000]})
+                         "out": bool(outgoing), "dm": bool(private), "media": media_kind(media),
+                         "text": (text or "")[:4000]})
             publish({"head": mark})
 
 
@@ -170,10 +190,12 @@ def rotate(path):
 
 
 def write_row(folder, row, watched):
-    fields = ("rowid", "chat", "msg", "at", "from", "out", "dm", "text")
+    fields = ("rowid", "chat", "msg", "at", "from", "out", "dm", "media", "text")
     if set(row) != set(fields):
         return
     if not all(isinstance(row[k], str) for k in fields if k not in ("out", "dm")):
+        return
+    if row["media"] != media_kind(row["media"]):
         return
     if type(row["out"]) is not bool or type(row["dm"]) is not bool:
         return
