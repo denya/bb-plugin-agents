@@ -202,6 +202,7 @@ export function ChoiceCard({
   choice,
   labels,
   showQuestion,
+  inThread = false,
   onOther,
   onError,
 }: {
@@ -210,6 +211,8 @@ export function ChoiceCard({
   labels: Labels;
   /** The entry above does not show the question text itself. */
   showQuestion: boolean;
+  /** AGT-557: over the thread itself, whose message box takes any other answer. */
+  inThread?: boolean;
   /** «Other…»: a typed reply to this card (a desk's own card). */
   onOther: () => void;
   onError: (text: string) => void;
@@ -328,7 +331,7 @@ export function ChoiceCard({
                   {approvalLabel(o.label)}
                 </Button>
               ))}
-              {field ? null : (
+              {field || inThread ? null : (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -339,7 +342,7 @@ export function ChoiceCard({
                   {choice.options.length ? labels.other : labels.reply}
                 </Button>
               )}
-              {later ? null : (
+              {later || inThread ? null : (
                 <Button
                   size="sm"
                   variant="ghost"

@@ -295,6 +295,7 @@ function WorkHead({
             choice={head.ask.choice}
             labels={chatLabels(head.language).choice}
             showQuestion={false}
+            inThread
             onOther={() => undefined}
             onError={setError}
           />

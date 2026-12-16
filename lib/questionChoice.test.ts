@@ -18,13 +18,17 @@ const HUB = "sandbox-hub";
 const BUILDER = "sandbox-forge";
 
 async function world() {
-  const sends: Array<{ threadId: string; text: string }> = [];
+  const sends: Array<{ threadId: string; text: string; shown?: string | undefined }> = [];
   const { rt } = await fakeRuntime({
     get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
     storageLocation: async () => ({ storageRootPath: "/nowhere" }),
     send: async (a: Record<string, unknown>) => {
       const items = a.input as Array<{ text?: string }>;
-      sends.push({ threadId: String(a.threadId), text: items.map((i) => i.text ?? "").join("\n") });
+      sends.push({
+        threadId: String(a.threadId),
+        text: items.map((i) => i.text ?? "").join("\n"),
+        shown: items.at(-1)?.text,
+      });
       return { delivery: "sent", messageSequence: sends.length };
     },
     interactions: { list: async () => [] },
@@ -232,6 +236,8 @@ test("own worker's question with OPTIONS: buttons on its card; a tap goes to the
       "«Yes» — tapped in the chat as the answer to: «Publish the fix to GitHub?»",
     );
     expect(sent?.text).toContain("This approves exactly: «publish the test fix to public GitHub»");
+    // AGT-557: its thread shows the answer and what it approves, not the line around them.
+    expect(sent?.shown).toBe("Yes\n\npublish the test fix to public GitHub");
     const after = w.rt.store.entry(BUILDER, q.id) as TaskEntry;
     expect(after.settled?.how).toBe("answered");
     // The tap's own delivery settled it: the card keeps «chosen».
