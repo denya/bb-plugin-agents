@@ -72,6 +72,8 @@ request, and a super delegate's request, count as the user's message here too
 | `routinesPerAgent` | `12` |
 | `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — the all-agents budget is never below 10 runs per non-archived agent |
 | `ownerName` | empty — your name, given once to every front desk; empty means "the user" |
+| `threadRules` | empty — «Which work gets its own thread»: your rules in your own words, for every agent. Work they cover gets a lasting thread in BB's list; an agent's own notes win. Empty: only when you ask. The number of messages about a piece of work never shows its thread |
+| `threadSection` | `Agents` — BB's sidebar section for the lasting threads agents put in the list; created when missing, empty means no section |
 | `workerMemoryHint` | empty — memory-skill line for workers and routine runs (see below) |
 | `hindsightEnabled` | `false` |
 | `hindsightUrl` / `hindsightBank` / `hindsightWriter` | empty / empty / `bb-agents` |

@@ -29,9 +29,9 @@ export async function ensureSidebarSection(
   }
   try {
     return await pending;
-  } catch (error) {
+  } finally {
+    // Only calls at the same time share an answer: the user may delete or rename it later.
     if (sections.get(name) === pending) sections.delete(name);
-    throw error;
   }
 }
 

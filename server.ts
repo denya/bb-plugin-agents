@@ -387,6 +387,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       description: 'Agents learn it once. Empty: they call you "the user".',
       default: "",
     },
+    // AGT-557: no counter and no list of kinds in the code: the user's words decide.
+    threadRules: {
+      type: "string",
+      label: "Which work gets its own thread",
+      description:
+        "Your rules, in your own words, for every agent: work they cover gets a lasting thread in BB's list. For example \"Every trip gets its own thread.\" An agent's own notes win over this. Empty: only when you ask for it.",
+      experimental_multiline: true,
+      default: "",
+    },
+    threadSection: {
+      type: "string",
+      label: "BB section for agents' lasting threads",
+      description:
+        "A thread an agent puts in BB's list goes into this sidebar section; it is created when missing. A thread you move stays where you put it. Empty: no section.",
+      default: "Agents",
+    },
     workerMemoryHint: {
       type: "string",
       label: "Memory skill line for workers (optional)",
@@ -659,6 +675,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     sinkAgent: String(v.sinkAgent ?? "").trim(),
     superDelegatesForNew: String(v.superDelegatesForNew ?? "").trim(),
     ownerName: String(v.ownerName ?? "").trim(),
+    threadRules: String(v.threadRules ?? "").trim(),
+    threadSection: String(v.threadSection ?? "Agents").trim(),
     workerMemoryHint: String(v.workerMemoryHint ?? "").trim(),
     routineRunFile: v.routineRunFile !== false,
     routineTimezone: String(v.routineTimezone ?? ""),
@@ -874,6 +892,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       bb.log.warn("agentsRoot changed; reload the plugin to use the new folder");
     }
     const ownerChanged = updated.ownerName !== rt.settings.ownerName;
+    const rulesChanged = updated.threadRules !== rt.settings.threadRules;
     const limitsChanged =
       updated.maxWorkers !== rt.settings.maxWorkers ||
       updated.maxWorkersByAgent !== rt.settings.maxWorkersByAgent;
@@ -885,7 +904,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // A raised worker limit starts queued work now, not at the next reconcile.
     if (limitsChanged) void rt.drainAll();
     // AGT-437: the worker model is in the per-turn state, not the seed.
-    if (memoryChanged || ownerChanged) reseedAll();
+    if (memoryChanged || ownerChanged || rulesChanged) reseedAll();
     bb.rpc.experimental_invalidateAll();
   });
 
@@ -1095,7 +1114,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(120)
         .optional()
         .describe(
-          "The lasting subject this work is about (a client, person, case or project) the user may come back to, e.g. «Ivanov NIE». Work naming a known matter goes on in that matter's own thread, however long ago it was. One-off work gets none",
+          "The subject this work is about, when the user may come back to it, e.g. «Kitchen renovation». Work naming a known matter goes on in that matter's own thread with its context, however long ago it was. That thread stays out of the user's BB list unless `keep` is passed. One-off work gets none",
+        ),
+      keep: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe(
+          "Puts this work's thread in the user's BB list for good. Only when the user asks for a lasting thread now, or their own rules (the setting «Which work gets its own thread», your notes) cover this work; never because it came up again. The value is the reason in their words, e.g. «every trip gets its own thread»",
         ),
       section: z
         .string()
@@ -1160,6 +1187,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe(
           "BB sidebar section, id (sec_…) or exact name: moves the work's thread there and makes it visible. Errors if no such section",
+        ),
+      keep: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe(
+          "Puts the work's thread in the user's BB list for good. Only when the user asks for a lasting thread now, or their own rules (the setting «Which work gets its own thread», your notes) cover this work; never because it came up again. The value is the reason in their words, e.g. «every trip gets its own thread»",
         ),
       chain: z
         .boolean()

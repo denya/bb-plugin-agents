@@ -1089,6 +1089,7 @@ export class Runtime {
         projectName: (id) => this.projectName(id),
         ownerName: this.settings.ownerName,
         sharedMemory: this.memoryOn(slug),
+        threadRules: this.settings.threadRules,
         skills: record.agent.skills ?? [],
       }),
     );
@@ -7577,10 +7578,14 @@ export class Runtime {
     } catch (err) {
       this.bb.log.warn(`threads.get after spawn failed: ${errMessage(err)}`);
     }
-    if (task.matter?.prev?.length && task.matter.uses >= 2 && isOpenMatter(task))
-      await showMatterThread(this, slug, task, "successor").catch((err) =>
-        this.bb.log.warn(`show matter thread ${threadId}: ${errMessage(err)}`),
-      );
+    // AGT-557: shown for the user's reason, or because the thread it replaces was shown.
+    if (isOpenMatter(task) && (task.matter.keep || task.matter.reshow))
+      await showMatterThread(
+        this,
+        slug,
+        task,
+        task.matter.prev?.length ? "successor" : undefined,
+      ).catch((err) => this.bb.log.warn(`show matter thread ${threadId}: ${errMessage(err)}`));
     await this.store.saveTasks(slug);
     if (task.state === "running") await this.confirmReplacement(slug, task);
     // The card for a task that started directly was written by the start tool.

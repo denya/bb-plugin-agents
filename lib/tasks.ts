@@ -73,12 +73,16 @@ import {
   findMatter,
   hideMatterThread,
   isOpenMatter,
+  keepMatter,
+  keepNote,
   lastClosedMatter,
   matterApplies,
   matterKey,
   promoteToMatter,
+  replaceMatterThread,
   type SuccessorWhy,
   showMatterThread,
+  shownElsewhere,
   successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
@@ -230,6 +234,8 @@ export interface StartArgs {
   strictModel?: boolean | undefined;
   /** B-168: the lasting matter (client, person, case, project) this work is about. */
   matter?: string | undefined;
+  /** AGT-557: why this work's thread stands in the user's BB list, in their words. */
+  keep?: string | undefined;
   /** A standing order to go on item after item (lib/chain.ts). */
   chain?: boolean | undefined;
   /** B-148: a second model checks the result before the card. */
@@ -953,6 +959,36 @@ export async function startTask(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
+  if (!args.keep?.trim()) return startTaskInner(rt, slug, args);
+  const tasks = rt.store.require(slug).tasks.tasks;
+  const title = args.matter?.trim() || args.title;
+  const key = matterKey(title);
+  const known = key ? findMatter(tasks, key) : null;
+  const before = known && { ...known.matter };
+  // One subject, one thread in BB's list: another agent's shown thread goes on there.
+  const other = known || !key || args.separate ? null : shownElsewhere(rt, slug, key);
+  // That agent asked for this work itself: it runs, but no second thread is shown.
+  const asked = other && exchangeOfTurn(rt, slug)?.chain.includes(other.slug);
+  if (other && !asked)
+    throw new Error(
+      `Refused: «${other.title}» already has its thread with the agent «${other.name}». Pass this on with agents_ask to «${other.name}», so it goes on there; or start with separate: true if this is different work.`,
+    );
+  const out = await startTaskInner(rt, slug, {
+    ...args,
+    matter: title,
+    keep: other ? undefined : args.keep,
+  });
+  const note = other
+    ? `«${other.title}» already has its thread with «${other.name}»; this work stays out of BB's list.`
+    : keepNote(rt.store.task(slug, out.ref) ?? null, before ?? undefined);
+  return note ? { ...out, note: [out.note, note].filter(Boolean).join(" ") } : out;
+}
+
+async function startTaskInner(
+  rt: Runtime,
+  slug: string,
+  args: StartArgs,
+): Promise<{ ref: string; state: string; note?: string }> {
   const ctx = workerHandoffContext(rt, slug);
   requireWorkInstruction(args.brief, ctx);
   // AGT-133: no new work under the emergency pause.
@@ -1080,6 +1116,7 @@ export async function startTask(
               }
             : {}),
           matterUse: true,
+          ...(args.keep ? { keep: args.keep } : {}),
           context: ctx,
           ...(boardCard ? { card: boardCard } : {}),
         });
@@ -1298,6 +1335,7 @@ export async function startTask(
     finishedAt: null,
     closedAt: null,
   };
+  if (args.keep) keepMatter(task, args.keep);
   // Owner 02.12: one at a time is fine, ten in the queue is not. The same work
   // already waiting or running is not queued twice, and the queue is capped.
   const same = (b: string) => b.replace(/\.\/work-[\w-]+\//g, "");
@@ -1621,10 +1659,7 @@ async function stageWorkerContinuation(
       projectId: task.projectId,
       environmentId: task.routine || task.fromRoutine ? null : task.environmentId,
     };
-    if (task.matter) {
-      task.matter.prev = [...(task.matter.prev ?? []), old];
-      task.matter.shown = false;
-    }
+    if (task.matter) replaceMatterThread(task.matter, old);
     applyWorkerChoice(task, choice, override);
     task.revision += 1;
     task.startedAt = null;
@@ -1742,6 +1777,8 @@ async function tellTaskInner(
      * use's own; nothing granted for an earlier use carries over.
      */
     matterUse?: boolean | undefined;
+    /** AGT-557: why this work's thread stands in the user's BB list. */
+    keep?: string | undefined;
     context?: HandoffContext | undefined;
     card?: string | undefined;
     /** true: a standing order to go on item after item; false: ends it (lib/chain.ts). */
@@ -1894,6 +1931,7 @@ async function tellTaskInner(
       args.matterUse,
       args.section,
       card,
+      ...(args.keep ? [args.keep] : []),
     ]),
   );
   const pending = task.pendingTell;
@@ -1941,6 +1979,11 @@ async function tellTaskInner(
       await showInSection(rt.sdk, task.threadId, section);
     task.section = section;
   }
+  // AGT-557: like a section, the place in BB's list does not wait for the delivery.
+  if (args.keep && keepMatter(task, args.keep))
+    await showMatterThread(rt, slug, task).catch((e) =>
+      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
+    );
   const records = rt.attachmentRecords(slug);
   const unknownFiles = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknownFiles.length)
@@ -2228,11 +2271,8 @@ async function tellTaskInner(
   rememberTellTurn(task, delivery, tellTurn, priorTell);
   setChain();
   rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
+  // AGT-557: its record and context stay; a second message shows nothing in BB's list.
   if (promote) promoteToMatter(task);
-  if (task.matter && task.matter.uses >= 2)
-    await showMatterThread(rt, slug, task).catch((e) =>
-      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
-    );
   rememberFollowup(task, followup);
   // AGT-370: a queued follow-up is visible on the work's line, read from BB's queue.
   if (args.mode === "queue") await settleQueuedTells(rt, slug, task, false);
@@ -3556,7 +3596,7 @@ export async function remember(
   };
 }
 
-/** B-168: «Keep as thread» / «Hide» on a matter's card. Inside the agent queue. */
+/** «Show in BB» / «Hide from BB» in the Threads tab (AGT-557). Inside the agent queue. */
 export async function setMatterThread(
   rt: Runtime,
   slug: string,
@@ -3567,9 +3607,8 @@ export async function setMatterThread(
   if (!task.threadId) throw new Error("That work has no thread yet.");
   if (task.matter?.closedAt) throw new Error("That matter is archived.");
   if (keep) {
-    if (!task.matter && !promoteToMatter(task))
-      throw new Error("Only work about a matter can be kept as a thread.");
-    if (task.matter && task.matter.uses < 2) task.matter.uses = Math.max(task.matter.uses, 1);
+    if (!task.matter?.keep && !keepMatter(task, "you chose «Show in BB»"))
+      throw new Error("This work cannot have its own thread in BB's list.");
     await showMatterThread(rt, slug, task, "keep");
   } else {
     if (!task.matter) throw new Error("That work is not kept as a thread.");
@@ -3793,10 +3832,10 @@ async function startSuccessor(
       .catch((e) => rt.bb.log.warn(`hide old matter thread ${old}: ${String(e)}`));
   rt.roles.delete(old);
   const exchange = exchangeOfTurn(rt, slug);
-  task.matter.prev = [...(task.matter.prev ?? []), old];
+  replaceMatterThread(task.matter, old);
   task.matter.uses += 1;
   task.matter.lastUseAt = new Date().toISOString();
-  task.matter.shown = false;
+  if (args.keep) keepMatter(task, args.keep);
   task.authorised = [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))];
   task.turn = record.agent.frontDesk.turnEntryId ?? null;
   delete task.tellTurn;

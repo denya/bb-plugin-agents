@@ -405,8 +405,12 @@ export interface TaskMatter {
   filesMissing?: boolean;
   /** Earlier thread ids of this matter, oldest first (successors). */
   prev?: string[];
-  /** Its thread is shown in the sidebar (use 2 or «Keep as thread»). */
+  /** Its thread is shown in the sidebar (a `keep` reason or «Show in BB»). */
   shown?: boolean;
+  /** AGT-557: why the user has this thread in BB's list, in their own words. */
+  keep?: string;
+  /** AGT-557: its thread was shown when a new one replaced it: the new one is shown too. */
+  reshow?: true;
   /** The owner hid it: later uses keep it hidden. */
   hidden?: boolean;
 }
@@ -986,6 +990,10 @@ export interface Settings {
   superDelegatesForNew: string;
   /** Optional: the user's name, given once in the front-desk seed. Empty: "the user". */
   ownerName: string;
+  /** AGT-557: the user's own rules for which work gets its own thread in BB's list ("" = only when asked). */
+  threadRules: string;
+  /** AGT-557: BB's sidebar section for the threads the plugin shows by itself ("" = none). */
+  threadSection: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */
   workerMemoryHint: string;
   /**

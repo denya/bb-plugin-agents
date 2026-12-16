@@ -18,7 +18,7 @@ import { emptyRoutesFile } from "./store.ts";
 import type { PendingRoute } from "./types.ts";
 
 const TITLES = [
-  { id: "thr_vnz", title: "ВНЖ · Иванов" },
+  { id: "thr_trip", title: "Поездка · Иванов" },
   { id: "thr_prod", title: "Иванов — продление" },
   { id: "thr_bar", title: "Продажа бара" },
   { id: "thr_k14", title: "Кейс 14 — резиденция" },
@@ -60,9 +60,9 @@ test("one title sends without a question and teaches nothing", () => {
 
 test("two titles hold the name, so the agent asks", () => {
   const d = decide(
-    base({ threadId: "thr_vnz", key: "иванов", turn: turn("Пришли новые документы по Иванову") }),
+    base({ threadId: "thr_trip", key: "иванов", turn: turn("Пришли новые документы по Иванову") }),
   );
-  expect(d).toEqual({ ask: true, candidates: ["thr_vnz", "thr_prod"] });
+  expect(d).toEqual({ ask: true, candidates: ["thr_trip", "thr_prod"] });
 });
 
 test("keys, confirmations and replies", () => {
@@ -72,7 +72,7 @@ test("keys, confirmations and replies", () => {
   expect(keyProblem("док", "док по бару")).toMatch(/generic/);
   expect(keyProblem("документы", "документы по бару")).toMatch(/generic/);
   const pending: PendingRoute = {
-    candidates: ["thr_vnz", "thr_prod"],
+    candidates: ["thr_trip", "thr_prod"],
     key: "иванов",
     attachments: [],
     userText: text,
@@ -82,13 +82,13 @@ test("keys, confirmations and replies", () => {
   };
   // Same turn as the question: refused.
   expect(
-    decide(base({ threadId: "thr_vnz", confirmed: true, pending, turn: turn("первый") })),
+    decide(base({ threadId: "thr_trip", confirmed: true, pending, turn: turn("первый") })),
   ).toHaveProperty("refused");
   // From another agent's message (bb agents say): refused.
   expect(
     decide(
       base({
-        threadId: "thr_vnz",
+        threadId: "thr_trip",
         confirmed: true,
         pending,
         turn: turn("первый", { entryId: "c_000012", sender: "agent" }),
@@ -110,7 +110,7 @@ test("keys, confirmations and replies", () => {
     expect(
       decide(
         base({
-          threadId: "thr_vnz",
+          threadId: "thr_trip",
           confirmed: true,
           pending,
           turn: turn(answer, { entryId: "c_000012" }),
@@ -122,7 +122,7 @@ test("keys, confirmations and replies", () => {
   expect(
     decide(
       base({
-        threadId: "thr_vnz",
+        threadId: "thr_trip",
         confirmed: true,
         pending,
         turn: turn("первый", { entryId: "c_000012" }),
@@ -158,7 +158,12 @@ test("keys, confirmations and replies", () => {
 
   // A confirmed route for "иванов", then a second thread with the name: ask.
   const taught = emptyRoutesFile();
-  recordRoute(taught, { threadId: "thr_vnz", title: "ВНЖ · Иванов", key: "Иванов", teach: true });
+  recordRoute(taught, {
+    threadId: "thr_trip",
+    title: "Поездка · Иванов",
+    key: "Иванов",
+    teach: true,
+  });
   const alone = [
     TITLES[0] as { id: string; title: string },
     TITLES[2] as { id: string; title: string },
@@ -166,7 +171,7 @@ test("keys, confirmations and replies", () => {
   expect(
     decide(
       base({
-        threadId: "thr_vnz",
+        threadId: "thr_trip",
         key: "иванов",
         routes: taught.routes,
         titles: alone,
@@ -177,7 +182,7 @@ test("keys, confirmations and replies", () => {
   expect(
     decide(
       base({
-        threadId: "thr_vnz",
+        threadId: "thr_trip",
         key: "иванов",
         routes: taught.routes,
         turn: turn("По Иванову ещё договор"),

@@ -4,7 +4,9 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { outsideCircle } from "./circles.ts";
 import { httpStatus, isSandbox, type Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
 import { ensureSidebarSection, userPlacement } from "./sidebarSection.ts";
 import type { Task, TaskMatter } from "./types.ts";
 
@@ -39,13 +41,13 @@ export function matterApplies(kind: string, routine: boolean): boolean {
   return !routine && kind !== "judge" && kind !== "image";
 }
 
+/** AGT-557: one BB section for every thread the plugin shows by itself; "" = BB's own list. */
 function matterSectionName(rt: Runtime, slug: string): string | undefined {
-  const rec = rt.store.require(slug);
-  if (isSandbox(slug, rec) || !rec.agent.sectionId) return undefined;
-  return rt.store.sections.sections.find((s) => s.id === rec.agent.sectionId)?.name;
+  if (isSandbox(slug, rt.store.require(slug))) return undefined;
+  return rt.settings.threadSection || undefined;
 }
 
-/** AGT-380: put existing shown, unsectioned matters in their agent's section once. */
+/** AGT-380: put existing shown, unsectioned matters in the plugin's section once. */
 export async function backfillMatterSections(rt: Runtime): Promise<void> {
   const marker = join(rt.store.root, "matterSections.v1");
   try {
@@ -78,9 +80,10 @@ export async function backfillMatterSections(rt: Runtime): Promise<void> {
 }
 
 /**
- * B-168 §5: a matter's thread is shown in the sidebar under its title, out of
- * the front desk's subthreads, from its second use or by «Keep as thread».
- * A thread the owner hid stays hidden unless they keep it again.
+ * AGT-557: a matter's thread is shown in the sidebar under its title, out of the
+ * front desk's subthreads, only when the user wants it there: `keep` (their word
+ * now, or a rule of theirs) or «Show in BB». The number of uses shows nothing.
+ * A thread the owner hid stays hidden until they show it again.
  */
 export async function showMatterThread(
   rt: Runtime,
@@ -115,13 +118,14 @@ export async function showMatterThread(
   }
   m.shown = true;
   delete m.hidden;
+  delete m.reshow;
   return true;
 }
 
 /**
  * Where a matter's thread goes when the plugin shows it. A successor takes the
  * place of the thread it replaces, "Threads" (no section) included; the
- * agent's matter section only when that one was never shown or is gone.
+ * plugin's own section only when that one was never shown or is gone.
  */
 async function matterPlacement(
   rt: Runtime,
@@ -149,14 +153,65 @@ export async function hideMatterThread(rt: Runtime, task: Task): Promise<void> {
   await rt.sdk.threads.update({ threadId: task.threadId, visibility: "hidden" });
   m.hidden = true;
   m.shown = false;
+  delete m.reshow;
+}
+
+/** AGT-557: a new thread replaces this matter's one and takes its visibility over. */
+export function replaceMatterThread(m: TaskMatter, old: string): void {
+  m.prev = [...(m.prev ?? []), old];
+  if (m.shown) m.reshow = true;
+  m.shown = false;
+}
+
+const KEEP_MAX = 200;
+
+/** AGT-557: the user wants this work's thread in BB's list, and why. False when it cannot have one. */
+export function keepMatter(task: Task, why: string): boolean {
+  const reason = [...scrub(why).replace(/\s+/g, " ").trim()].slice(0, KEEP_MAX).join("");
+  if (!reason || (!task.matter && !promoteToMatter(task, undefined, true)) || !task.matter)
+    return false;
+  task.matter.keep = reason;
+  return true;
+}
+
+/** What the front desk learns after `keep`; "" when nothing changed for the user. */
+export function keepNote(task: Task | null, before: TaskMatter | undefined): string {
+  const m = task?.matter;
+  if (!m?.keep) return "This work cannot have its own thread in BB's list.";
+  if (m.hidden)
+    return `The user hid the thread «${m.title}»; it stays out of BB's list until they press «Show in BB» in this agent's Threads tab.`;
+  if (before?.keep || before?.shown) return "";
+  return `The thread «${m.title}» now stands in the user's BB list. Tell the user so in one line of your reply, with its name and the reason: ${m.keep}.`;
+}
+
+/** Another agent's open matter whose thread the user already has in BB's list. */
+export function shownElsewhere(
+  rt: Runtime,
+  slug: string,
+  key: string,
+): { slug: string; name: string; title: string } | null {
+  if (isSandbox(slug, rt.store.get(slug))) return null;
+  for (const other of rt.store.slugs()) {
+    const rec = rt.store.get(other);
+    if (other === slug || !rec || rec.agent.archivedAt || isSandbox(other, rec)) continue;
+    if (outsideCircle(rt, slug, other)) continue;
+    const m = findMatter(rec.tasks.tasks, key)?.matter;
+    if (m?.shown) return { slug: other, name: rec.agent.name, title: m.title };
+  }
+  return null;
 }
 
 /**
  * B-168 §5: a follow-up from a later user turn on finished unnamed work makes
- * it a matter (its title names it) at its second use.
+ * it a matter (its title names it), so its record and context stay. It shows
+ * nothing (AGT-557). `asked`: the user wants it kept, another agent's request too.
  */
-export function promoteToMatter(task: Task, now = new Date().toISOString()): boolean {
-  if (task.matter || task.route || task.routine || task.exchange) return false;
+export function promoteToMatter(
+  task: Task,
+  now = new Date().toISOString(),
+  asked = false,
+): boolean {
+  if (task.matter || task.route || task.routine || (task.exchange && !asked)) return false;
   if (!matterApplies(task.kind, false)) return false;
   const key = matterKey(task.title);
   if (!key) return false;
