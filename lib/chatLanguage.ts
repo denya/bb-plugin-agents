@@ -80,6 +80,9 @@ const CHAT_LABELS = {
     retry: "Повторить",
     quiet: "Нечего сообщить",
     requestReturned: "Запрос возвращён",
+    /** AGT-556: the agent's own note; a request that points at its card comment. */
+    note: "заметка",
+    cardRequest: "запрос",
     cardResult: {
       ok: "Готово",
       info: "Есть ответ",
@@ -128,6 +131,9 @@ const CHAT_LABELS = {
     retry: "Reintentar",
     quiet: "Nada que comunicar",
     requestReturned: "Solicitud devuelta",
+    /** AGT-556: the agent's own note; a request that points at its card comment. */
+    note: "nota",
+    cardRequest: "solicitud",
     cardResult: {
       ok: "Listo",
       info: "Hay una respuesta",
@@ -176,6 +182,9 @@ const CHAT_LABELS = {
     retry: "Retry",
     quiet: "nothing to report",
     requestReturned: "Request returned",
+    /** AGT-556: the agent's own note; a request that points at its card comment. */
+    note: "note",
+    cardRequest: "request",
     cardResult: {
       ok: "Done",
       info: "Response received",

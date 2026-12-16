@@ -13,6 +13,8 @@ export interface RunningItem {
   state: TaskView["state"];
   queued: number;
   queuedText: string | null;
+  /** B-146/B-147: why it was restarted or moved to another model (AGT-556: shown in the tray). */
+  note: string | null;
 }
 
 const LIVE: readonly TaskView["state"][] = ["running", "starting", "queued"];
@@ -31,6 +33,7 @@ export function runningItems(tasks: readonly TaskView[] | undefined): RunningIte
       state: t.state,
       queued: t.queued?.count ?? 0,
       queuedText: t.queued?.text ?? null,
+      note: t.recoveryNote ?? null,
     }));
 }
 

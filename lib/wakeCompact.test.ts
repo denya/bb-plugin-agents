@@ -67,9 +67,9 @@ async function setup(opts: { busy?: boolean } = {}) {
     return t;
   };
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
-  const result = (t: Task, text: string, status = "done") =>
+  const result = (t: Task, text: string, status = "done", turnId = "u1") =>
     onOutcome("s", t, {
-      turnId: "u1",
+      turnId,
       status: "completed",
       text: `STATUS: ${status}\n${text}`,
       error: null,
@@ -221,4 +221,42 @@ test("a linked wake is one public answer and both originals remain available", a
     "First finding.",
     "The confirmed finding includes the final total.",
   ]);
+});
+
+test("AGT-556: a pending card the task moved past shows in full at once, with no reload", async () => {
+  // A later revision wrote an entry before the wake settled the card.
+  const a = await setup();
+  const t = a.task();
+  await a.result(t, TABLE);
+  expect(a.card()?.compact).toBe("pending");
+  t.revision = 2;
+  await a.rt.taskEntry("s", t, "started", `${t.ref}:2:started`);
+  expect(a.card()?.compact).toBeNull();
+  expect(t.resultCard).toMatchObject({ revision: 1, compact: "full" });
+  // A late wake reply cannot fold it again.
+  await a.deskTurn("w1", "Item A is the largest at 1 351,75; B and C are small. Next: I file it.");
+  expect(a.card()?.compact).toBeNull();
+
+  // The next run's result takes the card; the first one is released, not left spinning.
+  const b = await setup();
+  const u = b.task();
+  await b.result(u, TABLE);
+  const first = b.card()?.id;
+  u.state = "running";
+  u.revision = 2;
+  await b.result(u, `Corrected totals.\n\n${TABLE}`, "done", "u2");
+  const cards = b.rt.store
+    .view("s")
+    .filter((e): e is TaskEntry => e.kind === "task" && e.event === "result");
+  // The first wake has not ended, so the second is held and its card is full too.
+  expect(cards.map((e) => e.compact)).toEqual([null, null]);
+  expect(u.resultCard).toMatchObject({ entryId: cards[1]?.id, revision: 2, compact: "full" });
+  expect(cards[0]?.id).toBe(first);
+
+  // An entry of the same revision leaves the pending card alone.
+  const c = await setup();
+  const v = c.task();
+  await c.result(v, TABLE);
+  await c.rt.taskEntry("s", v, "stopped", `${v.ref}:1:stopped`);
+  expect(c.card()?.compact).toBe("pending");
 });

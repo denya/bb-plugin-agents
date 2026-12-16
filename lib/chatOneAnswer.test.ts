@@ -197,3 +197,62 @@ test("one task link per worker, all versions, one chip per file target", () => {
     ]),
   ).toHaveLength(2);
 });
+
+test("AGT-556: an answer block never crosses the user's message", () => {
+  // One routine thread answers under the same root all day.
+  const link = { root: "run:daily", revision: 1 };
+  const at = (hm: string) => `2026-12-16T${hm}:00.000Z`;
+  const run = (id: string, hm: string, text: string): TaskEntry => ({
+    ...result(narrow, id, text),
+    ts: at(hm),
+    answer: link,
+  });
+  const you = (id: string, hm: string) =>
+    ({
+      id,
+      ts: at(hm),
+      kind: "user",
+      text: "And now?",
+      sender: { kind: "user" },
+      replyTo: null,
+    }) as PublicEntry;
+  const desk = (id: string, hm: string, source: string): AgentEntry => ({
+    id,
+    ts: at(hm),
+    kind: "agent",
+    text: "Both are switched.",
+    audience: "user",
+    answer: { root: link.root, source },
+  });
+  const out = page([
+    run("c_000010", "03:00", "Night report."),
+    you("c_000011", "14:06"),
+    you("c_000012", "14:06"),
+    you("c_000013", "14:07"),
+    run("c_000014", "14:08", "Switched."),
+    desk("c_000015", "14:09", "c_000014"),
+  ]);
+  expect(out.map((e) => e.id)).toEqual([
+    "c_000010",
+    "c_000011",
+    "c_000012",
+    "c_000013",
+    "c_000014",
+  ]);
+  expect(out[0]?.parts).toBeUndefined();
+  expect(out[4]?.parts?.map((p) => p.id)).toEqual(["c_000014", "c_000015"]);
+  // A message another agent passed on does not break a block: only the user's own does.
+  const relayed = {
+    ...you("c_000021", "15:01"),
+    sender: { kind: "agent", slug: "hub" },
+  } as PublicEntry;
+  const joined = page([
+    run("c_000020", "15:00", "First."),
+    relayed,
+    desk("c_000022", "15:02", "c_000020"),
+  ]);
+  expect(joined.find((e) => e.id === "c_000020")?.parts?.map((p) => p.id)).toEqual([
+    "c_000020",
+    "c_000022",
+  ]);
+});
