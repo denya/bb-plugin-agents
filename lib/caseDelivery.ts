@@ -10,10 +10,13 @@ import {
   caseFile,
   type Destination,
   defer,
+  dropImpossible,
   enqueue,
   type Fact,
   type Flight,
   keyFor,
+  NO_BINDING,
+  RESUME_TEXT,
   retryMs,
   settle,
   transaction,
@@ -189,7 +192,7 @@ export async function saveCaseFact(rt: Runtime, slug: string, t: Task, data: unk
     due: 0,
     delay: 0,
   };
-  if (!env?.hostId || !opts) c.hold = "Missing binding or execution settings";
+  if (!env?.hostId || !opts) c.hold = NO_BINDING;
   if (!caseAllowed(rt, c, f, c.root))
     c.hold = "Case destination is outside this routine's approved scope.";
   const state = enqueue(rt.store.root, key, c, f, runKey(slug, t));
@@ -355,8 +358,7 @@ async function reconcile(rt: Runtime, key: string, token: string, c: CaseState, 
       if (j.claims[f.dest.account] === f.key) delete j.claims[f.dest.account];
       delete s.flight;
       fact.steps = missing;
-      fact.text =
-        "[Case update] Resume only the missing registered steps. Use the previous fact in this thread. Never repeat filing or an earlier write.";
+      fact.text = RESUME_TEXT;
       s.due = Math.max(
         Date.now() + 20000,
         Math.min(...missing.map((id) => j.steps?.[id]?.due ?? Date.now() + 300000)),
@@ -656,6 +658,15 @@ async function switched(rt: Runtime, fact: Fact, key: string, flight: Flight) {
 }
 export async function driveCase(rt: Runtime, key: string) {
   const root = rt.store.root;
+  const slug = transaction(root, (j) => j.cases[key]?.pending[0]?.slug);
+  const dropped = dropImpossible(root, key, Date.now());
+  if (slug && dropped.length)
+    await rt.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: `${dropped.length} case check(s) left the queue: the source text was never saved, so they could not run. They count as not done.`,
+      eventKey: `case-drop:${dropped[0]}`,
+    });
   const token = acquire(root, key, Date.now());
   if (!token) return;
   try {

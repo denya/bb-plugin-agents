@@ -555,6 +555,8 @@ export function isLive(t: Task): boolean {
   return t.state === "needs_you" && !!t.needsYou?.interactionId && t.needsYou.type !== "question";
 }
 
+/** AGT-552: how long a routine run waits for its case steps before it reports without them. */
+export const CASE_WAIT_MS = 30 * 60_000;
 /** How long an unanswered browser question keeps the agent's browser for its task. */
 export const BROWSER_HOLD_MS = 2 * 60 * 60 * 1000;
 
@@ -4518,8 +4520,14 @@ export class Runtime {
           : null;
       if (missing) {
         const pending = outstanding(this, slug, task);
-        if (pending.length && task.threadId === threadId && !task.stoppedByPlugin) {
-          const due = Math.min(...pending.map((p) => p.due ?? Date.now() + 300000));
+        task.caseWait ??= { since: nowIso() };
+        const end = Date.parse(task.caseWait.since) + CASE_WAIT_MS;
+        const late = Date.now() >= end;
+        if (pending.length && !late && task.threadId === threadId && !task.stoppedByPlugin) {
+          const due = Math.min(end, ...pending.map((p) => p.due ?? Date.now() + 300000));
+          task.caseWait.report ??= { text: parsed.text, files: parsed.files };
+          task.caseWait.cursor = task.eventCursor;
+          task.caseWait.cli = cli ?? undefined;
           task.recovery = {
             phase: "waiting",
             step: "park",
@@ -4533,11 +4541,29 @@ export class Runtime {
           this.signal(slug, "task");
           return;
         }
-        parsed.status = "failed";
-        parsed.text = `Не завершено / Incomplete: ${missing}`;
-        parsed.files = [];
-        delete parsed.details;
-        delete parsed.sources;
+        const blocking = late && pending.length ? caseProblem(this, slug, task, true) : missing;
+        if (blocking) {
+          parsed.status = "failed";
+          parsed.text = `Не завершено / Incomplete: ${blocking}`;
+          parsed.files = [];
+          delete parsed.details;
+          delete parsed.sources;
+        } else if (!task.caseWait.told) {
+          // AGT-552: the wait is over. The run ends and says what stays unconfirmed.
+          task.caseWait.told = true;
+          const own = pending.filter((p) => p.route === "local").length;
+          const updates = pending.filter((p) => !p.step).length;
+          const line =
+            expectedLanguage(task) === "Russian"
+              ? `Не подтверждено за ${CASE_WAIT_MS / 60000}\u00a0минут: проверок в этом запуске ${own}, обновлений в тредах дел ${updates}.`
+              : `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${own} check(s) of this run, ${updates} update(s) in case threads.`;
+          if (parsed.status === "nothing") parsed.status = "done";
+          const report = task.caseWait.report;
+          parsed.text = [...new Set([report?.text, parsed.text, line])]
+            .filter(Boolean)
+            .join("\n\n");
+          parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
+        }
       }
       const covered =
         !missing &&
@@ -5783,6 +5809,23 @@ export class Runtime {
     }
     if (!r.until) return;
     if (now < Date.parse(r.until)) return;
+    if (
+      r.cause === "case-step" &&
+      task.caseWait?.cursor !== undefined &&
+      now >= Date.parse(task.caseWait.since) + CASE_WAIT_MS
+    ) {
+      // AGT-552: the wait has an end. The turn that was held is read again and reported.
+      if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
+      const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
+      if (!thread || thread.status === "active" || thread.queuedMessageCount > 0) return;
+      task.recovery = null;
+      task.recoveryNote = null;
+      task.eventCursor = task.caseWait.cursor;
+      if (task.caseWait.cli) task.cliEnvelope = task.caseWait.cli;
+      await this.store.saveTasks(slug);
+      await this.processThread(slug, task.threadId);
+      return;
+    }
     if (r.cause === "case-step") {
       if (!task.threadId || !mayResume(this, slug, task)) return;
       const pending = outstanding(this, slug, task);

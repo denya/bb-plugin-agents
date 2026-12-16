@@ -569,3 +569,185 @@ test("revoking independence before or after preparation binds the same draft to 
     w.rt.dispose();
   }
 });
+
+// AGT-552: the routine must never stand still over a case it cannot finish.
+const reply = (rt: Runtime, status: string, seq = 1, text = "All other cases are done.") => {
+  const scope = { kind: "turn", turnId: `turn${seq}` };
+  const rows = [
+    { scope, type: "turn/started", seq },
+    {
+      scope,
+      type: "item/completed",
+      seq: seq + 1,
+      data: {
+        item: { type: "agentMessage", text: `STATUS: ${status}\n${text}` },
+      },
+    },
+    { scope, type: "turn/completed", seq: seq + 2, data: { status: "completed" } },
+  ];
+  Object.assign(rt.sdk.threads.events, {
+    list: async ({ afterSeq }: { afterSeq?: string }) =>
+      rows.filter((r) => r.seq > Number(afterSeq ?? 0)),
+  });
+};
+const routed = { ...approved, local: false, thread: "thr_target" };
+const need = (step: string, withEvidence = false) => ({
+  step,
+  input: sha256(evidence),
+  ...(withEvidence ? { evidence } : {}),
+});
+const caseKeyOf = async () =>
+  (await import("./caseJournal.ts")).keyFor(approved.project, approved.caseKey);
+
+test("an update with no permanent thread neither fails the run nor keeps it waiting", async () => {
+  const w = await setup();
+  const out = await saveCaseFact(w.rt, "s", w.t, {
+    ...approved,
+    local: false,
+    steps: [need("extract"), need("validate")],
+  });
+  expect(out.state).toBe("review");
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("done");
+  expect(w.t.recovery ?? null).toBeNull();
+  // The update itself stays saved for review.
+  const key = await caseKeyOf();
+  expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(1);
+});
+
+test("a delivery in doubt still blocks the run, before and after the wait", async () => {
+  const w = await setup();
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
+  const key = await caseKeyOf();
+  transaction(w.rt.store.root, (j) => {
+    j.cases[key]!.hold = "Unconfirmed outcome. Check the case before retrying.";
+  });
+  expect(caseProblem(w.rt, "s", w.t)).toContain("not confirmed");
+  expect(caseProblem(w.rt, "s", w.t, true)).toContain("not confirmed");
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("failed");
+});
+
+test("a thread check without saved evidence leaves the queue, unlocks no draft and is never sent again", async () => {
+  const { driveCase } = await import("./caseDelivery.ts");
+  const { RESUME_TEXT } = await import("./caseJournal.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  const sent: string[] = [];
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ input }: { input: { text: string }[] }) => {
+      sent.push(input[0]!.text);
+      return { delivery: "queued", queuedMessage: { id: "q" } };
+    },
+  });
+  const first = await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate")] });
+  expect(first.state).toBe("saved");
+  const drafted = await saveCaseFact(w.rt, "s", w.t, {
+    ...routed,
+    event: "10|2",
+    steps: [need("draft", true)],
+  });
+  expect(drafted.state).toBe("saved");
+  const root = w.rt.store.root;
+  // The first update was already delivered: only its checks were being asked for again.
+  transaction(root, (j) => {
+    j.cases[key]!.pending[0]!.text = RESUME_TEXT;
+  });
+  await driveCase(w.rt, key);
+  const j = transaction(root, (x) => structuredClone(x));
+  expect(Object.values(j.steps!).map((s) => [s.step, !!s.dropped, !!s.receipt])).toEqual([
+    ["validate", true, false],
+    ["draft", true, false],
+  ]);
+  expect(j.cases[key]!.done).toHaveLength(1);
+  expect(j.cases[key]!.pending).toHaveLength(1);
+  expect(sent.join()).not.toContain(RESUME_TEXT);
+  expect(sent.join()).not.toContain("Mandatory steps");
+  expect(
+    w.rt.store.view("s").filter((e) => JSON.stringify(e).includes("left the queue")),
+  ).toHaveLength(1);
+
+  // The same check registered again, now with its evidence, is owed again.
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+  const again = transaction(root, (x) => structuredClone(x));
+  const id = first.steps ?? Object.keys(again.steps!).slice(0, 1);
+  expect(again.steps![id[0]!]!.dropped).toBeUndefined();
+  expect(again.cases[key]!.pending.some((f) => f.steps?.includes(id[0]!))).toBe(true);
+});
+
+test("a write in doubt is never dropped", async () => {
+  const { dropImpossible } = await import("./caseJournal.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("draft")] });
+  const root = w.rt.store.root;
+  transaction(root, (j) => {
+    Object.values(j.steps!)[0]!.expected = sha256("text");
+  });
+  expect(dropImpossible(root, key, Date.now())).toEqual([]);
+});
+
+test("the wait for case steps ends: the held result is told once with what is unconfirmed", async () => {
+  for (const status of ["done", "nothing"]) {
+    const start = new Date("2026-12-16T09:07:00Z");
+    setSystemTime(start);
+    const w = await setup();
+    await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+    reply(w.rt, status);
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("running");
+    expect(w.t.recovery?.cause).toBe("case-step");
+    await w.rt.decideLimits("s", start.getTime() + 29 * 60_000);
+    expect(w.t.state).toBe("running");
+    setSystemTime(new Date(start.getTime() + 31 * 60_000));
+    await w.rt.decideLimits("s", Date.now());
+    expect(w.t.state).toBe("done");
+    expect(w.t.result?.text).toContain("All other cases are done.");
+    expect(w.t.result?.text).toContain("30 min");
+    expect(w.t.result?.text).toContain("0 check(s) of this run, 1 update(s)");
+    // The update goes on in its own queue after the run.
+    const key = await caseKeyOf();
+    expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(1);
+  }
+});
+
+test("after a resumed turn the run still reports its own result; a write in doubt still fails it", async () => {
+  for (const doubt of [false, true]) {
+    const start = new Date("2026-12-16T09:07:00Z");
+    setSystemTime(start);
+    const w = await setup();
+    const id = await w.register("draft");
+    reply(w.rt, "done");
+    await w.rt.processThread("s", "worker");
+    expect(w.t.recovery?.cause).toBe("case-step");
+    // The resumed turn answers only about the step, which stays unconfirmed.
+    w.t.recovery = null;
+    reply(w.rt, "done", 10, "The check is still pending.");
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("running");
+    if (doubt)
+      transaction(w.rt.store.root, (j) => {
+        j.steps![id]!.expected = sha256("text");
+      });
+    setSystemTime(new Date(start.getTime() + 31 * 60_000));
+    await w.rt.decideLimits("s", Date.now());
+    expect(w.t.state).toBe(doubt ? "failed" : "done");
+    if (doubt) continue;
+    expect(w.t.result?.text).toContain("All other cases are done.");
+    expect(w.t.result?.text).toContain("The check is still pending.");
+    expect(w.t.result?.text).toContain("1 check(s) of this run, 0 update(s)");
+  }
+});
+
+test("a message in an ended run's thread does not start the wait again", async () => {
+  const w = await setup();
+  await w.register("validate");
+  w.t.caseWait = { since: new Date(Date.now() - 3600000).toISOString(), told: true };
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).not.toContain("Not confirmed");
+});
