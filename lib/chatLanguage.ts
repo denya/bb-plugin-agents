@@ -91,6 +91,8 @@ const CHAT_LABELS = {
       expired: "Полный текст больше не хранится; показано начало.",
     },
     foldTag: { ask: "просит", answer: "ответ", result: "результат" },
+    /** AGT-556 (D8): another agent's result the agent has not answered yet. */
+    readingResult: "агент читает результат…",
     /** AGT-564: work for another agent's request that ended with no result. */
     ended: {
       stopped: (title: string) => `Работа «${title}» остановлена, результата нет`,
@@ -185,6 +187,7 @@ const CHAT_LABELS = {
       expired: "El texto completo ya no se guarda; se muestra el inicio.",
     },
     foldTag: { ask: "pide", answer: "respuesta", result: "resultado" },
+    readingResult: "el agente está leyendo el resultado…",
     /** AGT-564: work for another agent's request that ended with no result. */
     ended: {
       stopped: (title: string) => `El trabajo «${title}» se detuvo sin resultado`,
@@ -278,6 +281,7 @@ const CHAT_LABELS = {
       expired: "The full text is no longer kept; showing the start.",
     },
     foldTag: { ask: "asks", answer: "answer", result: "result" },
+    readingResult: "the agent is reading the result…",
     /** AGT-564: work for another agent's request that ended with no result. */
     ended: {
       stopped: (title: string) => `The work «${title}» was stopped, no result`,

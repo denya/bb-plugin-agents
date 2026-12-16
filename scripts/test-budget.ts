@@ -169,7 +169,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-560: +1 for the attachment type from the live stream to the decision, once.
 // AGT-559 (D-134): +6 for command cards an agent decides: three real commands with a foreign
 // step put in, a sender's name, deletes in every shell shape, label lines, the fence, the route.
-const TEST_CEILING = 2093;
+// AGT-556 (D8): +8 for one answer instead of a returned result and the reply that repeats it
+// (lib/chatReturn.test.ts: SPEC v2 acceptance 15–19, short and late returns, the desk's sentence).
+const TEST_CEILING = 2101;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

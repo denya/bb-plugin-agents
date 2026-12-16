@@ -78,6 +78,19 @@ export function readingNow(
   return Number.isFinite(at) && now - at < READING_MAX_MS;
 }
 
+/**
+ * AGT-556 (D8): «the agent is reading the result» holds for ten minutes. After
+ * that the agent did not answer (its turn failed, the plugin restarted): the
+ * mark goes, and the return is a full message again, shown once.
+ */
+export function settledReturn<T extends PublicEntry>(e: T, now: number): T {
+  if (e.returnShown?.as !== "reading") return e;
+  const at = Date.parse(e.ts);
+  if (Number.isFinite(at) && now - at < READING_MAX_MS) return e;
+  const { returnShown: _, ...rest } = e;
+  return rest as T;
+}
+
 function taskTier(e: TaskEntry, ctx: TierContext): ChatTier {
   if (e.cardId) return ctx.cardLive ? "talk" : "activity";
   if (isMessageTask(e)) {
@@ -102,6 +115,8 @@ function taskTier(e: TaskEntry, ctx: TierContext): ChatTier {
  */
 export function chatTier(e: PublicEntry, ctx: TierContext = {}): ChatTier {
   if (ctx.waits) return "talk";
+  // AGT-556 (D8): the reply's details hold this return; it shows there, once.
+  if (e.returnShown?.as === "hidden") return "hidden";
   if (e.kind === "agent" || e.kind === "task") {
     if (e.parts) return "talk";
     if (e.choice?.state === "open" || userDecided(e.choice)) return "talk";
@@ -180,6 +195,8 @@ export function feedPlan(
     tasks: ReadonlyMap<string, TierTask>;
     waiting?: ReadonlySet<string> | undefined;
     dayOf?: ((ts: string) => string) | undefined;
+    /** The page's clock, for «reading» marks (settledReturn); without it they hold. */
+    now?: number | undefined;
   },
 ): FeedPart[] {
   const latestOfTask = latestTaskEntries(entries);
@@ -188,8 +205,9 @@ export function feedPlan(
   const items: Array<{ kind: "member"; id: string; row: string } | { kind: "other"; row: string }> =
     [];
   let day = "";
-  for (const e of entries) {
-    if (duplicates.has(e.id)) continue;
+  for (const raw of entries) {
+    if (duplicates.has(raw.id)) continue;
+    const e = page.now === undefined ? raw : settledReturn(raw, page.now);
     const d = page.dayOf?.(e.ts) ?? "";
     if (d && d !== day) {
       day = d;

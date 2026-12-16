@@ -214,6 +214,7 @@ function agentOnlyReturn(e: PublicEntry): boolean {
  * AGT-556 (D7): a pointer at a card comment («AGT-1 · changes needed») carries
  * no content of its own (the agent's own reply does), so it always folds, also
  * as the return of a request the user started.
+ * AGT-556 (D8): so does a return marked by lib/chatReturn.ts markCarried.
  */
 export function peerFold(
   e: PublicEntry,
@@ -229,7 +230,8 @@ export function peerFold(
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
-  if (!cardResult(e) && !e.superseded) {
+  // AGT-556 (D8): a return the agent's own reply stands for is a line, like an earlier result.
+  if (!cardResult(e) && !e.superseded && !e.returnShown) {
     if ("forUser" in e && e.forUser) return null;
     if (isRequestReturn(e)) return null;
     if (returnedResult(e) && !agentOnlyReturn(e)) return null;

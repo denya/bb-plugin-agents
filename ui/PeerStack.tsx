@@ -58,6 +58,7 @@ export function PeerStack({
   open,
   onToggle,
   lang,
+  note,
   children,
 }: {
   members: readonly StackMember[];
@@ -65,6 +66,8 @@ export function PeerStack({
   /** Gets the header, so the chat can keep it in place when the stack folds. */
   onToggle: (head: HTMLButtonElement | null) => void;
   lang: StackLang;
+  /** AGT-556 (D8): what happens with the newest row now, before the names. */
+  note?: string | undefined;
   /** The members' own rows (PeerLines), shown while open. */
   children: ReactNode;
 }) {
@@ -85,7 +88,7 @@ export function PeerStack({
   const faces = [
     ...new Map(members.filter((m) => m.avatar).map((m) => [m.avatar?.slug, m.avatar])).values(),
   ];
-  const label = `${activityCount(n, lang)}${who ? `: ${namesLabel(names, lang) || who}` : ""}, ${span}${failed ? `, ${failed} ${w.failed}` : ""}`;
+  const label = `${activityCount(n, lang)}${note ? `, ${note}` : ""}${who ? `: ${namesLabel(names, lang) || who}` : ""}, ${span}${failed ? `, ${failed} ${w.failed}` : ""}`;
   // AGT-504 (D-100): the run is one muted line «Agents · N · names · time»,
   // like a message header (D-098); a tap opens the messages in place.
   return (
@@ -121,8 +124,8 @@ export function PeerStack({
         </span>
         <span className="shrink-0 whitespace-nowrap font-medium">{activityCount(n, lang)}</span>
         <span className="min-w-0 flex-1 truncate">
-          {who ? <span aria-hidden>·&nbsp;</span> : null}
-          {who}
+          {note || who ? <span aria-hidden>·&nbsp;</span> : null}
+          {[note, who].filter(Boolean).join(" · ")}
         </span>
         {failed ? (
           <span className="shrink-0 whitespace-nowrap text-destructive-text">

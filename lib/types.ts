@@ -757,6 +757,12 @@ interface ChatBase {
    * Set on the page's copy only (lib/peerLine.ts markSuperseded), never stored.
    */
   superseded?: true;
+  /**
+   * AGT-556 (D8): the return of a request the user made that the agent's own
+   * reply stands for (`by`: that reply), or that the agent has not answered yet.
+   * Set on the page's copy only (lib/chatReturn.ts markCarried), never stored.
+   */
+  returnShown?: { as: "hidden" | "line"; by: string } | { as: "reading" };
   reportRoot?: string;
   id: string;
   ts: string;

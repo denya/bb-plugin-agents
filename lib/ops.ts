@@ -6,6 +6,7 @@ import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agent
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
+import { markCarried } from "./chatReturn.ts";
 import { circleDecision, reachable } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
@@ -1026,7 +1027,12 @@ export function chatList(
   /** AGT-564: the chat's language, from the user's own messages: one for every page. */
   language: string;
 } {
-  const raw = markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug)));
+  // AGT-556 (D8): after the earlier results of one work are marked, so only
+  // the newest return of a work can still need the agent's answer.
+  const raw = markCarried(
+    markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug))),
+    rt.store.require(input.slug).exchanges.items,
+  );
   const all = answerPage(raw);
   let start: number;
   let stop: number;

@@ -78,6 +78,7 @@ import {
   READING_MAX_MS,
   readingNow,
   runsNow,
+  settledReturn,
   tierContext,
   userDecided,
 } from "../lib/chatTier.ts";
@@ -683,6 +684,7 @@ function TechnicalDetails({
         type="button"
         aria-expanded={open}
         aria-controls={detailsId}
+        data-details-toggle=""
         onClick={() => setOpen((v) => !v)}
         className="mt-1.5 -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)_and_(pointer:coarse)]:-my-2 [@media(hover:none)_and_(pointer:coarse)]:py-2.5 [@media(hover:none)_and_(pointer:coarse)]:min-h-11"
       >
@@ -2189,6 +2191,10 @@ export function AgentChat({
   setStackRef.current = setStack;
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowAccess = useRef<RowAccess | null>(null);
+  /** AGT-556 (D8): a hidden return → the answer whose details hold it. */
+  const carriers = useRef<Map<string, string>>(new Map());
+  /** The answer a window was opened for instead of the return it holds. */
+  const carrierAsked = useRef<string | null>(null);
   // The landing that follows late growth until they scroll (B-124,
   // lib/chatScroll.ts followStep): its target, or null once they scroll, a
   // navigation of ours takes the view, or a window of older entries opens.
@@ -2218,7 +2224,11 @@ export function AgentChat({
   // `smooth` only within the loaded page: in a page that just loaded the
   // entry may be thousands of pixels away, and the flash would end mid-scroll.
   const reveal = useCallback(
-    (anchor: string, flash: boolean, smooth = flash): boolean => {
+    (asked: string, flash: boolean, smooth = flash): boolean => {
+      // AGT-556 (D8): a return its answer carries has no row: land on the
+      // answer and open its details, where the original is.
+      const carrier = carriers.current.get(asked);
+      const anchor = carrier ?? asked;
       const selector = `[data-entry="${CSS.escape(anchor)}"]`;
       let el = scrollRef.current?.querySelector<HTMLElement>(selector);
       if (!el && rowAccess.current?.has(anchor)) {
@@ -2238,6 +2248,12 @@ export function AgentChat({
         }
       }
       if (!el) return false;
+      const inDetails = !!carrier || carrierAsked.current === asked;
+      carrierAsked.current = null;
+      if (inDetails)
+        flushSync(() =>
+          el?.querySelector<HTMLElement>('[data-details-toggle][aria-expanded="false"]')?.click(),
+        );
       for (
         let box = el.closest("details");
         box;
@@ -2296,6 +2312,26 @@ export function AgentChat({
   const answered = useMemo(() => answeredAsks(entries), [entries]);
   // AGT-556 (D2): the parts of an answer block count (lib/chatTier.ts).
   const latestOfTask = useMemo(() => latestTaskEntries(entries), [entries]);
+  // AGT-556 (D8): one timer at the nearest end of a «reading the result» line,
+  // not a ticking clock: the conversation redraws once, when the line expires.
+  const [readingClock, setReadingClock] = useState(() => Date.now());
+  const readingEnds = useMemo(() => {
+    let first = Number.POSITIVE_INFINITY;
+    for (const x of entries) {
+      if (x.returnShown?.as !== "reading") continue;
+      const end = Date.parse(x.ts) + READING_MAX_MS;
+      if (end > readingClock && end < first) first = end;
+    }
+    return first;
+  }, [entries, readingClock]);
+  useEffect(() => {
+    if (!Number.isFinite(readingEnds)) return;
+    const timer = setTimeout(
+      () => setReadingClock(Date.now()),
+      Math.max(0, readingEnds - Date.now()) + 50,
+    );
+    return () => clearTimeout(timer);
+  }, [readingEnds]);
   // AGT-121: when the user last wrote; a «reply to check» before that was answered.
   const lastUserTs = useMemo(() => {
     let ts = "";
@@ -2366,7 +2402,13 @@ export function AgentChat({
     if (!target || chat.isFetching) return;
     const t = target;
     const frame = requestAnimationFrame(() => {
-      if (reveal(t.anchor, t.flash, false)) setTarget(null);
+      if (reveal(t.anchor, t.flash, false)) return setTarget(null);
+      // AGT-556 (D8): the window holds the return, and its answer is on another page.
+      const carrier = carriers.current.get(t.anchor);
+      if (!carrier) return;
+      carrierAsked.current = carrier;
+      setTarget({ ...t, anchor: carrier });
+      setWin({ around: carrier });
     });
     return () => cancelAnimationFrame(frame);
   });
@@ -3274,14 +3316,22 @@ export function AgentChat({
   const duplicateReturns = duplicateReturnEntries(entries);
   const memberAt = new Map<number, string>();
   const stackMeta = new Map<string, StackMember>();
+  const awaitedIds = new Set<string>();
   const waitingIds = new Set(waiting.flatMap((i) => (i.entryId ? [i.entryId] : [])));
   // AGT-556 (D1): only the newest block of a root lists what still runs for it.
   const newestOfRoot = new Map<string, string>();
   for (const x of entries)
     if ((x.kind === "task" || x.kind === "agent") && x.answer)
       newestOfRoot.set(x.answer.root, x.id);
-  for (const original of entries) {
-    if (duplicateReturns.has(original.id)) continue;
+  carriers.current = new Map(
+    entries.flatMap((x) =>
+      x.returnShown?.as === "hidden" ? [[x.id, x.returnShown.by] as [string, string]] : [],
+    ),
+  );
+  for (const logged of entries) {
+    if (duplicateReturns.has(logged.id)) continue;
+    // AGT-556 (D8): «reading the result» ends by itself after ten minutes.
+    const original = settledReturn(logged, readingClock);
     // A pointer at a card comment: «AGT-1 · changes needed», «AGT-1 · request».
     const card = cardResult(original);
     const request = card ? null : cardRequest(original);
@@ -3467,6 +3517,9 @@ export function AgentChat({
     }
     // Messages between agents fold to one line; a click opens the whole one.
     const fold = peerFold(e, answered);
+    // AGT-556 (D8): the agent has not answered yet; the line says so, not the result's text.
+    const awaited = e.returnShown?.as === "reading";
+    if (awaited) awaitedIds.add(e.id);
     const foldStart = rows.length;
     const foldLine = (open: boolean, full?: ReactNode) => {
       if (!fold) return null;
@@ -3492,7 +3545,7 @@ export function AgentChat({
       const text = "text" in e && typeof e.text === "string" ? e.text : "";
       const title = fold.title ? `${fold.title}: ` : "";
       // A pointer says all it has on the line; the opened row keeps the whole text.
-      const summary = pointer ?? `${title}${peerSummary(text)}`;
+      const summary = pointer ?? `${title}${awaited ? copy.readingResult : peerSummary(text)}`;
       meta({
         name: note ? "" : other,
         ...(e.kind === "task" ? { work: other } : {}),
@@ -4019,6 +4072,7 @@ export function AgentChat({
         members={members}
         open={isOpen}
         lang={lang}
+        note={awaitedIds.has(part.ids.at(-1) ?? "") ? copy.readingResult : undefined}
         onToggle={(head) => {
           // Folding shrinks the list; at the end the browser clamps the scroll
           // and the header drops. Put it back where it was (AC5).

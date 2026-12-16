@@ -6,6 +6,12 @@ import { fence } from "./seed.ts";
 import type { ExchangeItem, ExchangeReply } from "./types.ts";
 import { withoutVis } from "./vis.ts";
 
+/**
+ * A source's text as the report's details keep it. AGT-556 (D8): the chat
+ * compares a return with these details by the same text (lib/chatReturn.ts).
+ */
+export const sourceText = (text: string): string => maskSecrets(scrub(withoutVis(text)));
+
 type LoadCard = (card: string) => Promise<CardCommentView[] | null>;
 const readCard: LoadCard = async (card) =>
   realCardsUnderTest() ? null : ((await cardIo().comments?.(card)) ?? null);
@@ -55,7 +61,7 @@ export async function reportSources(
     // One entry per delivery key. Render the complete snapshot, never append
     // a differently truncated copy of an earlier result.
     for (const text of new Set([...results.values()].reverse())) {
-      const clean = maskSecrets(scrub(withoutVis(text)));
+      const clean = sourceText(text);
       if (clean)
         notes.push(fence(`${maskSecrets(scrub(label))}\n${clean}`.replaceAll("<", "&lt;")));
     }

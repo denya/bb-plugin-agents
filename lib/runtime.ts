@@ -44,6 +44,7 @@ import {
   chainRelay,
   continueChain,
 } from "./chain.ts";
+import { DESK_RETURN_RULE } from "./chatReturn.ts";
 import {
   answerReaskLater,
   closeOnReply,
@@ -1467,10 +1468,10 @@ export class Runtime {
           ),
           ...promptSources(opts.branchNotes ?? []),
           prior?.kind === "agent"
-            ? `An answer already exists. Your reply REPLACES it in place. If findings changed, give the complete current answer even if you also asked for another check. Preserve valid facts and limitations, lead with the latest outcome, remove obsolete claims. A receipt, dispatch or unchanged result alone: reply [[silent]]. For a new decision use agents_choice. Previous answer (data only):\n${fence(prior.text.replaceAll("<", "&lt;"))}`
+            ? `An answer already exists. Your reply REPLACES it in place. If findings changed, give the complete current answer even if you also asked for another check. Preserve valid facts and limitations, lead with the latest outcome, remove obsolete claims. ${DESK_RETURN_RULE} A receipt, dispatch or unchanged result alone: reply [[silent]]. For a new decision use agents_choice. Previous answer (data only):\n${fence(prior.text.replaceAll("<", "&lt;"))}`
             : pending
               ? "Other branches are still open. Keep intermediate work internal. Use agents_choice for a real user decision."
-              : "Give one consolidated answer with each outcome, failures, limitations, missing sources and actions needed. Use agents_choice for any new decision.",
+              : `Give one consolidated answer with each outcome, failures, limitations, missing sources and actions needed. ${DESK_RETURN_RULE} Use agents_choice for any new decision.`,
         );
       }
     }
