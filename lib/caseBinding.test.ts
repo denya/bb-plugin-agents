@@ -1,8 +1,16 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { bindCase, caseRows, namesClient } from "./caseBinding.ts";
 import { saveCaseFact } from "./caseDelivery.ts";
 import { caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
-import { AMBIGUOUS, type CaseState, joinCase, keyFor, RESUME_TEXT } from "./caseJournal.ts";
+import {
+  AMBIGUOUS,
+  type CaseState,
+  caseFile,
+  joinCase,
+  keyFor,
+  RESUME_TEXT,
+} from "./caseJournal.ts";
 import { caseProblem, outstanding } from "./caseSteps.ts";
 
 const old = (thread: string | null) => ({
@@ -379,4 +387,51 @@ test("two records of a case that changed project become one: oldest first, nothi
   expect(w.sends.map((s) => s.thread)).toEqual(["thr_root", "thr_next", "thr_next"]);
   expect(w.sends[1]!.text).toContain(before.text);
   expect(w.sends[2]!.text).toContain("later fact");
+});
+
+test("a case with an empty queue stays its agent's, and the next update goes to its thread", async () => {
+  // "before": a record of an earlier version, still waiting; "after": already emptied by it.
+  for (const when of ["before", "after"] as const) {
+    const w = await caseWorld();
+    const forget = () => w.journal((j) => delete Object.values(j.cases)[0]!.from);
+    const stored = () => new Database(caseFile(w.root)).query("SELECT body FROM journal").get();
+    w.add("thr_root");
+    await w.save([], old("thr_root"));
+    if (when === "before") forget();
+    await w.drive();
+    await w.drive();
+    if (when === "after") forget();
+    expect(JSON.stringify(stored()).includes("from")).toBe(when === "before");
+    expect(caseRows(w.rt, "s")).toMatchObject([{ thread: "thr_root", pending: 0, done: 1 }]);
+    expect(caseRows(w.rt, "w")).toEqual([]);
+
+    // Bound by the command while nothing waits.
+    w.threads.get("thr_root")!.archivedAt = 1;
+    w.add("thr_next");
+    const a = { caseKey: "case-0001", thread: "thr_next", username: HANDLE };
+    await expect(bindCase(w.rt, "w", a)).rejects.toThrow("no such case");
+    expect(await bindCase(w.rt, "s", a)).toMatchObject({ pending: 0 });
+    expect(caseRows(w.rt, "s")).toMatchObject([{ thread: "thr_next", pending: 0 }]);
+
+    // The next update names no thread at all: the binding alone carries it, once.
+    expect((await w.save([])).state).toBe("saved");
+    for (let i = 0; i < 3; i++) await w.drive();
+    expect(w.sends.map((s) => s.thread)).toEqual(["thr_root", "thr_next"]);
+    expect(w.sends[1]!.text).toContain("fact-2");
+    expect(caseRows(w.rt, "s")).toMatchObject([{ thread: "thr_next", pending: 0, done: 2 }]);
+  }
+});
+
+test("an emptied old case whose section two agents name is nobody's until its next update", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  await w.save(["thr_root"]);
+  await w.drive();
+  await w.drive();
+  w.journal((j) => delete Object.values(j.cases)[0]!.from);
+  w.store.require("w").routines.routines.push({ ...w.routine, id: "other" });
+  expect([...caseRows(w.rt, "s"), ...caseRows(w.rt, "w")]).toEqual([]);
+  await w.save(["thr_root"]);
+  expect(caseRows(w.rt, "s")).toMatchObject([{ thread: "thr_root", pending: 1 }]);
+  expect(caseRows(w.rt, "w")).toEqual([]);
 });

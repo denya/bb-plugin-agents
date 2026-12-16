@@ -176,7 +176,8 @@ import { testPlan } from "./test-area.ts";
 // tried again as one run, starts in doubt and found late, the Money case, what the user is told
 // and when, the count of failures; one test of the old manual close went.
 // AGT-559: +1 for a text given to another program, which sets no variable of the command.
-const TEST_CEILING = 2130;
+// AGT-563: +2 for a case whose queue is empty: it stays its agent's, the next update arrives.
+const TEST_CEILING = 2132;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

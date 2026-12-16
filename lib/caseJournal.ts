@@ -261,6 +261,12 @@ export function transaction<T>(root: string, fn: (j: Journal) => T) {
     const j: Journal = row
       ? JSON.parse(String(row.body))
       : { cases: {}, claims: {}, book: {}, cache: {}, refresh: {}, roots: {} };
+    // A record of an earlier version names its agent only by its waiting updates: kept
+    // before the last one leaves, or the case is nobody's once its queue is empty (AGT-563).
+    for (const c of Object.values(j.cases)) {
+      const f = c.pending[0];
+      if (!c.from && f) c.from = { slug: f.slug, routine: f.routine, probe: f.probe };
+    }
     const result = fn(j);
     const body = JSON.stringify(j);
     if (row?.body !== body) db.prepare("INSERT OR REPLACE INTO journal VALUES (1,?)").run(body);

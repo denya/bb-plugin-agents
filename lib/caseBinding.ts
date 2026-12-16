@@ -90,6 +90,21 @@ export function namesClient(title: string | null | undefined, handles: readonly 
 function routineOf(rt: Runtime, f: From) {
   return rt.store.get(f.slug)?.routines.routines.find((r) => r.id === f.routine);
 }
+/**
+ * Whose case it is. An earlier version kept no owner once the queue was empty: then it is the
+ * agent whose routines name the case's section, if only one agent's do (a handover needs that).
+ */
+function ownerOf(rt: Runtime, c: CaseState): From | null {
+  const known = c.from ?? c.pending[0];
+  if (known || !c.sectionName) return known ?? null;
+  const named = rt.store.slugs().flatMap((slug) =>
+    (rt.store.get(slug)?.routines.routines ?? [])
+      .filter((r) => r.action.brief.includes(`«${c.sectionName}»`))
+      // `probe`: the stricter check, the routine's approved destinations count.
+      .map((r) => ({ slug, routine: r.id, probe: true })),
+  );
+  return named.every((x) => x.slug === named[0]!.slug) ? (named[0] ?? null) : null;
+}
 /** The sections this routine's brief names, with their current names. */
 export async function briefSections(rt: Runtime, f: From) {
   const brief = routineOf(rt, f)?.action.brief ?? "";
@@ -342,7 +357,7 @@ export async function bindCase(
       findCase(j, a.caseKey) ?? (a.caseKey.length >= 8 && short.length === 1 ? short[0]! : null);
     return { key, c: key ? structuredClone(j.cases[key]!) : null };
   });
-  const from = c?.from ?? c?.pending[0];
+  const from = c && ownerOf(rt, c);
   if (!key || !c || from?.slug !== slug) throw new Error("This agent has no such case.");
   const refuse = (x: CaseState) => {
     if (x.flight) throw new Error("An update is being delivered now. Try again after it ends.");
@@ -379,11 +394,11 @@ export async function bindCase(
   });
 }
 
-/** The waiting cases of an agent: their thread, how many updates wait, and why. */
+/** The cases of an agent, also with nothing waiting: their thread, how many updates wait, and why. */
 export function caseRows(rt: Runtime, slug: string) {
   return transaction(rt.store.root, (j) =>
     Object.entries(j.cases)
-      .filter(([, c]) => (c.from?.slug ?? c.pending[0]?.slug) === slug)
+      .filter(([, c]) => ownerOf(rt, c)?.slug === slug)
       .map(([key, c]) => ({
         key,
         caseKey: c.caseKey ?? null,
