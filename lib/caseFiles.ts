@@ -111,6 +111,10 @@ export async function loadPages(files: readonly PageFile[]): Promise<Page[] | nu
   return out;
 }
 
+/** Where BB keeps its data: attachments and each thread's storage. */
+const bbDir = (home?: string) =>
+  home ? join(home, ".bb") : (process.env.BB_DATA_DIR ?? join(homedir(), ".bb"));
+
 type Item = { type?: string; path?: unknown; cmd?: unknown };
 
 /**
@@ -120,9 +124,9 @@ type Item = { type?: string; path?: unknown; cmd?: unknown };
 export function attachedPages(
   rows: readonly EventRowLike[],
   threadId: string,
-  home = homedir(),
+  home?: string,
 ): Set<string> {
-  const dir = join(home, ".bb", "thread-storage", threadId, "Attachments");
+  const dir = join(bbDir(home), "thread-storage", threadId, "Attachments");
   const request = rows.find((r) => r.type === "client/turn/requested");
   const input = (request?.data as { input?: { type?: string; path?: unknown }[] } | undefined)
     ?.input;
@@ -144,14 +148,14 @@ export async function dropCopies(
   names: Iterable<string>,
   projectId: string | null,
   threadId: string | null,
-  home = homedir(),
+  home?: string,
 ): Promise<void> {
   for (const name of names) {
-    if (!/^page-\d{1,2}[\w-]*\.(png|jpg|webp)$/.test(name)) continue;
+    if (!/^page-\d{1,2}[\w-]*\.(png|jpe?g|webp)$/.test(name)) continue;
     if (projectId)
-      await unlink(join(home, ".bb", "attachments", projectId, name)).catch(() => undefined);
+      await unlink(join(bbDir(home), "attachments", projectId, name)).catch(() => undefined);
     if (threadId)
-      await unlink(join(home, ".bb", "thread-storage", threadId, "Attachments", name)).catch(
+      await unlink(join(bbDir(home), "thread-storage", threadId, "Attachments", name)).catch(
         () => undefined,
       );
   }

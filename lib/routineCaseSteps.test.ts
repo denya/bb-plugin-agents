@@ -1077,7 +1077,7 @@ test("AGT-561: a worker on a provider that was never tried with pages: an end wi
 });
 
 test("AGT-561: where pages are opened one by one, `complete` needs every page", async () => {
-  for (const opened of [1, 2]) {
+  for (const opened of [0, 1, 2]) {
     const w = await setup(0);
     w.t.provider = ids[0]!;
     w.t.model = models[0]!;
@@ -1086,8 +1086,8 @@ test("AGT-561: where pages are opened one by one, `complete` needs every page", 
       { id, phase: "run" },
       says({ status: "complete", result: "All read." }, opened),
     );
-    expect(out.state).toBe(opened === 2 ? "confirmed" : "insufficient");
-    expect(out.result).toBe("All read.");
+    expect(out.state).toBe(["unavailable", "insufficient", "confirmed"][opened]!);
+    if (opened) expect(out.result).toBe("All read.");
   }
 });
 
@@ -1188,4 +1188,23 @@ test("AGT-561: a case thread's update with an insufficient check is closed, not 
   expect(state().done).toHaveLength(1);
   expect(sent).toHaveLength(1);
   expect(caseProblem(w.rt, "s", w.t)).toBeNull();
+});
+
+test("AGT-561: a draft is not a check: an unusable nested draft stays owed", async () => {
+  for (const run of [
+    says(lacking),
+    (async () => ({ outage: "no answer", ended: "timeout", model: "m", ms: 1 })) as Runner,
+  ]) {
+    const w = await setup(0);
+    const id = await w.register("draft");
+    for (const n of [1, 2, 3]) {
+      setSystemTime(new Date(Date.now() + 600_000));
+      const out = await w.act({ id, phase: "prepare", live: live(n), evidence }, run);
+      expect(out).toMatchObject({ state: "pending", due: expect.any(Number) });
+    }
+    expect(caseProblem(w.rt, "s", w.t)).toBeTruthy();
+    setSystemTime(new Date(Date.now() + 600_000));
+    const out = await w.act({ id, phase: "prepare", live: live(4), evidence });
+    expect(out.state).toBe("prepared");
+  }
 });
