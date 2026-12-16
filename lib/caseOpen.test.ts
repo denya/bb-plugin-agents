@@ -1,12 +1,15 @@
 // AGT-572 (D-138): updates that wait in a case without a thread. All data is made up.
 import { expect, test } from "bun:test";
+import { defineCli } from "@get-bb/plugin-sdk";
 import { bindCase, caseRows, waitingBrief } from "./caseBinding.ts";
 import { driveCase, saveCaseFact } from "./caseDelivery.ts";
 import { type CaseWorld, caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
 import { type Fact, keyFor, NO_BINDING } from "./caseJournal.ts";
 import { openCase, releaseCase, restoreCase } from "./caseOpen.ts";
 import { caseProblem, outstanding, unverifiedLine } from "./caseSteps.ts";
+import { moreCommands } from "./cliMore.ts";
 import { sha256 } from "./ids.ts";
+import { routineBriefParts } from "./routines.ts";
 
 const CASE = "case-0001";
 const ask = { caseKey: CASE, username: `@${HANDLE}`, title: TITLE };
@@ -37,7 +40,7 @@ const open = (w: CaseWorld, over: Partial<typeof ask> = {}) =>
   openCase(w.rt, "s", { ...ask, ...over });
 const facts = (w: CaseWorld) =>
   w.sends.map((s) => [s.thread, s.text.match(/fact-\d+/)?.[0] ?? null]);
-async function run(w: CaseWorld, times = 8) {
+async function drain(w: CaseWorld, times = 8) {
   for (let i = 0; i < times; i++) {
     await w.drive();
     w.later();
@@ -60,7 +63,7 @@ test("a case without a thread gets one, visible and in its section; the updates 
   expect(w.spawns[0]).not.toHaveProperty("parentThreadId");
   // The client's words go by the queue only.
   expect(JSON.stringify(w.spawns[0]!.input)).not.toContain("fact-");
-  await run(w);
+  await drain(w);
   expect(facts(w)).toEqual([
     [out.thread, "fact-1"],
     [out.thread, "fact-2"],
@@ -73,7 +76,7 @@ test("a case without a thread gets one, visible and in its section; the updates 
   expect(w.state().done).toHaveLength(2);
   // The next update takes the same thread, by the binding and by the search alike.
   expect((await w.save([out.thread])).state).toBe("saved");
-  await run(w, 3);
+  await drain(w, 3);
   expect(facts(w).at(-1)).toEqual([out.thread, "fact-3"]);
   await expect(open(w)).rejects.toThrow("Nothing waits");
 });
@@ -95,7 +98,7 @@ test("a lost answer is found by its ticket; a failed search or a fresh loss open
   const out = await open(w);
   expect(out.opened).toBe(false);
   expect(w.spawns).toHaveLength(1);
-  await run(w);
+  await drain(w);
   expect(facts(w).map(([t]) => t)).toEqual([out.thread, out.thread]);
 
   // Two minutes later a search that worked and found nothing proves there is none.
@@ -128,7 +131,7 @@ test("a thread whose environment is not there yet is bound by the sweep, never o
   expect(await open(w)).toMatchObject({ thread: out.thread, opened: false, ready: false });
   expect(w.spawns).toHaveLength(1);
   w.threads.get(out.thread)!.environmentId = "env";
-  await run(w);
+  await drain(w);
   expect(facts(w).map(([t]) => t)).toEqual([out.thread, out.thread]);
 });
 
@@ -238,7 +241,8 @@ test("one event told twice in other words waits once and keeps its first words a
   w.run.routine!.run = "run3";
   await w.save(["thr_root"], { ...event, steps: [need("validate", "yet another text")] });
   expect(w.journal((j) => Object.keys(j.steps!))).toHaveLength(2);
-  // A repeat waits for what the waiting update holds.
+  // The rule: a run that repeats a waiting event waits for all that update holds; the first
+  // run waits for what it brought itself.
   expect(
     w.journal((j) => Object.values(j.runs!).map((r) => r[keyFor("archive", "10|77", "1")])),
   ).toEqual([first!.steps!.slice(0, 1), first!.steps, first!.steps]);
@@ -305,7 +309,7 @@ test("an old pair of one event becomes one when the case is opened; its steps an
   expect(
     w.journal((j) => [j.runs!.other!.e, j.deliveries!.other![0]!.id, !!j.steps!.twin]),
   ).toEqual([first.steps, first.id, false]);
-  await run(w);
+  await drain(w);
   expect(facts(w).map(([, f]) => f)).toEqual(["fact-1", "fact-2"]);
 });
 
@@ -410,4 +414,67 @@ test("a run's brief lists what waits for a thread, and only then; the list shows
   expect(rows[0]!.updates[1]!.alsoIn).toEqual([]);
   await releaseCase(w.rt, "s", { caseKey: CASE, reason: "no-case" });
   expect(waitingBrief(w.rt, "s")).toEqual([]);
+});
+
+test("a run's brief carries the waiting cases in its data part; both bans on threads name case-open", async () => {
+  const w = await stuck();
+  w.routine.action.where = { mode: "scratch" };
+  const parts = () => routineBriefParts(w.rt, "s", w.routine, "schedule", null);
+  const { brief, lead, data } = await parts();
+  for (const text of [brief, data.join("\n")]) expect(text).toContain("- case-0001: 2 waiting.");
+  // The lead stays byte-identical from run to run (AGT-511).
+  expect(brief).toContain("the one exception is `routine case-open`");
+  expect(brief).toContain("or other threads, except a case's thread with `routine case-open`");
+  await releaseCase(w.rt, "s", { caseKey: CASE, reason: "no-case" });
+  const after = await parts();
+  expect(after.brief).not.toContain("wait for a thread");
+  expect(after.lead).toEqual(lead);
+  // A routine without case updates hears nothing of them.
+  const b = await stuck();
+  Object.assign(b.routine.action, { where: { mode: "scratch" }, brief: "Say good morning." });
+  const plain = (await routineBriefParts(b.rt, "s", b.routine, "schedule", null)).brief;
+  expect(plain).not.toContain("wait for a thread");
+  expect(plain).not.toContain("case-open");
+});
+
+test("from the terminal: an event with no thread is the run's own; a case whose thread closed gets a new one, a lead is released and restored", async () => {
+  const w = await caseWorld();
+  Object.assign(w.rt.settings, { defaultWorkerProvider: "first", defaultWorkerModel: "one" });
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(w.rt, (s) => s) });
+  const run = async (args: string[], threadId?: string) => {
+    const ctx = { signal: new AbortController().signal, ...(threadId ? { threadId } : {}) };
+    const r = await cli.run(["routine", ...args, "--json"], ctx as never);
+    return { ok: r.exitCode === 0, out: r.stdout ? JSON.parse(r.stdout) : null };
+  };
+  // No thread fits and nothing is recorded: the run deals with the event itself (D-130).
+  expect((await w.save([])).state).toBe("none");
+  expect((await run(["cases", "s"])).out).toEqual([]);
+
+  w.add("thr_root");
+  await w.save(["thr_root"]);
+  w.threads.get("thr_root")!.archivedAt = 1;
+  await drain(w);
+  await w.save(["thr_root"]);
+  const [row] = (await run(["cases", "s"])).out;
+  expect(row).toMatchObject({ caseKey: CASE, pending: 2, unbound: true, gone: true });
+  expect(row.updates[0]).toMatchObject({ event: "10|2", version: "1", at: expect.any(String) });
+
+  const title = ["--title", TITLE, "--username", HANDLE];
+  // The work of another agent may not touch the case.
+  w.work("thr_stranger", {}, { title: "Other work" });
+  expect((await run(["case-open", "s", CASE, ...title], "thr_stranger")).ok).toBe(false);
+  expect((await run(["case-release", "s", CASE, "--reason", "whatever"])).ok).toBe(false);
+  const ids = row.updates.map((u: { id: string }) => u.id) as string[];
+  const named = ids.flatMap((id) => ["--update", id]);
+  const gone = await run(["case-release", "s", CASE, "--reason", "handled", ...named]);
+  expect(gone.out.released).toEqual(ids);
+  expect((await run(["cases", "s"])).out[0].released).toHaveLength(2);
+  expect((await run(["case-restore", "s", CASE])).out).toMatchObject({ restored: 2, pending: 2 });
+  const opened = await run(["case-open", "s", CASE, ...title]);
+  expect(opened.out).toMatchObject({ opened: true, pending: 2 });
+  await drain(w);
+  expect(facts(w)).toEqual([
+    [opened.out.thread, "fact-2"],
+    [opened.out.thread, "fact-3"],
+  ]);
 });

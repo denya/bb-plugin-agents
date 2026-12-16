@@ -470,9 +470,9 @@ export function caseRows(rt: Runtime, slug: string) {
         unbound: c.pending.length > 0 && !c.flight && unbound(c),
         gone: c.stop?.code === "archived" || c.stop?.code === "deleted",
         reason:
-          c.hold === AMBIGUOUS
+          c.hold === AMBIGUOUS && c.candidates?.length
             ? "Several threads fit. Choose one with routine case-bind."
-            : c.hold === NO_BINDING
+            : c.hold === NO_BINDING || (c.hold === AMBIGUOUS && !c.root)
               ? "No thread is bound yet."
               : (c.hold ?? (c.pending.length ? (c.wait ?? null) : null)),
         updates,

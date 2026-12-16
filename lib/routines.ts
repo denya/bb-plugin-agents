@@ -1788,7 +1788,7 @@ const RUN_FILE_HEAD = (title: string) =>
  * the fixed rules), `data` what changes (the trigger, the routine's memory, the
  * run line, the workspace, the browser and language lines).
  */
-async function routineBriefParts(
+export async function routineBriefParts(
   rt: Runtime,
   slug: string,
   r: Routine,
@@ -1827,6 +1827,8 @@ async function routineBriefParts(
   // B-191, AGT-211: every run sees where the last run of this routine left off and
   // what the agent's chat already told, so the same message is not carded twice.
   const memory = routineMemoryBlock(rt, slug, r);
+  // AGT-572 (D1): it changes from run to run, so it goes with the data.
+  const waiting = r.action.brief.includes("[Case update") ? waitingBrief(rt, slug) : [];
   const runLine = `This is a run of the routine «${r.title}» (${r.label}), ${STARTED_BY[cause]}, not a new message from the user.`;
   const rules = [
     // Owner 02.12 10:22: a run has the agent's full rights on a direct request; only
@@ -1835,7 +1837,6 @@ async function routineBriefParts(
     ...(r.action.brief.includes("[Case update")
       ? [
           "For case updates, the case delivery operation in the local guide supersedes any direct thread tell instruction. Use its deliver command for every fact. Never send directly or create another thread on failure; the one exception is `routine case-open` for a case of this agent whose updates wait without a thread. Saved or queued does not mean processed. `bb agents routine cases` shows why an update waits; `routine case-bind` binds a case when several threads fit or its thread changed. Register the batch's document checks before drafting, including other messages of the same case. Register all required steps even without a permanent thread. Give every step its evidence text: a check for a case thread without it cannot run and is dropped. Use the case-step operation for each extraction, draft and independent validation. Only the orchestrator runs an independent validator. A scan needs its page images with the check (`files`: path and sha256 in page order), not only its recognised text. A check that answers `insufficient` or `unavailable`, or has no executor, is a line in the report and the run still ends `STATUS: done`: use its findings, write no draft that depends on it, and never send the same material again. Do not repeat filing or an earlier save. A probe run whose whole batch holds nothing new ends with `STATUS: nothing` and records nothing. In a run that reports (`done`), record every event with nothing new through case-deliver with `local: true` and skip `no-change`.",
-          ...waitingBrief(rt, slug),
         ]
       : []),
     r.action.caseThreads
@@ -1872,6 +1873,7 @@ async function routineBriefParts(
     ...trigger,
     ...probeLine,
     ...memory,
+    ...waiting,
     "---",
     runLine,
     ...rules,
@@ -1888,6 +1890,7 @@ async function routineBriefParts(
     ...skillLines,
     ...trigger,
     ...memory,
+    ...waiting,
     ...workspace,
     ...browser,
     language,
