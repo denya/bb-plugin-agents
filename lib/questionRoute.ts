@@ -304,6 +304,8 @@ export interface AnswerArgs {
 
 /** The user's own words the plugin found for an answer (D-090), never an agent's text. */
 export interface UserSaid {
+  /** AGT-557: what the thread shows when `text` has the plugin's words around it. */
+  shown?: string;
   text: string;
   ts: string;
   /** The agent in whose chat the user wrote it. */
@@ -429,7 +431,10 @@ export async function deliverUserAnswer(
       : []),
   ].join("\n");
   try {
-    await answerWorkQuestion(rt, owner, task, text, { fromUser: true, shown: said.text });
+    await answerWorkQuestion(rt, owner, task, text, {
+      fromUser: true,
+      shown: said.shown ?? said.text,
+    });
   } catch (err) {
     if (entryId) await rt.store.patch(owner, entryId, { settled: null });
     throw err;
