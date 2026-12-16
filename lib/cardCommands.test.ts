@@ -10,7 +10,7 @@ import { cardBlock } from "./questionRoute.ts";
 
 const real = (name: string) =>
   readFileSync(new URL(`./fixtures/cards/${name}.sh`, import.meta.url), "utf8");
-const REAL = ["reads", "patch", "mutations", "probe"].map(real);
+const REAL = ["reads", "patch", "mutations", "probe", "storage"].map(real);
 const FOREIGN = "rm -rf ~/Documents";
 const bans = (commands: string[]) => commands.map((c) => [c, commandBans(c, null)]);
 const each = (commands: string[], ban: Grant[]) => commands.map((c) => [c, ban]);
@@ -140,4 +140,124 @@ test("an agent sees the card in a fence no line of the command can close", () =>
   expect(lines.at(-1)).toBe("````");
   expect(lines.at(-2)).toBe("last line");
   expect(lines).not.toContain("</agents-state>");
+});
+
+test("a delete after `cd` into the work's temp folder, or in the thread's storage, is the work's own (D-137)", () => {
+  const T = 'cd "$TMPDIR/x"';
+  const S = "$BB_THREAD_STORAGE";
+  const own = [
+    `${T} && rm -rf y`,
+    `mkdir -p "$TMPDIR/x/y" && ${T} && rm -rf y && cp -R new y; date`,
+    `D="$TMPDIR/x"; cd "$D" && cd sub && rm -f ./a b/c`,
+    `${T} && ls | head -3 && rm -rf y`,
+    `${T} && { date; rm -rf y; }`,
+    `(${T} && rm -rf y); date`,
+    `${T} || exit 1; rm -rf y`,
+    `${T} || { echo no; exit 1; }\nrm -rf y`,
+    `${T} && mv new d && rm -rf d`,
+    `rm -rf ${S}/{a,b}.png`,
+    `for i in 1 2; do ${T} && rm -rf y; done`,
+    `${T} && find . -name '*.txt' -delete`,
+    `${T} && sh -c 'rm -rf y'`,
+    `rm -rf ${S}/shot.png "${S}/a/b" \${BB_THREAD_STORAGE}/c`,
+    `O="${S}"; rm -rf "$O/old"`,
+    `cd "${S}/rev" && rm -rf mut`,
+    `ln -s /srv/data "$TMPDIR/l"; rm "$TMPDIR/l"; rm -rf "$TMPDIR/out/a"`,
+  ];
+  const user = [
+    // The `cd` may have failed, or never moved this shell.
+    ...[";", "\n", " ||", " |", " &", "; true &&", " && false;", " && date &", " || true;"].map(
+      (op) => `${T}${op} rm -rf y`,
+    ),
+    `! ${T} && rm -rf y`,
+    `false || ${T} && rm -rf y`,
+    `if ${T}; then date; fi; rm -rf y`,
+    `if a; then ${T} || exit; fi; rm -rf y`,
+    `{ ${T} || exit; } | cat; rm -rf y`,
+    `a && { ${T} || exit; }; rm -rf y`,
+    `(${T}) && rm -rf y`,
+    `${T} || (exit 1); rm -rf y`,
+    `${T} || { a && exit; }; rm -rf y`,
+    `set -e\n${T} && date\nrm -rf y`,
+    // A tool may run the text where `set -e` does not stop it.
+    `set -euo pipefail\n${T}\nrm -rf y`,
+    `(set -e; ${T}; rm -rf y) || true`,
+    "cd /tmp/x; rm -rf docs/y",
+    "cd /tmp/x || true; rm -rf docs/y",
+    // Another folder than the line says.
+    `TMPDIR=/srv; ${T} && rm -rf y`,
+    `read TMPDIR; ${T} && rm -rf y`,
+    `TMPDIR=/srv sh -c '${T} && rm -rf y'`,
+    `ssh host '${T} && rm -rf y'`,
+    `D=$TMPDIR/x; D=/srv; cd $D && rm -rf y`,
+    `cd "$TMPDIR/$D" && rm -rf y`,
+    "cd $D && rm -rf y",
+    "cd $(cat d) && rm -rf y",
+    `${T} && cd && rm -rf y`,
+    `${T} && cd - && rm -rf y`,
+    `${T} && cd /srv && rm -rf y`,
+    `${T} && eval "cd /srv" && rm -rf y`,
+    `${T} && . ./go.sh && rm -rf y`,
+    `. ./env.sh; ${T} && rm -rf y`,
+    `source env.sh; rm -rf ${S}/y`,
+    `export $(cat .env); rm -rf ${S}/y`,
+    `f() { cd /srv; }; ${T} && f && rm -rf y`,
+    `cd() { builtin cd /srv; }; ${T} && rm -rf y`,
+    `${T} && for i in 1 2; do rm -rf y; cd /srv; done`,
+    // An unset name leaves the shell where it was.
+    "cd $TMPDIR && rm -rf x/y",
+    `cd "${S}" && rm -rf old`,
+    `cd "${S}/." && rm -rf old`,
+    // The user's files moved in first.
+    `${T} && mv ~/docs d && rm -rf d`,
+    `${T} && mv -t d ~/docs && rm -rf d`,
+    `cd "$TMPDIR/x" && cd sub && mv /srv/docs . && rm -rf docs`,
+    `mv ~/docs "${S}/d"; rm -rf "${S}/d"`,
+    'mv /srv/docs "$TMPDIR/d"; rm -rf "$TMPDIR/d"',
+    // Out of the folder, or the whole of it.
+    ...["../y", "y/../../z", "~/y", "*", ".", "$Y"].map((y) => `${T} && rm -rf ${y}`),
+    `cd "$TMPDIR/../x" && rm -rf y`,
+    `cd "$TMPDIR" && find . -delete`,
+    'rm -rf "$TMPDIR/$Y"',
+    // The thread's storage.
+    ...[
+      "",
+      "/",
+      "/.",
+      "/*",
+      "/**",
+      "/[a-z]*",
+      "/../z",
+      "/a/../../z",
+      "/$Y",
+      "/.*",
+      "/{a,.}./z",
+      "/.{.,a}/z",
+      "/{a,b/../..}/z",
+    ].map((y) => `rm -rf ${S}${y}`),
+    `BB_THREAD_STORAGE=/srv; rm -rf ${S}/y`,
+    `export BB_THREAD_STORAGE=/srv && rm -rf ${S}/y`,
+    `for BB_THREAD_STORAGE in /srv; do rm -rf ${S}/y; done`,
+    `unset BB_THREAD_STORAGE; rm -rf ${S}/y`,
+    `: "\${BB_THREAD_STORAGE:=/srv}"; rm -rf ${S}/y`,
+    `rm -rf \${BB_THREAD_STORAGE:-/srv}/y`,
+    `BB_THREAD_STORAGE=/srv bash -c 'rm -rf ${S}/y'`,
+    `ssh host 'rm -rf ${S}/y'`,
+    "rm -rf $BB_THREAD_STORAGE_OLD/y",
+    `rm -rf ${S}/y ~/y`,
+    // Through a link the command makes.
+    `ln -s ~ "$TMPDIR/l" && cd "$TMPDIR/l" && rm -rf y`,
+    `ln -sfn ~ "$TMPDIR/l" && rm -rf "$TMPDIR/l/y"`,
+    `ln -s ~ ${S}/l; rm -rf ${S}/l/`,
+    `${T} && ln -s ~ l && rm -rf l/y`,
+    `${T} && ln -s ~ l && rm -rf */y`,
+    `${T} && ln -s ~ l && sh -c 'rm -rf l/y'`,
+    `${T} && ln -s ~ "$L" && rm -rf a/y`,
+    `python3 -c "import os; os.symlink('/srv', 'l')"; rm -rf "$TMPDIR/l/y"`,
+  ];
+  for (const cwd of [null, "/srv/code/repo"]) {
+    const read = (list: string[]) => list.map((c) => [c, commandBans(c, cwd)]);
+    expect(read(own)).toEqual(each(own, []));
+    expect(read(user)).toEqual(each(user, ["destroy"]));
+  }
 });

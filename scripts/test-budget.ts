@@ -180,7 +180,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-572 (D-138): +15 for updates of a case without a thread (lib/caseOpen.test.ts): one thread
 // opened once, also after a lost answer; an event told twice; release and restore; the brief
 // and the commands.
-const TEST_CEILING = 2147;
+// AGT-559 (D-137): +1 for deletes after a `cd` or in the thread's storage, and the ways around.
+const TEST_CEILING = 2148;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

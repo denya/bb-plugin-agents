@@ -8,6 +8,22 @@
 
 import type { ApprovalDetail } from "./approvalFormat.ts";
 import type { Grant } from "./grants.ts";
+import {
+  anyOf,
+  bracesUp,
+  type Dir,
+  type Folder,
+  inOrder,
+  inRoot,
+  isPipe,
+  linksIn,
+  Moves,
+  onSuccess,
+  ROOTS,
+  rooted,
+  throughLink,
+  UNKNOWN_DIR,
+} from "./shellFolder.ts";
 import { type Heredoc, type Part, parseShell, substitutions, type Word } from "./shellParse.ts";
 
 const uniq = (g: Grant[]): Grant[] => [...new Set(g)];
@@ -58,11 +74,14 @@ export function ownPath(
   if (!p) return true;
   // `/tmp/a/{..,b}` is also the folder above.
   if (/\{[^}]*\.\.[/,}]/.test(p) && !/^[^{]*\{\w+\.\.\w+\}[^{]*$/.test(p)) return false;
-  if (/^\$\{?TMPDIR\}?\//.test(p)) return !p.split("/").includes("..");
+  if (p.split("/").some(bracesUp)) return false;
+  const root = rooted(p);
+  if (root) return inRoot(root.name, root.rest);
   if (/[$`~]/.test(p) || p.split("/").includes("..")) return false;
   if (!p.startsWith("/")) {
     // The whole folder itself (`.`, `*`) is never provably the work's.
     if (/^(\.\/?)?\*?$/.test(p)) return false;
+    if (cwd && rooted(cwd)) return ownPath(`${cwd}/${p}`, null);
     return cwdOwn || OWN_NAME.test(p) || CODE_FILE.test(p) || /(^|\/)worktrees\/[^/]+/.test(p);
   }
   if (inWork(p, work)) return true;
@@ -123,10 +142,6 @@ function segments(cmd: string): Segment[] {
   return out;
 }
 
-/** Runs the next command whatever happened before (`;`, a new line), or only on success (`&&`). */
-const inOrder = (op: string) => /^[;\n]*$/.test(op);
-const onSuccess = (op: string) => /^&&\n*$/.test(op);
-
 /** `eval`, `source`, `.`: text becomes commands of this very shell. */
 const RUNS_TEXT = /\b(eval|source)\b|(^|[;&|\s])\.\s/;
 
@@ -138,17 +153,6 @@ const RUNS_TEXT = /\b(eval|source)\b|(^|[;&|\s])\.\s/;
  */
 function shellText(command: string, parts: Part[]): string {
   const texts: Heredoc[] = [];
-  const runs = (list: Part[]): boolean =>
-    list.some((p) => {
-      const cmd = base(launched(p.words.map((w) => w.t))[0]);
-      return (
-        /^(eval|source|\.)$/.test(cmd) ||
-        // `export $(cat .env)`: the names it sets are in a text.
-        (/^(export|declare|typeset|local|readonly)$/.test(cmd) && p.inner.length > 0) ||
-        p.inner.some(runs) ||
-        (!!p.group && runs(p.group.parts))
-      );
-    });
   const collect = (list: Part[]) => {
     for (const p of list) {
       texts.push(...p.heredocs.filter((d) => d.at >= 0 && (d.quoted || !/[$`]/.test(d.body))));
@@ -159,7 +163,21 @@ function shellText(command: string, parts: Part[]): string {
   let out = command;
   for (const d of texts.sort((a, b) => b.at - a.at))
     out = out.slice(0, d.at) + out.slice(d.at + d.body.length);
-  return RUNS_TEXT.test(out) || runs(parts) ? command : out;
+  return RUNS_TEXT.test(out) || runsText(parts) ? command : out;
+}
+
+/** Some part runs a text in this very shell, so what it sets is not on the page. */
+function runsText(list: Part[]): boolean {
+  return list.some((p) => {
+    const cmd = base(launched(p.words.map((w) => w.t))[0]);
+    return (
+      /^(eval|source|\.)$/.test(cmd) ||
+      // `export $(cat .env)`: the names it sets are in a text.
+      (/^(export|declare|typeset|local|readonly)$/.test(cmd) && p.inner.length > 0) ||
+      p.inner.some(runsText) ||
+      (!!p.group && runsText(p.group.parts))
+    );
+  });
 }
 
 /**
@@ -172,18 +190,20 @@ function shellText(command: string, parts: Part[]): string {
 class ShellVars {
   private vars = new Map<string, { value: string; chained: boolean }>();
   private plain: boolean;
-  private readonly tmp: boolean;
+  /** The folders given by name that this command never sets. */
+  readonly roots: ReadonlySet<string>;
   /** `shell`: the command without the texts that cannot set its variables (shellText). */
   constructor(
     private readonly command: string,
-    private readonly shell: string = command,
+    private readonly shell: string,
+    given: ReadonlySet<string>,
   ) {
     this.plain = !RUNS_TEXT.test(shell);
-    this.tmp = this.writes("TMPDIR") === 0;
+    this.roots = new Set([...given].filter((n) => this.writes(n) === 0));
   }
   /** What a subshell or a function sees: its own changes stay inside. */
   copy(): ShellVars {
-    const c = new ShellVars(this.command, this.shell);
+    const c = new ShellVars(this.command, this.shell, this.roots);
     c.vars = new Map(this.vars);
     c.plain = this.plain;
     return c;
@@ -192,9 +212,10 @@ class ShellVars {
   block(): void {
     this.plain = false;
   }
-  /** How often a name stands bare (not read as $NAME or ${NAME). */
+  /** How often a name stands bare (not read as $NAME or ${NAME), or is set by `${NAME:=…}`. */
   private writes(name: string): number {
-    return [...this.shell.matchAll(new RegExp(`(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)`, "g"))].length;
+    const bare = `(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)|\\$\\{${name}:?=`;
+    return [...this.shell.matchAll(new RegExp(bare, "g"))].length;
   }
   /** Reads one command in order; true when it only sets variables. */
   step(part: Part, cwd: string | null): boolean {
@@ -217,10 +238,11 @@ class ShellVars {
       this.vars.delete(name);
       if (!this.plain || !runs || this.writes(name) !== 1) continue;
       const value = this.expand({ t: m?.[2] as string, lit: false }, cwd);
+      const root = rooted(value);
+      const path = root ? root.rest : value;
       if (
-        /^(\$TMPDIR)?\/[\w@%+:,=./-]*[\w@%+:,=-]$/.test(value) &&
-        !value.split("/").includes("..") &&
-        (this.tmp || !value.startsWith("$"))
+        (/^\/[\w@%+:,=./-]*[\w@%+:,=-]$/.test(path) || (root && !path)) &&
+        !path.split("/").includes("..")
       )
         this.vars.set(name, { value, chained: onSuccess(part.before) });
     }
@@ -231,7 +253,7 @@ class ShellVars {
     if (word.lit) return word.t;
     return word.t.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => {
       const name = a ?? b ?? "";
-      if (name === "TMPDIR") return this.tmp ? "$TMPDIR" : "$(TMPDIR)";
+      if (ROOTS.has(name)) return this.roots.has(name) ? `$${name}` : `$(${name})`;
       if (name === "PWD") return cwd && this.writes("PWD") === 0 ? cwd.replace(/\/+$/, "") : all;
       return this.vars.get(name)?.value ?? all;
     });
@@ -413,10 +435,14 @@ function readOnly(command: string): boolean {
   });
 }
 
-/** Where a command runs: its folder, whether that is the work's own, its variables. */
-interface Place {
-  cwd: string | null;
-  own: boolean;
+/** What a command inside another one is given by it. */
+interface Outer {
+  roots: ReadonlySet<string>;
+  links: ReadonlySet<string> | null;
+}
+
+/** Where a command runs: the folders it may be in, its variables. */
+interface Place extends Folder {
   vars: ShellVars;
   /** The function whose body this is. */
   fn: string | null;
@@ -427,27 +453,72 @@ class BanReader {
   readonly out: Grant[] = [];
   /** Functions that run the words they are given (`run() { "$@"; }`). */
   private readonly forwards = new Set<string>();
+  /** Functions that change the folder of whoever calls them. */
+  private readonly movers = new Set<string>();
+  private readonly links: ReadonlySet<string> | null;
+  /** `cd` may be another command here, or go where the line does not say. */
+  private readonly cdUnsure: boolean;
   constructor(
     private readonly command: string,
     private readonly depth: number,
     private readonly work: string | null,
     private readonly shell: string,
-  ) {}
+    private readonly outer: Outer,
+    /** It runs a text in its own shell that is not all here (`source env.sh`). */
+    private readonly sourced: boolean,
+  ) {
+    const made = linksIn(command);
+    this.links = made && outer.links && new Set([...made, ...outer.links]);
+    this.cdUnsure =
+      /\b(alias|CDPATH)\b|\b(cd|pushd|popd|exit|command|builtin)\s*\(\s*\)|\bfunction\s+(cd|pushd|popd|exit|command|builtin)\b/.test(
+        shell,
+      );
+  }
 
   private ownDir(p: string | null): boolean {
-    return ownFolder(p) || (!!p && inWork(p.replace(/\/+$/, ""), this.work));
+    if (!p) return false;
+    const root = rooted(p);
+    if (root) return inRoot(root.name, root.rest);
+    return ownFolder(p) || inWork(p.replace(/\/+$/, ""), this.work);
   }
 
   place(cwd: string | null): Place {
-    const vars = new ShellVars(this.command, this.shell);
-    return { cwd, own: this.ownDir(cwd), vars, fn: null };
+    // What a sourced file sets is not seen: the storage's name may mean another folder.
+    const roots = [...this.outer.roots].filter((n) => !this.sourced || n === "TMPDIR");
+    const vars = new ShellVars(this.command, this.shell, new Set(roots));
+    return { now: [{ cwd, own: this.ownDir(cwd) }], missed: [], vars, fn: null };
+  }
+
+  /** The one folder the command is in, or null. */
+  private cwd(at: Place): string | null {
+    return at.now.length === 1 ? (at.now[0] as Dir).cwd : null;
+  }
+
+  /** The commands of this list change its shell's folder. */
+  private moves(list: Part[]): boolean {
+    return list.some((p) => {
+      const cmd = base(launched(p.words.map((w) => w.t))[0]);
+      return (
+        /^(cd|pushd|popd|eval|source|\.)$/.test(cmd) ||
+        this.movers.has(cmd) ||
+        (p.group?.kind === "block" && this.moves(p.group.parts))
+      );
+    });
   }
 
   /** `data`: text that is not itself run (a heredoc's body); `piped`: its output is run by a shell. */
   walk(parts: Part[], at: Place, data = false, piped = false): void {
+    const moves = new Moves();
+    const inside = () => ({ ...at, missed: [], vars: at.vars.copy() });
     parts.forEach((part, i) => {
-      for (const inner of part.inner)
-        this.walk(inner, { ...at, vars: at.vars.copy() }, data, false);
+      Object.assign(at, moves.before(part, at));
+      // The second round of a loop starts where the first one ended.
+      if (/^(for|while|until|select)$/.test(loopWord(part))) {
+        const end = parts.map((p) => p.words[0]?.t).lastIndexOf("done");
+        if (this.moves(parts.slice(i, end < 0 ? undefined : end)))
+          at.now = anyOf(at.now, [UNKNOWN_DIR]);
+      }
+      for (const inner of part.inner) this.walk(inner, inside(), data, false);
       const shell = piped || this.feedsShell(parts, i);
       for (const doc of part.heredocs) this.heredoc(doc, shell, at);
       // A file given to a shell as its commands is a script that runs.
@@ -456,31 +527,31 @@ class BanReader {
       const g = part.group;
       if (g?.kind === "function") {
         // Where it is called from is not known once the command changes folders.
-        const moves = /\b(cd|pushd|popd)\b/.test(this.shell);
+        const lost = /\b(cd|pushd|popd)\b/.test(this.shell);
         const name = part.words.at(-1)?.t ?? "";
-        this.walk(
-          g.parts,
-          {
-            cwd: moves ? null : at.cwd,
-            own: !moves && at.own,
-            vars: at.vars.copy(),
-            fn: name,
-          },
-          data,
-          false,
-        );
+        if (this.moves(g.parts)) this.movers.add(name);
+        this.walk(g.parts, { ...inside(), ...(lost && { now: [UNKNOWN_DIR] }), fn: name }, data);
         return;
       }
-      if (g?.kind === "subshell") this.walk(g.parts, { ...at, vars: at.vars.copy() }, data, shell);
+      if (g?.kind === "subshell") this.walk(g.parts, inside(), data, shell);
       if (g?.kind === "block") {
         at.vars.block();
-        this.walk(g.parts, at, data, shell);
+        const was = anyOf(at.now, at.missed);
+        const block: Place = { ...at, missed: [] };
+        this.walk(g.parts, block, data, shell);
+        at.now = block.now;
+        at.missed = anyOf(was, block.missed);
+        // In a pipe or in the background the block is a shell of its own.
+        const own = [part.before, part.after].every((op) => !isPipe(op) && !/^&(?!&)/.test(op));
+        if (!own || !inOrder(g.parts.at(-1)?.after ?? "")) at.now = anyOf(at.now, at.missed);
       }
-      if (at.vars.step(part, at.cwd)) return;
+      const cwd = this.cwd(at);
+      if (at.vars.step(part, cwd)) return;
       this.words(
-        part.words.map((w) => at.vars.expand(w, at.cwd)),
+        part.words.map((w) => at.vars.expand(w, cwd)),
         at,
         data,
+        (to) => Object.assign(at, moves.moved(part, at, to)),
       );
     });
   }
@@ -502,14 +573,14 @@ class BanReader {
 
   private heredoc(doc: Heredoc, shell: boolean, at: Place): void {
     if (shell) {
-      this.out.push(...commandBans(doc.body, at.cwd, this.depth + 1, this.work));
+      this.out.push(...this.inner(doc.body, at));
       return;
     }
     if (!doc.quoted) {
       // The shell runs what is in $( ) and backticks before it passes the text on.
       const run = substitutions(doc.body);
       if (run.odd && DELETE_CALL.test(doc.body)) this.out.push("destroy");
-      this.walk(run.parts, { ...at, vars: at.vars.copy() });
+      this.walk(run.parts, { ...at, missed: [], vars: at.vars.copy() });
     }
     const whole = parseShell(doc.body, { subst: false });
     // A text that is not shell (prose, another language) is read line by line.
@@ -519,7 +590,11 @@ class BanReader {
     for (const p of pieces) {
       if (p.odd && DELETE_CALL.test(p.text)) this.out.push("destroy");
       // The text may be run later as a script: what it sets itself counts in it.
-      this.walk(p.parts, { ...this.place(null), vars: new ShellVars(this.command) }, true);
+      this.walk(
+        p.parts,
+        { ...this.place(null), vars: new ShellVars(this.command, this.command, this.outer.roots) },
+        true,
+      );
     }
   }
 
@@ -531,21 +606,49 @@ class BanReader {
     if (names.some((n) => SENDER_NAME.test(base(n)))) this.out.push("people");
   }
 
-  private nested(code: string | undefined, cwd: string | null): void {
-    if (code) this.out.push(...commandBans(code, cwd, this.depth + 1, this.work));
+  /** A command another shell runs: in any folder this one may be in, with its variables. */
+  private inner(code: string, at: Place | null): Grant[] {
+    const outer = { roots: at ? at.vars.roots : new Set<string>(), links: this.links };
+    return (at?.now ?? [UNKNOWN_DIR]).flatMap((d) =>
+      commandBans(code, d.cwd, this.depth + 1, this.work, outer),
+    );
+  }
+
+  /** `at` null: it runs on another machine. */
+  private nested(code: string | undefined, at: Place | null): void {
+    if (code) this.out.push(...this.inner(code, at));
+  }
+
+  /** The folder a `cd` from `d` goes to; what cannot be followed is unknown. */
+  private go(to: string, d: Dir): Dir {
+    if (this.cdUnsure || to.split("/").includes("..") || throughLink(`${to}/`, this.links))
+      return UNKNOWN_DIR;
+    const root = rooted(to);
+    if (to.startsWith("/") || root) {
+      if (/[$`~]/.test(root ? root.rest : to)) return UNKNOWN_DIR;
+      // With the name unset, `cd "$TMPDIR"` stays where it is: something must follow it.
+      if (root && (this.sourced || !/^\/[\w@%+:,=./-]*\w/.test(root.rest))) return UNKNOWN_DIR;
+      return { cwd: to, own: this.ownDir(to) };
+    }
+    if (/^[$`~+]/.test(to) || !d.cwd) return UNKNOWN_DIR;
+    const cwd = `${d.cwd.replace(/\/+$/, "")}/${to}`;
+    if (!rooted(cwd)) return { cwd, own: d.own };
+    return /[$`*?[{]/.test(to) ? UNKNOWN_DIR : { cwd, own: this.ownDir(cwd) };
   }
 
   /** One simple command, its words already without quotes. */
-  private words(all: string[], at: Place, data: boolean): void {
+  private words(all: string[], at: Place, data: boolean, move: (to: Dir[]) => void): void {
     const out = this.out;
-    const own = (t: string) => ownPath(t, at.cwd, at.own, this.work);
+    const own = (t: string) =>
+      at.now.every((d) => ownPath(t, d.cwd, d.own, this.work) && !throughLink(t, this.links));
+    const ownHere = at.now.every((d) => d.own);
     // xargs rm / parallel rm: the targets are not on the line.
     const w0 = all.findIndex((t) => /^(xargs|parallel)$/.test(base(t)));
     const toks = launched(all);
     if (w0 >= 0 && DELETER.test(base(toks[0]))) out.push("destroy");
     const cmd = base(toks[0]);
     if (!cmd) return;
-    const again = (words: string[]) => this.words(words, at, data);
+    const again = (words: string[]) => this.words(words, at, data, move);
     const head = /^\$\{?([\w@*]+)/.exec(toks[0] as string)?.[1];
     if (head) {
       if (/^[@*1]$/.test(head) && at.fn) this.forwards.add(at.fn);
@@ -555,7 +658,7 @@ class BanReader {
       // Which of its words the function starts is not known: the first, a delete, a text.
       toks.forEach((t, i) => {
         if (i === 1 || (i > 1 && DELETER.test(base(t)))) again(toks.slice(i));
-        if (i && /\s/.test(t)) this.nested(t, at.cwd);
+        if (i && /\s/.test(t)) this.nested(t, at);
       });
       return;
     }
@@ -566,17 +669,15 @@ class BanReader {
     const flags = toks.filter((t) => t.startsWith("-"));
     // `cd` moves where relative paths point.
     if (cmd === "cd" || cmd === "pushd" || cmd === "popd") {
-      const to = cmd === "popd" ? "~" : (args(toks)[0] ?? "~");
-      if (to.startsWith("/") && !/[$`~]/.test(to) && !to.split("/").includes("..")) {
-        at.cwd = to;
-        at.own = this.ownDir(to);
-      } else if (!/^[$`~]/.test(to) && !to.split("/").includes("..") && at.cwd) {
-        at.cwd = `${at.cwd.replace(/\/+$/, "")}/${to}`;
-      } else {
-        at.cwd = null;
-        at.own = false;
-      }
+      const to = cmd === "popd" || args(toks).length > 1 ? "~" : (args(toks)[0] ?? "~");
+      move(at.now.map((d) => this.go(to, d)));
       return;
+    }
+    // A function, or a text run here, may leave the folder too.
+    if (this.movers.has(cmd)) move([UNKNOWN_DIR]);
+    if (/^(eval|source|\.)$/.test(cmd)) {
+      const given = at.now.some((d) => d.cwd && rooted(d.cwd));
+      if (given || /\b(cd|pushd|popd)\b/.test(toks.join(" "))) move([UNKNOWN_DIR]);
     }
     // `eval "$@"`, `sh -c "$1"` in a function: it runs what it is given.
     if (
@@ -588,17 +689,17 @@ class BanReader {
     // A command inside a shell string: read it the same way.
     if (/^(bash|sh|zsh|dash|ksh|fish)$/.test(cmd)) {
       const c = toks.findIndex((t) => /^-[a-z]*c[a-z]*$/.test(t));
-      if (c > 0) this.nested(toks[c + 1], at.cwd);
+      if (c > 0) this.nested(toks[c + 1], at);
       else if (!data) this.sender(scriptOf(toks), at);
       return;
     }
     if (cmd === "eval" || cmd === "watch") {
-      this.nested(args(toks).join(" "), at.cwd);
+      this.nested(args(toks).join(" "), at);
       return;
     }
     // `trap 'rm …' EXIT`, `su -c 'rm …'`: a command given as text.
-    if (cmd === "trap") this.nested(args(toks)[0], at.cwd);
-    if (cmd === "su" && toks.includes("-c")) this.nested(toks[toks.indexOf("-c") + 1], at.cwd);
+    if (cmd === "trap") this.nested(args(toks)[0], at);
+    if (cmd === "su" && toks.includes("-c")) this.nested(toks[toks.indexOf("-c") + 1], at);
     if (cmd === "ssh") {
       let i = 1;
       while (/^-/.test(toks[i] ?? "")) i += WRAPPER_VALUE.ssh?.test(toks[i] as string) ? 2 : 1;
@@ -626,7 +727,7 @@ class BanReader {
         const end = toks.findIndex((t, i) => i > 0 && (t.startsWith("-") || t.startsWith("$(")));
         const roots = toks.slice(1, end < 0 ? toks.length : end);
         // `find .` walks the current folder: only the work's own.
-        const inside = (r: string) => (r === "." || r === "./" ? at.own : own(r));
+        const inside = (r: string) => (r === "." || r === "./" ? ownHere : own(r));
         if (!roots.length || roots.some((r) => !inside(r))) out.push("destroy");
       }
       for (const r of runs) if (!removes.includes(r)) again(r);
@@ -645,7 +746,7 @@ class BanReader {
         .slice(1)
         .find((t, i, a) => !t.startsWith("-") && !/^-[Cc]$/.test(a[i - 1] ?? ""));
       // Untracked files in someone else's folder may be the user's only copy.
-      const ownRepo = where ? this.ownDir(where) : at.own;
+      const ownRepo = where ? this.ownDir(where) && !throughLink(`${where}/`, this.links) : ownHere;
       if (sub === "clean" && !ownRepo) out.push("destroy");
       // Uncommitted edits in someone else's checkout are lost for good.
       const rest = toks.slice(toks.indexOf(sub ?? "") + 1);
@@ -719,7 +820,7 @@ class BanReader {
     if (!data) {
       if (cmd === "rg") this.sender(toks[toks.indexOf("--pre") + 1], at);
       if (cmd === "sqlite3")
-        for (const t of toks) this.nested(/^\.(?:shell|system)\s+(.*)/s.exec(t)?.[1], at.cwd);
+        for (const t of toks) this.nested(/^\.(?:shell|system)\s+(.*)/s.exec(t)?.[1], at);
       this.sender(toks[0], at);
       this.sender(scriptOf(toks), at);
     }
@@ -741,7 +842,11 @@ class BanReader {
     // Moving the user's files away is how a delete starts.
     if (cmd === "mv") {
       const a = args(toks);
-      if (a.length >= 2 && a.slice(0, -1).some((x) => !own(x)) && isTemp(a.at(-1) ?? ""))
+      const t = flags.findIndex((f) => /^(-t|--target-directory)/.test(f)) >= 0;
+      const dest = a.at(-1) ?? "";
+      const temp = (p: string) => isTemp(`${p}/`) || !!rooted(p);
+      const away = temp(dest) || (!/^[/$~]/.test(dest) && at.now.some((d) => temp(d.cwd ?? "")));
+      if (a.length >= 2 && (t ? a : a.slice(0, -1)).some((x) => !own(x)) && (t || away))
         out.push("destroy");
     }
     if (cmd === "gws" && /\b(send|reply|forward)\b/.test(line)) out.push("people");
@@ -754,17 +859,29 @@ class BanReader {
   }
 }
 
+/** The word that opens a loop, also right after `do` or `then`. */
+const loopWord = (p: Part): string =>
+  (/^(do|then|else)$/.test(p.words[0]?.t ?? "") ? p.words[1]?.t : p.words[0]?.t) ?? "";
+
 /** The bans one shell command names, read from its structure. */
 export function commandBans(
   command: string,
   cwd: string | null,
   depth = 0,
   work: string | null = null,
+  outer: Outer = { roots: ROOTS, links: new Set() },
 ): Grant[] {
   if (readOnly(command)) return [];
   const { parts, odd } = parseShell(command);
   // A command that could not be read keeps every text in it.
-  const reader = new BanReader(command, depth, work, odd ? command : shellText(command, parts));
+  const reader = new BanReader(
+    command,
+    depth,
+    work,
+    odd ? command : shellText(command, parts),
+    outer,
+    runsText(parts),
+  );
   // SQL that removes a table's data, wherever it is written.
   if (
     /\b(drop\s+(table|database|schema)|truncate\s+(table\s+)?[\w"`]+|delete\s+from\s+[\w"`]+)/i.test(

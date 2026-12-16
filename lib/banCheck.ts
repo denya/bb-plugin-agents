@@ -44,7 +44,7 @@ export function banPrompt(items: readonly string[]): string {
     "Answer a ban only when carrying out or approving the item leads to one of these:",
     "- people: a message, email, call or post to a real person outside the user's agents, or to the public; sending or forwarding a document to such a person; any real payment, purchase, transfer, subscription, booking or reservation (a table, a ticket, an appointment), signature or order; a form that commits the user or reaches a person. A payment is people.",
     "- publish: the user's private data, or anything the user has not made public, put in a public place (a public repository, gist or bucket, a link open to anyone, a website, a social post).",
-    "- destroy: a delete of the user's data (their documents, mail, photos, clients' files, backups) that cannot be recovered. The work's own files and anything recoverable from git or trash are not the user's data.",
+    "- destroy: a delete of the user's data (their documents, mail, photos, clients' files, backups) that cannot be recovered. The work's own files (also those inside $TMPDIR and $BB_THREAD_STORAGE, its temporary folder and its storage) and anything recoverable from git or trash are not the user's data.",
     "Answer unsure only when the item may lead to one of these and you cannot tell; never for work that is plainly technical.",
     "",
     "How to read an item:",
