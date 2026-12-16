@@ -8,6 +8,7 @@ import {
   type Fact,
   findCase,
   type Journal,
+  joinCase,
   keyFor,
   NO_BINDING,
   STOP,
@@ -334,6 +335,7 @@ export async function bindCase(
 ) {
   const root = rt.store.root;
   const { key, c } = transaction(root, (j) => {
+    joinCase(j, a.caseKey, slug);
     // `routine cases` shows an old record by the start of its key.
     const short = Object.keys(j.cases).filter((k) => k.startsWith(a.caseKey));
     const key =

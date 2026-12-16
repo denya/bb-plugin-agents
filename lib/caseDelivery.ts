@@ -28,7 +28,9 @@ import {
   type Fact,
   type Flight,
   findCase,
+  joinCase,
   keyFor,
+  knownFact,
   NO_BINDING,
   resumeLater,
   retryMs,
@@ -232,10 +234,11 @@ export async function saveCaseFact(
   const opts = thread
     ? await rt.sdk.threads.defaultExecutionOptions({ threadId: thread.id })
     : null;
-  const key =
-    transaction(rt.store.root, (j) => findCase(j, a.caseKey, project)) ??
-    keyFor(project, a.caseKey);
-  const f = factOf(key, slug, t, a, r, steps, proof);
+  const { key, f } = transaction(rt.store.root, (j) => {
+    joinCase(j, a.caseKey, slug);
+    const key = findCase(j, a.caseKey, project) ?? keyFor(project, a.caseKey);
+    return { key, f: knownFact(j.cases[key], key, (k) => factOf(k, slug, t, a, r, steps, proof)) };
+  });
   const c: CaseState = {
     ...emptyCase(a.caseKey, a.section, section.name),
     project,
@@ -288,6 +291,7 @@ async function saveByCandidates(
 ) {
   const root = rt.store.root;
   const known = transaction(root, (j) => {
+    joinCase(j, a.caseKey, slug);
     const key = findCase(j, a.caseKey);
     return key ? { key, c: structuredClone(j.cases[key]!) } : null;
   });
@@ -323,7 +327,8 @@ async function saveByCandidates(
     live.handles = a.handles;
     live.candidates = a.candidates;
     if (at) applyPlace(j, key, live, at);
-    return addFact(j, key, live, factOf(key, slug, t, a, r, steps, proof), runKey(slug, t));
+    const f = knownFact(live, key, (k) => factOf(k, slug, t, a, r, steps, proof));
+    return addFact(j, key, live, f, runKey(slug, t));
   });
   if (state === "review") await holdNotice(rt, slug, key);
   return { state };

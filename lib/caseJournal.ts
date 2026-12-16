@@ -68,6 +68,8 @@ export type CaseState = {
   lease?: { token: string; until: number };
   /** The stable case key of the handover; the journal key stays what it was. */
   caseKey?: string;
+  /** Journal keys of the records joined into this one: their fact ids were made from them. */
+  aka?: string[];
   /** The client's @usernames and the threads named by the last handover. */
   handles?: string[];
   candidates?: string[];
@@ -146,11 +148,64 @@ export const recheckable = (c: CaseState, now: number) =>
 /** Ready for the next look: a send, its outcome, or a held case's recheck. */
 export const caseDue = (c: CaseState, now: number) =>
   c.pending.length > 0 && (c.hold && !c.flight ? recheckable(c, now) : c.due <= now);
+const sameCase = (j: Journal, caseKey: string) =>
+  Object.entries(j.cases).filter(
+    ([k, c]) => c.caseKey === caseKey || k === keyFor(c.project, caseKey),
+  );
 /** The case of a handover: by its own key, or an older record by project and key. */
 export function findCase(j: Journal, caseKey: string, project?: string) {
-  const all = Object.entries(j.cases);
-  const hits = all.filter(([k, c]) => c.caseKey === caseKey || k === keyFor(c.project, caseKey));
-  return (hits.find(([, c]) => c.project === project) ?? hits[0])?.[0] ?? null;
+  const hits = sameCase(j, caseKey);
+  return (
+    (hits.find(([, c]) => c.project === project) ??
+      hits.find(([, c]) => c.root && !c.hold) ??
+      hits[0])?.[0] ?? null
+  );
+}
+/**
+ * AGT-563: a case that moved to another project got a second record, and each held the thread
+ * from the other. Records of one case key and one agent become one: the record with a live
+ * thread stays, the updates keep their order, oldest record first. Never while one is being
+ * sent, or when the outcome of a send is unknown.
+ */
+export function joinCase(j: Journal, caseKey: string, slug: string, now = Date.now()) {
+  const hits = sameCase(j, caseKey);
+  const busy = ([, c]: [string, CaseState]) =>
+    !!c.flight || (c.lease?.until ?? 0) > now || (!!c.hold && !unbound(c));
+  const other = ([, c]: [string, CaseState]) => {
+    const owner = c.from?.slug ?? c.pending[0]?.slug;
+    return !!owner && owner !== slug;
+  };
+  if (hits.length < 2 || hits.some(busy) || hits.some(other)) return;
+  const [key, keep] = [...hits].reverse().find(([, c]) => c.root && !c.hold) ?? hits.at(-1)!;
+  const gone = hits.filter(([k]) => k !== key);
+  for (const [, c] of gone)
+    for (const f of c.pending) {
+      // The thread that stays never saw what a resume request refers to.
+      f.text = f.original ?? f.text;
+      delete f.original;
+      if (f.begun) f.begun = "elsewhere";
+    }
+  keep.caseKey = caseKey;
+  keep.pending = hits.flatMap(([, c]) => c.pending);
+  keep.done = [...new Set(hits.flatMap(([, c]) => c.done))];
+  keep.history = [...new Set(hits.flatMap(([, c]) => c.history))];
+  keep.aka = [
+    ...new Set([...(keep.aka ?? []), ...gone.flatMap(([k, c]) => [k, ...(c.aka ?? [])])]),
+  ];
+  for (const [k] of gone) {
+    delete j.cases[k];
+    for (const [anchor, owner] of Object.entries(j.roots)) if (owner === k) delete j.roots[anchor];
+    for (const list of Object.values(j.deliveries ?? {}))
+      for (const d of list) if (d.key === k) d.key = key;
+  }
+}
+/** The fact as this case knows it: an event already taken by a joined record keeps its id. */
+export function knownFact(c: CaseState | undefined, key: string, make: (key: string) => Fact) {
+  for (const k of c?.aka ?? []) {
+    const f = make(k);
+    if (c!.done.includes(f.id) || c!.pending.some((x) => x.id === f.id)) return f;
+  }
+  return make(key);
 }
 /** A step that ended with no receipt: it could not run, or its material was not enough (AGT-561). */
 export const ended = (j: Journal, id: string) => {

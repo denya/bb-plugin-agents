@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { bindCase, caseRows, namesClient } from "./caseBinding.ts";
+import { saveCaseFact } from "./caseDelivery.ts";
 import { caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
-import { AMBIGUOUS, keyFor, RESUME_TEXT } from "./caseJournal.ts";
+import { AMBIGUOUS, type CaseState, joinCase, keyFor, RESUME_TEXT } from "./caseJournal.ts";
 import { caseProblem, outstanding } from "./caseSteps.ts";
 
 const old = (thread: string | null) => ({
@@ -315,4 +316,60 @@ test("an archived reserve is forgotten and a new one may be made", async () => {
   expect(w.state().active!.thread).not.toBe(first);
   expect(w.state().done).toHaveLength(2);
   expect(TITLE).toContain(HANDLE);
+});
+
+test("two records of a case that changed project become one: oldest first, nothing sent twice", async () => {
+  const w = await caseWorld();
+  // The old handover form: one record per project, the second holds the new thread.
+  w.add("thr_root");
+  const first = w.fact([], old("thr_root"));
+  await saveCaseFact(w.rt, "s", w.run, first);
+  await w.drive();
+  await w.drive();
+  await w.save([], old("thr_root"));
+  w.threads.get("thr_root")!.archivedAt = 1;
+  const before = w.journal((j) => {
+    const [[k, c]] = Object.entries(j.cases) as [[string, CaseState]];
+    const key = keyFor("project2", "case-0001");
+    j.cases[key] = {
+      ...structuredClone(c),
+      project: "project2",
+      root: "thr_next",
+      pending: [{ ...c.pending[0]!, id: "later", text: "later fact" }],
+      done: [],
+    };
+    j.roots[keyFor("project2", "thr_next")] = key;
+    j.deliveries!.other = [{ key: k, id: c.pending[0]!.id }];
+    c.pending[0]!.original = c.pending[0]!.text;
+    c.pending[0]!.text = RESUME_TEXT;
+    c.lease = { token: "t", until: Date.now() + 60000 };
+    return { k, key, text: c.pending[0]!.original };
+  });
+  w.add("thr_next", { projectId: "project2" });
+  const join = (slug = "s") => w.journal((j) => joinCase(j, "case-0001", slug));
+  const count = () => w.journal((j) => Object.keys(j.cases).length);
+  join();
+  expect(count()).toBe(2);
+  w.journal((j) => delete j.cases[before.k]!.lease);
+  join("w");
+  expect(count()).toBe(2);
+  await bindCase(w.rt, "s", { caseKey: "case-0001", thread: "thr_next", username: HANDLE });
+  expect(count()).toBe(1);
+  expect(w.key()).toBe(before.key);
+  expect(w.state().pending.map((f) => f.text)).toEqual([before.text, "later fact"]);
+  expect(w.journal((j) => j.deliveries!.other![0]!.key)).toBe(before.key);
+  expect(w.journal((j) => Object.values(j.roots))).toEqual([before.key]);
+  // The event the old thread already took is known by its old id.
+  const again = { ...first, project: undefined, thread: undefined };
+  const out = await saveCaseFact(w.rt, "s", w.run, {
+    ...again,
+    candidates: ["thr_next"],
+    handles: [HANDLE],
+  });
+  expect(out.state).toBe("confirmed");
+  expect(w.state().pending).toHaveLength(2);
+  for (let i = 0; i < 4; i++) await w.drive();
+  expect(w.sends.map((s) => s.thread)).toEqual(["thr_root", "thr_next", "thr_next"]);
+  expect(w.sends[1]!.text).toContain(before.text);
+  expect(w.sends[2]!.text).toContain("later fact");
 });
