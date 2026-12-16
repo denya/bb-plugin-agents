@@ -333,7 +333,7 @@ export function questionChoices(text: string): {
   }
   const a = ACTION_LINE.exec(out);
   if (a) {
-    const t = (a[1] ?? "").trim().slice(0, 300);
+    const t = (a[1] ?? "").trim();
     if (t) action = t;
     out = out.replace(a[0], "");
   }

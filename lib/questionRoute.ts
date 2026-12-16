@@ -12,6 +12,7 @@ import { runText } from "./turnRun.ts";
 // agents_question_answer keyed by the question id; the answer goes to the same
 // task (first answer wins: compare-and-set on task, revision and id).
 //
+// AGT-550: internal coordination stays with the desk. For a user decision,
 // AGT-504 (D-100): the asker gets one turn. When it passes, its answer is
 // refused as the user's (money, people, privacy), its woken turn ends without
 // settling it, its turn has not run in 15 min, or it is archived, the plugin
@@ -26,7 +27,7 @@ import { runText } from "./turnRun.ts";
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
 import { banLabel, cardBans, textBans } from "./bans.ts";
 import { answerBlockedTap, blockedTapOf } from "./blockedTap.ts";
-import { offerTaskChoice } from "./choices.ts";
+import { offerTaskChoice, syncSharedResult } from "./choices.ts";
 import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
 import { fmtDate, queueReturn, userMessageWith } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
@@ -112,7 +113,7 @@ function questionText(rt: Runtime, owner: string, task: Task, id: string, text: 
     `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, has a question (${id}):`,
     text.trim(),
     "",
-    `Answer it in this turn with agents_question_answer { id: "${id}", answer }: the same work continues with your answer. If you cannot answer, pass it: agents_question_answer { id: "${id}", pass: true }; the plugin then asks the user in their chat. Do not ask the user yourself. If the user answered you in your chat, answer with the tool in their words: in their turn, or with userWords.`,
+    `Answer it in this turn with agents_question_answer { id: "${id}", answer }: the same work continues with your answer. If you cannot answer, pass it: agents_question_answer { id: "${id}", pass: true }; internal coordination stays with the requesting desk. For a real user decision use agents_choice with about and the exact action. Do not ask the user yourself. If the user answered you in your chat, answer with the tool in their words: in their turn, or with userWords.`,
   ].join("\n");
 }
 
@@ -176,6 +177,34 @@ async function toUser(rt: Runtime, owner: string, task: Task): Promise<void> {
   await rt.notify(owner, task, q.text, "needs_you");
 }
 
+// A plain coordination request has no user decision attached. A missed turn
+// never changes its audience. Keep the original route if nobody is live.
+export function internalQuestion(owner: string, task: Task) {
+  const q = task.needsYou;
+  return (
+    !!task.exchange &&
+    task.exchange.asker !== owner &&
+    !task.route &&
+    !task.routine &&
+    !task.computer &&
+    q?.type === "question" &&
+    !q.ownerOnly &&
+    !q.interactionId &&
+    !q.action &&
+    !q.options?.length &&
+    !q.atDesk
+  );
+}
+
+async function keepInternal(rt: Runtime, owner: string, task: Task) {
+  const fd = frontDeskOf(rt, owner, task);
+  const target = fd === owner ? task.exchange?.asker : fd;
+  if (!target) return;
+  if (task.needsYou?.askedOf !== target) await sendQuestion(rt, owner, task, target);
+  else if (!task.needsYou.rewokenAt && alive(rt, target))
+    await sendQuestion(rt, owner, task, target, { rewake: true });
+}
+
 /**
  * AGT-504 (D-100): only the user can settle the task's question, step or
  * approval: one card at the front desk, one push there. The owner's chat keeps
@@ -187,6 +216,10 @@ export async function toFrontDesk(rt: Runtime, owner: string, task: Task): Promi
   const q = task.needsYou;
   const x = task.exchange;
   if (!q) return owner;
+  if (internalQuestion(owner, task)) {
+    await keepInternal(rt, owner, task);
+    return q.askedOf ?? owner;
+  }
   const fd = frontDeskOf(rt, owner, task);
   if (fd === owner || !x) {
     delete q.atDesk;
@@ -572,6 +605,8 @@ export async function answerQuestion(
         state:
           "It is already the user's: a card in your chat. Their answer goes to the work by itself; do nothing more.",
       };
+    if (asked()?.needsYou?.action)
+      throw new Error("Only an explicit answer on this action card can decide it.");
     if (card)
       throw new Error(
         "Only the user decides this approval: it is a card in your chat, and their tap goes to the work.",
@@ -677,6 +712,10 @@ export async function answerQuestion(
         return { user: ownerOnly, desk: await toFrontDesk(rt, held.owner, t) };
       }
       if (args.pass) {
+        if (internalQuestion(held.owner, t)) {
+          await keepInternal(rt, held.owner, t);
+          return { passed: t.needsYou?.askedOf ?? null };
+        }
         // AGT-504: a pass goes to the user at once (the front desk), never to another agent.
         return { user: "passed", desk: await toFrontDesk(rt, held.owner, t) };
       }
@@ -743,6 +782,7 @@ export async function answerQuestion(
     if (!h) return;
     // AGT-504: this holder is the front desk itself: its record becomes the
     // user's copy (the card the outbox posts here finds it).
+    if ("passed" in outcome && outcome.passed === holder) return;
     if ("user" in outcome && outcome.desk === holder) {
       h.forUser = true;
       h.state = "open";
@@ -773,7 +813,11 @@ export async function answerQuestion(
           : `refused: only the user answers this (${outcome.user}). The plugin shows it as a card in ${where}; their answer goes to the work by itself. Do not ask it again.`,
     };
   }
-  if ("passed" in outcome) return { state: "passed to the user" };
+  if ("passed" in outcome)
+    return {
+      state:
+        "Internal question stays with the requesting desk. Resolve it there. Use agents_choice with about and the exact action for a separate user decision.",
+    };
   return { state: "answered" };
 }
 
@@ -793,6 +837,7 @@ export async function escalateQuestions(
     const since = Date.parse(q.askedOfAt ?? "");
     if (q.atDesk) {
       if (!alive(rt, q.atDesk)) await toFrontDesk(rt, owner, task);
+      else await syncSharedResult(rt, owner, task);
       continue;
     }
     if (q.type === "approval" && q.interactionId) {
@@ -876,7 +921,7 @@ function agentHeldLines(rt: Runtime, holder: string, held: HeldQuestion[]): stri
   if (!others.length) return ownLines;
   return [
     ...ownLines,
-    "Questions of work you asked other agents for wait on you (answer each in this turn with agents_question_answer, or pass: true and the plugin asks the user; the user does not see them otherwise):",
+    "Questions of work you asked other agents for wait on you (answer each in this turn with agents_question_answer, internal coordination stays with you on pass; the user does not see them otherwise):",
     ...others.map(
       (h) =>
         `- ${h.id} · «${nameOf(rt, h.owner)}» · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(

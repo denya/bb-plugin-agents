@@ -34,7 +34,7 @@ import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { cardLive, outcomeLabel } from "../lib/cardAsk.ts";
 import { chatLabels, conversationLanguage } from "../lib/chatLanguage.ts";
-import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.ts";
+import { edgeLoad, nextQuestion, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
   anchorCorrection,
@@ -119,11 +119,11 @@ import {
   nextDivider,
   unreadEntries,
 } from "../lib/unread.ts";
-import { needsCardLive, type WaitingItem, waitingKey, withoutHidden } from "../lib/waiting.ts";
+import { needsCardLive } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { ChatRows, type RowAccess } from "./ChatRows.tsx";
-import { ChoiceCard, postTap } from "./ChoiceCard.tsx";
+import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import {
@@ -1740,150 +1740,6 @@ function CardAsk({
 
 // ----- what waits on the user (lib/waiting.ts) ------------------------------------------------
 
-/**
- * The yellow mark explained where it can be acted on: what waits, where Open
- * leads, and Dismiss. Visible text, not a tooltip, so it works on a phone.
- */
-function WaitingBar({
-  items,
-  onShow,
-  onOpen,
-  onDismiss,
-  onNext,
-}: {
-  items: readonly WaitingItem[];
-  onShow: (i: WaitingItem) => void;
-  onOpen: (i: WaitingItem) => void;
-  /** Dismiss; for a choice card (AGT-506) ✕, or «Later» with `later`. */
-  onDismiss: (i: WaitingItem, later?: boolean) => void;
-  /** Shows the next waiting card in the chat; returns its place, 1-based, or 0. */
-  onNext: () => number;
-}) {
-  // Two or more: one line with the count and "Next", the list on demand, so
-  // the bar never takes over a phone screen.
-  const [open, setOpen] = useState(false);
-  const [at, setAt] = useState(0);
-  if (items.length === 0) return null;
-  const btn =
-    "rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-1.5";
-  const inChat = waitingInChat(items).length;
-  const many = items.length > 1;
-  return (
-    <section
-      aria-label="Waiting on you"
-      className="mx-auto mt-1 flex w-full max-w-3xl flex-col gap-1 px-4 md:px-6"
-    >
-      {many ? (
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border-l-2 border-warning bg-warning/10 py-1 pl-2 pr-1 text-xs text-warning-text">
-          <Icon name="AlertCircle" className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 basis-32 font-medium">
-            {items.length} waiting on you
-            {at > 0 && inChat > 0 ? (
-              <span className="font-normal tabular-nums">
-                {" "}
-                · {Math.min(at, inChat)}/{inChat}
-              </span>
-            ) : null}
-          </span>
-          <span className="flex shrink-0 gap-0.5">
-            {inChat > 0 ? (
-              <button
-                type="button"
-                className={`${btn} flex items-center gap-1`}
-                title="Go to the next card that waits on you"
-                onClick={() => setAt(onNext())}
-              >
-                Next
-                <Icon name="ArrowDown" className="size-3" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className={btn}
-              aria-expanded={open}
-              onClick={() => setOpen(!open)}
-            >
-              {open ? "Hide" : "List"}
-            </button>
-          </span>
-        </div>
-      ) : null}
-      {many && !open ? null : (
-        <div className={many ? "flex max-h-40 flex-col gap-1 overflow-y-auto" : "contents"}>
-          {items.map((i) => (
-            <div
-              key={i.ref}
-              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border-l-2 border-warning bg-warning/10 py-1 pl-2 pr-1 text-xs text-warning-text"
-            >
-              <Icon name="AlertCircle" className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 basis-48">
-                <span className="font-medium">Waiting on you:</span>{" "}
-                {i.type === "choice"
-                  ? `a question: «${i.title}». Tap an answer on the card or reply to it.`
-                  : i.type === "step"
-                    ? `your step for «${i.title}». Show the card and press Done when it is done.`
-                    : i.type === "question"
-                      ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
-                      : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
-                {i.type !== "question" && i.type !== "choice" && i.text ? (
-                  <span className="mt-0.5 block break-words font-mono text-[11px] opacity-80">
-                    {i.text}
-                  </span>
-                ) : null}
-              </span>
-              <span className="flex shrink-0 gap-0.5">
-                {i.entryId ? (
-                  <button type="button" className={btn} onClick={() => onShow(i)}>
-                    {i.type === "question" || i.type === "choice" ? "Answer" : "Show"}
-                  </button>
-                ) : null}
-                {i.threadId && i.type !== "step" ? (
-                  <button type="button" className={btn} onClick={() => onOpen(i)}>
-                    Open thread
-                  </button>
-                ) : null}
-                {i.type === "choice" ? (
-                  <>
-                    <button
-                      type="button"
-                      className={btn}
-                      onClick={() => onDismiss(i, true)}
-                      title="Hide it for 3 hours (at night until 09:00); it comes back with one push"
-                    >
-                      Later
-                    </button>
-                    <button
-                      type="button"
-                      className={btn}
-                      onClick={() => onDismiss(i)}
-                      title="Close it without an answer; the work goes on without it and does not ask again"
-                    >
-                      Don't answer
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className={`${btn} ${i.type === "step" ? "hidden" : ""}`}
-                    onClick={() => onDismiss(i)}
-                    title={
-                      i.type === "question" || i.routed
-                        ? "Take the mark off; the work keeps its state"
-                        : "Take the mark off and stop the work waiting on it"
-                    }
-                  >
-                    {i.type === "question" || i.routed ? "Dismiss" : "Dismiss and stop"}
-                  </button>
-                )}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 function Notice({
   entry,
   onAction,
@@ -2219,7 +2075,10 @@ export function AgentChat({
       // AGT-435: a smooth jump is ours until it settles: its scroll events
       // load no page midway.
       if (smooth) jumpUntil.current = Date.now() + JUMP_SETTLE_MS;
-      el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+      el.scrollIntoView({
+        block: flash ? "start" : "center",
+        behavior: smooth ? "smooth" : "auto",
+      });
       if (!flash) return true;
       const ring = ["ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"];
       el.classList.add("rounded-xl", ...ring);
@@ -3003,11 +2862,15 @@ export function AgentChat({
     const listEl = scrollRef.current;
     const isHeld = !firstShow && !sentAtEnd && !!listEl && keepHeld(listEl);
     if (!isHeld) pressedRow.current = null;
+    const newQuestion = arrived.some(
+      (e) => (e.kind === "agent" || e.kind === "task") && e.choice?.state === "open",
+    );
+    if (newQuestion && !firstShow && !sentAtEnd && !prev?.win) following.current = null;
     const where = landingWhileHeld(
       landing({
         firstShow,
         backToLatest: prev?.slug === slug && prev.win,
-        wasAtBottom: arrivedAtBottom.current,
+        wasAtBottom: arrivedAtBottom.current && !newQuestion,
         sentAtEnd,
         hasUnreadLine: hasLine,
         lineLate,
@@ -3084,59 +2947,70 @@ export function AgentChat({
   const newCount = newBelow ? countBelow(entries, newBelow) : 0;
   const showNewBelow = newBelow && !win && (!toEnd || newCount === 0) && !(jump && liveCount > 0);
 
-  // "Waiting on you": Next goes through the waiting cards in
-  // chat order and flashes each; a card older than the page loads around it.
-  // Dismissed on this page: hidden on the click, before the agent's queue
-  // gets to it (lib/waiting.ts withoutHidden, B-044).
-  const [hiddenWaiting, setHiddenWaiting] = useState<ReadonlySet<string>>(() => new Set());
-  const allWaiting = peers.get(slug)?.waiting ?? [];
-  const waiting = withoutHidden(allWaiting, hiddenWaiting);
-  const hiddenCards = new Set(
-    allWaiting.filter((i) => hiddenWaiting.has(waitingKey(i))).map((i) => i.entryId),
-  );
+  const waiting = peers.get(slug)?.waiting ?? [];
   // Worker cards in the chat (B-078): the newest that waits opens by itself.
   const [cardOpen, setCardOpen] = useState<Record<string, boolean>>({});
   let newestLiveCard: string | null = null;
   for (const e of entries)
     if (e.kind === "task" && e.cardId && cardLive(e, taskByRef.get(e.task))) newestLiveCard = e.id;
-  const dismiss = (i: WaitingItem, later = false) => {
-    const key = waitingKey(i);
-    const toggle = (on: boolean) =>
-      setHiddenWaiting((h) => {
-        const next = new Set(h);
-        if (on) next.add(key);
-        else next.delete(key);
-        return next;
-      });
-    toggle(true);
-    // AGT-506: a choice card's ✕ and «Later» go through the card's own route.
-    if (i.type === "choice") {
-      void postTap(i.owner ?? slug, i.ref.slice("choice:".length), later ? "later" : "dismiss")
-        .then((out) => {
-          if (!out.ok) {
-            toggle(false);
-            if (out.error) say(out.error);
-          }
-        })
-        .catch((err) => {
-          toggle(false);
-          say(errorText(err));
-        });
-      return;
-    }
-    void rpc.call("tasks.dismissNeeds", { slug, task: i.ref }).catch((err) => {
-      toggle(false);
-      say(errorText(err));
-    });
-  };
   const lastWaiting = useRef<string | null>(null);
-  const toNextWaiting = (): number => {
-    const next = nextWaiting(waiting, lastWaiting.current);
-    if (!next) return 0;
-    lastWaiting.current = next.entryId;
-    jumpTo(next.entryId);
-    return waitingInChat(waiting).findIndex((i) => i.ref === next.ref) + 1;
+  const [visibleQuestions, setVisibleQuestions] = useState<Set<string>>(new Set());
+  const ids = waitingInChat(waiting)
+    .map((i) => i.entryId)
+    .join(" ");
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !ids) return;
+    const anchors = ids.split(" ");
+    const measure = () => {
+      const box = root.getBoundingClientRect();
+      const seen = new Set(
+        anchors.filter((id) => {
+          const rect = root
+            .querySelector(`[data-entry="${CSS.escape(id)}"]`)
+            ?.getBoundingClientRect();
+          return rect?.height && rect.top >= box.top - 1 && rect.top < box.bottom;
+        }),
+      );
+      setVisibleQuestions((old) =>
+        old.size === seen.size && [...seen].every((id) => old.has(id)) ? old : seen,
+      );
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(root);
+    if (root.firstElementChild) resize.observe(root.firstElementChild);
+    const changes = new MutationObserver(measure);
+    changes.observe(root, { childList: true, subtree: true });
+    root.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      resize.disconnect();
+      changes.disconnect();
+      root.removeEventListener("scroll", measure);
+    };
+  }, [ids, slug]);
+  const offscreen = waiting.filter((i) => !i.entryId || !visibleQuestions.has(i.entryId));
+  const toNextWaiting = () => {
+    const next = nextQuestion(waiting, offscreen, lastWaiting.current);
+    if (!next) return;
+    lastWaiting.current = next.entryId ?? next.ref;
+    if (next.entryId) jumpTo(next.entryId);
+    else if (next.threadId) {
+      if (next.routed) navigate.toThread(next.threadId);
+      else open(next.ref, next.title, next.threadId);
+    }
   };
+  useEffect(() => {
+    if (!waiting.length) lastWaiting.current = null;
+    if (
+      target &&
+      target.anchor === lastWaiting.current &&
+      !waiting.some((i) => i.entryId === target.anchor)
+    ) {
+      setTarget(null);
+      toNextWaiting();
+    }
+  });
   // From the Background panel: the task's waiting card, else its newest
   // "needs you" card on the page. False when there is none to show.
   const showTaskInChat = (ref: string): boolean => {
@@ -3571,7 +3445,7 @@ export function AgentChat({
     } else if (e.kind === "task" && e.cardId) {
       // A worker's card: shown whether or not it is the task's newest entry (B-078).
       const task = taskByRef.get(e.task);
-      const live = cardLive(e, task) && !hiddenCards.has(e.id);
+      const live = cardLive(e, task);
       const thread = task?.threadId ?? e.thread;
       rows.push(
         <CardAsk
@@ -3590,8 +3464,7 @@ export function AgentChat({
       const task = taskByRef.get(e.task);
       const latest = latestOfTask.get(e.task) === e.id;
       // Yellow only while the task still waits on this card (B-044).
-      const live =
-        needsCardLive(e, task, latestOfTask.get(e.task) ?? null) && !hiddenCards.has(e.id);
+      const live = needsCardLive(e, task, latestOfTask.get(e.task) ?? null);
       if (isMessageTask(e)) {
         const suffix =
           e.event === "review"
@@ -3762,6 +3635,24 @@ export function AgentChat({
       if (!e.settled && !(e.level === "info" && e.text === "The agent was stopped."))
         rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
     }
+    const pending = waiting.find(
+      (i) => i.entryId === e.id && i.type !== "choice" && i.type !== "step",
+    );
+    if (pending)
+      rows.push(
+        <button
+          key={`${e.id}:dismiss`}
+          type="button"
+          className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover"
+          onClick={() =>
+            void rpc
+              .call("tasks.dismissNeeds", { slug, task: pending.ref })
+              .catch((err) => say(errorText(err)))
+          }
+        >
+          {pending.routed || pending.type === "question" ? "Dismiss" : "Dismiss and stop"}
+        </button>,
+      );
     // AGT-496: a question with answer buttons, under the message that asks it.
     if ((e.kind === "agent" || e.kind === "task") && e.choice) {
       rows.push(
@@ -3994,22 +3885,6 @@ export function AgentChat({
             onResize={keepEndOnTray}
             onOpen={(i) => open(i.ref, i.title, i.threadId)}
           />
-          <WaitingBar
-            items={waiting}
-            onNext={toNextWaiting}
-            onShow={(i) => {
-              if (!i.entryId) return;
-              const e = entries.find((x) => x.id === i.entryId);
-              if (e && i.type === "question") replyTo(e);
-              jumpTo(i.entryId);
-            }}
-            onOpen={(i) => {
-              if (!i.threadId) return;
-              if (i.routed) navigate.toThread(i.threadId);
-              else open(i.ref, i.title, i.threadId);
-            }}
-            onDismiss={dismiss}
-          />
           {win ? (
             <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
               <span>Earlier messages</span>
@@ -4040,6 +3915,24 @@ export function AgentChat({
             </div>
           ) : null}
           <Composer
+            questionJump={
+              offscreen.length ? (
+                <button
+                  type="button"
+                  aria-label={
+                    lang === "ru"
+                      ? `К следующему вопросу, всего ${waiting.length}`
+                      : `Next question, ${waiting.length} total`
+                  }
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={toNextWaiting}
+                  className="flex h-8 min-w-9 shrink-0 pointer-coarse:size-10 items-center justify-center gap-1 rounded-full border border-warning bg-background px-1 text-xs tabular-nums text-warning-text shadow-sm hover:bg-state-hover"
+                >
+                  <Icon name="ArrowUp" className="size-4" />
+                  {waiting.length}
+                </button>
+              ) : null
+            }
             slug={slug}
             agentName={agentName}
             personalProjectId={personalProjectId}

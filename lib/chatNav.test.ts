@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { EDGE_LOAD_PX, edgeLoad, nextWaiting, showToEnd, waitingInChat } from "./chatNav.ts";
+import {
+  EDGE_LOAD_PX,
+  edgeLoad,
+  nextQuestion,
+  nextWaiting,
+  showToEnd,
+  waitingInChat,
+} from "./chatNav.ts";
 import type { WaitingItem } from "./waiting.ts";
 
 const item = (ref: string, entryId: string | null): WaitingItem => ({
@@ -20,19 +27,18 @@ test("nextWaiting goes through the cards in chat order and wraps round", () => {
     item("c", "c_000200"),
   ];
   expect(waitingInChat(items).map((i) => i.ref)).toEqual(["a", "b", "c"]);
+  expect(nextQuestion(items, items.slice(2), null)?.ref).toBe("c");
+  expect(nextQuestion(items, items, "c_000200")?.ref).toBe("x");
+  expect(nextQuestion(items, items, "x")?.ref).toBe("a");
   expect(nextWaiting(items, null)?.ref).toBe("a");
   expect(nextWaiting(items, "c_000010")?.ref).toBe("b");
   expect(nextWaiting(items, "c_000090")?.ref).toBe("c");
   expect(nextWaiting(items, "c_000200")?.ref).toBe("a");
-});
-
-test("nextWaiting goes on after a card that left the list", () => {
-  // "b" (c_000090) was shown, then answered: the next is the one after where it sat.
-  const items = [item("a", "c_000010"), item("c", "c_000200")];
-  expect(nextWaiting(items, "c_000090")?.ref).toBe("c");
-});
-
-test("nextWaiting is null when no item has a card in the chat", () => {
+  {
+    // "b" (c_000090) was shown, then answered: the next is the one after where it sat.
+    const items = [item("a", "c_000010"), item("c", "c_000200")];
+    expect(nextWaiting(items, "c_000090")?.ref).toBe("c");
+  }
   expect(nextWaiting([item("x", null)], null)).toBeNull();
   expect(nextWaiting([], "c_000001")).toBeNull();
 });

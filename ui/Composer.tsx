@@ -207,6 +207,7 @@ export function Composer({
   setReply,
   onSend,
   onSendFailed,
+  questionJump,
   onHeightChange,
 }: {
   slug: string;
@@ -222,6 +223,7 @@ export function Composer({
   /** Called when that message did not go out. */
   onSendFailed?: () => void;
   /** Called when the composer height changes (paste, voice bar) so the chat keeps its bottom anchor. */
+  questionJump?: React.ReactNode;
   onHeightChange?: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -990,6 +992,7 @@ export function Composer({
                 ) : null}
               </span>
             </button>
+            {questionJump}
             <button
               type="button"
               aria-label={sendLabel(voice, sendingVoice)}

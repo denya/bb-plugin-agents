@@ -353,13 +353,17 @@ test("a consent tap approves exactly its stored action, within 24 h, for one tur
     const hit = consentedItems(
       w.rt,
       src,
-      ["publish the test fix to public GitHub.", "open example.com"],
+      ["Publish the test fix to public GitHub", "open example.com"],
       "b:1",
     );
-    expect(hit?.items).toEqual(["publish the test fix to public GitHub."]);
+    expect(hit?.items).toEqual(["Publish the test fix to public GitHub"]);
     expect(consentedItems(w.rt, src, ["publish everything"], "b:1")).toBeNull();
     // Single use: the first turn that uses it owns it.
-    await markConsentUsed(w.rt, HUB, id, "b:1");
+    expect(consentedItems(w.rt, src, ["publish the test fix to public GitHub."], "b:1")).toBeNull();
+    const claims = await Promise.allSettled(
+      ["b:1", "b:2"].map((key) => markConsentUsed(w.rt, HUB, id, key)),
+    );
+    expect(claims.map((c) => c.status)).toEqual(["fulfilled", "rejected"]);
     expect(
       consentedItems(w.rt, src, ["Publish the test fix to public GitHub"], "b:1"),
     ).not.toBeNull();

@@ -72,3 +72,16 @@ export function edgeLoad(s: {
   if (s.dy > 0 && s.inWindow && s.hasNewer && below < EDGE_LOAD_PX) return "newer";
   return null;
 }
+
+/** Thread-only confirmations follow the timeline cards in the same cycle. */
+export function nextQuestion(
+  items: readonly WaitingItem[],
+  outside: readonly WaitingItem[],
+  last: string | null,
+) {
+  const ordered = [...waitingInChat(items), ...items.filter((i) => !i.entryId && i.threadId)];
+  const index = ordered.findIndex((i) => (i.entryId ?? i.ref) === last);
+  if (index >= 0) return ordered[(index + 1) % ordered.length];
+  if (last?.startsWith("c_")) return nextWaiting(items, last) ?? ordered[0];
+  return ordered.find((i) => outside.includes(i));
+}

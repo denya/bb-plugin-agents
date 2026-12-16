@@ -16,7 +16,7 @@
 //
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls store.run(y).
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
@@ -34,6 +34,7 @@ import { exchangeOfTurn } from "./exchange.ts";
 import { decideCard, deliverUserAnswer, waitsOn } from "./questionRoute.ts";
 import { QUESTION_ID_RE } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
+import { finish } from "./taskLife.ts";
 import type { Choice, ChoiceOption, ChoiceView, PendingReturn, Task } from "./types.ts";
 
 export const CHOICE_ID_RE = /^c_[0-9a-z]{10}$/;
@@ -186,6 +187,8 @@ export async function postChoice(
   rt: Runtime,
   slug: string,
   input: {
+    operation?: string | undefined;
+    members?: Choice["members"] | undefined;
     question: string;
     options: ChoiceOption[];
     action?: string | undefined;
@@ -211,16 +214,31 @@ export async function postChoice(
       c.from.kind === "task" &&
       c.from.questionId === input.from.questionId) ||
     (input.from.kind === "held" && c.from.kind === "held" && c.from.held === input.from.held);
-  const existing = all.find(same);
+  const existing = all.find(
+    (c) =>
+      same(c) ||
+      (input.from.kind === "desk" &&
+        c.from.kind === "desk" &&
+        c.state === "open" &&
+        input.root &&
+        input.root.agent === c.root?.agent &&
+        input.root.entryId === c.root.entryId &&
+        input.action &&
+        input.action === c.action &&
+        JSON.stringify(c.options) === JSON.stringify(input.options)),
+  );
   if (existing) return existing;
   const now = new Date();
   const c: Choice = {
     id: newChoiceId(),
+    ...(input.operation && input.members
+      ? { operation: input.operation, members: input.members }
+      : {}),
     at: now.toISOString(),
-    question: clipWords(input.question.trim(), 600),
+    question: input.question.trim(),
     options: input.options.slice(0, 4),
     ...(input.action && input.options.some((o) => o.consent)
-      ? { action: input.action.trim().slice(0, 300) }
+      ? { action: input.action.trim() }
       : {}),
     from: input.from,
     entryId: input.shownIn?.entryId ?? input.attachTo ?? "",
@@ -318,27 +336,48 @@ export async function askChoiceAnywhere(
     key: `c:${id}`,
     ...(rootOfTurn(rt, slug) ? { root: rootOfTurn(rt, slug) } : {}),
   };
-  const entryId = await rt.store.run(at, async () => {
+  const exchange = exchangeOfTurn(rt, slug);
+  const eventKey =
+    draft.action && exchange?.id
+      ? "choice:operation:" +
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              slug,
+              exchange.id,
+              rt.store.require(slug).agent.frontDesk.turnEntryId,
+              draft.action,
+              draft.options,
+            ]),
+          )
+          .digest("hex")
+      : `choice:${slug}:${id}`;
+  const posted = await rt.store.run(at, async () => {
+    const prior = rt.store.view(at).find((e) => e.eventKey === eventKey);
+    if (prior?.kind === "agent" && prior.choice) return { id: prior.choice.id, entryId: prior.id };
+
     const added = await rt.store.append(at, {
       kind: "agent",
       audience: "action",
       text: draft.question,
       choice: { ...choiceView(draft), owner: slug },
-      eventKey: `choice:${slug}:${id}`,
+      eventKey,
     });
     rt.signal(at, "user");
-    return added?.id ?? null;
+    return added ? { id, entryId: added.id } : null;
   });
-  if (!entryId) throw new Error("The card could not be posted.");
-  await rt.store.run(slug, async () => {
+  if (!posted) throw new Error("The card could not be posted.");
+  const created = await rt.store.run(slug, async () => {
     const all = list(rt, slug);
-    all.push({ ...draft, entryId });
+    if (all.some((c) => c.id === posted.id)) return false;
+    all.push({ ...draft, ...posted, key: `c:${posted.id}` });
     await rt.store.saveExchanges(slug);
+    return true;
   });
   // One push there (D-100): the card waits on the user in that chat.
-  await rt.pushText(at, `choice:${at}:${id}`, `${head}: ${draft.question}`);
+  if (created) await rt.pushText(at, `choice:${at}:${posted.id}`, `${head}: ${draft.question}`);
   return {
-    id,
+    id: posted.id,
     note: `The card is in the chat of «${rt.store.get(at)?.agent.name ?? at}», where the user started this request. End your turn: the user's tap comes back here as their message, a reply to this question.`,
   };
 }
@@ -419,6 +458,62 @@ export function waitsOnQuestion(task: Task | undefined, questionId: string): tas
   );
 }
 
+// The desk queue owns the choice. Only a still-live member can receive its tap.
+export function selectMember(rt: Runtime, slug: string, c: Choice) {
+  if (!c.members || c.from.kind !== "held") return true;
+  const from = c.from;
+  const tasks = rt.store.get(from.owner)?.tasks.tasks ?? [];
+  const member = c.members.find((m) => {
+    const t = tasks.find((t) => t.ref === m.task);
+    return waitsOn(t, m) && t?.needsYou?.atDesk === slug && operationOf(t) === c.operation;
+  });
+  if (!member) return false;
+  c.from = { ...from, task: member.task, held: member.id };
+  return true;
+}
+
+function operationOf(t: Task | undefined) {
+  const q = t?.needsYou;
+  const x = t?.exchange;
+  if (!x?.id || !q?.action || !q.options?.length || q.type !== "question" || q.interactionId)
+    return;
+  return JSON.stringify([x.asker, x.id, q.action, q.options, q.blocked?.kind, q.blocked?.value]);
+}
+
+/** In the owner's queue, mirror only a known terminal result of the selected
+ * revision. A missing receipt never authorizes a second worker to run. */
+export async function syncSharedResult(rt: Runtime, owner: string, task: Task) {
+  const q = task.needsYou;
+  if (!q?.atDesk || !q.action || !q.questionId) return;
+  const c = rt.store
+    .get(q.atDesk)
+    ?.exchanges.choices?.find(
+      (c) =>
+        c.chosen &&
+        c.from.kind === "held" &&
+        c.from.owner === owner &&
+        c.operation &&
+        c.operation === operationOf(task) &&
+        c.members?.some((m) => m.id === q.questionId && waitsOn(task, m)),
+    );
+  if (!c?.members || c.from.kind !== "held") return;
+  const from = c.from;
+  if (from.task === task.ref) return;
+  const source = c.members.find((m) => m.id === from.held);
+  const primary = rt.store.task(owner, from.task);
+  if (
+    !source ||
+    !primary?.result ||
+    primary.revision !== source.revision + 1 ||
+    (primary.state !== "done" && primary.state !== "failed")
+  )
+    return;
+  if (q.entryId) await rt.settleQuestionEntry(owner, q.entryId, "answered", "shared result");
+  finish(task, primary.state, { status: primary.state, text: primary.result.text, turnId: null });
+  await rt.store.saveTasks(owner);
+  rt.signal(owner, "task");
+}
+
 /** AGT-504: the longest answer typed in a card's field. */
 export const CHOICE_TEXT_MAX = 4000;
 
@@ -452,6 +547,15 @@ export async function tapChoice(
         state: c.state,
         error: "This card is already answered.",
       };
+    if (!selectMember(rt, slug, c)) {
+      await setState(rt, slug, c, "closed");
+      return {
+        ok: false as const,
+        status: 409 as const,
+        state: c.state,
+        error: "The action is no longer pending.",
+      };
+    }
     if (typed !== null) {
       // AGT-504: a typed answer never takes an option's index, so it is never a consent.
       // A desk's own card takes a reply in its chat instead (4.5 cards shown elsewhere take it here).
@@ -531,7 +635,8 @@ async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Pr
     const { task: ref, questionId } = c.from;
     const delivered = await rt.store.run(slug, async () => {
       const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref);
-      if (!waitsOnQuestion(task, questionId)) return false;
+      if (!waitsOnQuestion(task, questionId) || (c.action && task.needsYou?.action !== c.action))
+        return false;
       await deliverUserAnswer(rt, slug, task, said, null, null);
       return true;
     });
@@ -545,6 +650,8 @@ async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Pr
     ? await rt.store.run(owner, async () => {
         const task = rt.store.get(owner)?.tasks.tasks.find((t) => t.ref === ref);
         if (!waitsOnQuestion(task, heldId) || task.revision !== held.revision) return false;
+        if (c.operation && (operationOf(task) !== c.operation || task.needsYou?.atDesk !== slug))
+          return false;
         // AGT-504: an approval at the front desk is decided by the user's tap.
         if (task.needsYou?.type === "approval") {
           const label = c.options[option]?.label;
@@ -637,6 +744,15 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
   const ownerName = owner?.agent.name ?? q.owner;
   const title = r.title ?? task?.title ?? "";
   const posted = await rt.store.run(fd, async () => {
+    if (!waitsOn(task, q) || task?.needsYou?.atDesk !== fd) return false;
+    const operation = operationOf(task);
+    const since = task.needsYou.since;
+    if (
+      operation &&
+      (task.needsYou.action !== d.action ||
+        JSON.stringify(task.needsYou.options) !== JSON.stringify(d.options))
+    )
+      return false;
     const file = rt.store.require(fd).exchanges;
     const held = file.questions ?? [];
     let h = held.find((x) => x.id === q.id);
@@ -660,6 +776,24 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
     }
     await rt.store.saveExchanges(fd);
     if (!waitsOn(task, h)) return false;
+    const member = { task: q.task, id: q.id, revision: q.revision };
+    const prior = list(rt, fd).find(
+      (c) =>
+        c.from.kind === "held" &&
+        c.from.owner === q.owner &&
+        (c.from.held === q.id ||
+          c.members?.some((m) => m.id === q.id) ||
+          (operation &&
+            c.operation === operation &&
+            (c.state === "open" || (c.chosen && since && since <= c.chosen.at)))),
+    );
+    if (prior) {
+      if (prior.members && !prior.members.some((m) => m.id === q.id)) {
+        prior.members.push(member);
+        await rt.store.saveExchanges(fd);
+      }
+      return false;
+    }
     const options: ChoiceOption[] =
       d.type === "approval"
         ? APPROVAL_OPTIONS.map((label) => ({ label }))
@@ -670,6 +804,8 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
     // whole command is the card's detail (never cut at 200/600 characters).
     const approval = d.type === "approval" ? d.approval : undefined;
     await postChoice(rt, fd, {
+      operation,
+      members: [member],
       question: approval ? firstLine(r.text) : questionLine(r.text),
       ...(approval ? { detail: approval, detailFullFile: d.approvalFile } : {}),
       options,
@@ -714,6 +850,7 @@ export async function closeDeskCards(rt: Runtime, slug: string): Promise<void> {
   if (changed) await rt.store.saveExchanges(slug);
   for (const c of ex.choices ?? []) {
     if (c.state !== "open" || c.from.kind !== "held") continue;
+    if (c.members && selectMember(rt, slug, c)) continue;
     const { held: id, owner, task: ref } = c.from;
     const h = (ex.questions ?? []).find((x) => x.id === id);
     if (!h?.forUser || h.state === "open") continue;
@@ -758,9 +895,9 @@ function optionList(options: readonly string[], action: string | undefined): Cho
     .map((label, i) => (i === 0 && action ? { label, consent: true as const } : { label }));
 }
 
-/** The question as the card shows it: the worker's text, cut at a word. */
+/** Keep the full question in history. */
 function questionLine(text: string): string {
-  return clipWords(text.trim(), 600);
+  return text.trim();
 }
 
 /** An approval card's summary: the first line of its text (cardDetail's head). */
@@ -817,8 +954,7 @@ export function consentedItems(
   if (!c?.action || c.state !== "chosen" || !c.chosen) return null;
   if (!c.options[c.chosen.option]?.consent) return null;
   if (now - Date.parse(c.chosen.at) > CHOICE_CONSENT_MS) return null;
-  const want = normAction(c.action);
-  const hit = items.filter((i) => normAction(i) === want);
+  const hit = items.filter((i) => i === c.action);
   if (!hit.length) return null;
   if (c.usedFor && c.usedFor !== useKey) return null;
   return { choice: c, items: hit };
@@ -841,9 +977,8 @@ export async function markConsentUsed(
 ): Promise<void> {
   await rt.store.run(agent, async () => {
     const c = choiceOf(rt, agent, id);
-    if (c && !c.usedFor) {
-      c.usedFor = useKey;
-      await rt.store.saveExchanges(agent);
-    }
+    if (!c || c.usedFor) throw new Error("This approval has already been claimed or is missing.");
+    c.usedFor = useKey;
+    await rt.store.saveExchanges(agent);
   });
 }

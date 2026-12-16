@@ -546,7 +546,7 @@ test("AGT-270 SPEC v4: a `backticked` command that deletes the user's data is de
 test("AGT-504 test 3: depth 2, Planner passes: one card in Chief's chat, one push there; Chief's own words do not answer it", async () => {
   const w = await world();
   const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-  await w.asks(t, "Ship as P1?");
+  await w.asks(t, "Ship as P1?\nOPTIONS: Yes | No");
   expect(t.needsYou?.askedOf).toBe(ARCH);
   await drainReturns(w.rt);
   w.inbox(ARCH);
@@ -583,7 +583,7 @@ test("the immediate asker comes first even when the chain holds an agent between
   // Chief asked Builder from a turn woken by Planner's return: chain [Chief, Planner, Builder].
   const w = await world();
   const t = await w.work({ asker: LEAD, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-  await w.asks(t, "q");
+  await w.asks(t, "q\nOPTIONS: Yes | No");
   expect(t.needsYou?.askedOf).toBe(LEAD);
   // AGT-504 two-agent case: the asker is the front desk; its pass makes its own
   // record the user's copy (one record, one card, one push), Planner is never asked.
@@ -637,7 +637,7 @@ test("AGT-504: an archived asker, 15 min of silence and the fourth question go t
   const w = await world();
   w.rt.store.require(ARCH).agent.archivedAt = new Date().toISOString();
   const a = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-  await w.asks(a, "q1");
+  await w.asks(a, "q1\nOPTIONS: Yes | No");
   expect(a.needsYou?.askedOf).toBe(LEAD);
   expect(a.needsYou?.atDesk).toBe(LEAD);
   expect(desk(w, LEAD).length).toBe(1);
@@ -645,7 +645,7 @@ test("AGT-504: an archived asker, 15 min of silence and the fourth question go t
   // Archived later: reconcile sends it to the front desk at once.
   const w2 = await world();
   const b = await w2.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-  await w2.asks(b, "q2");
+  await w2.asks(b, "q2\nOPTIONS: Yes | No");
   expect(b.needsYou?.askedOf).toBe(ARCH);
   w2.rt.store.require(ARCH).agent.archivedAt = new Date().toISOString();
   await w2.rt.store.run(BUILDER, () => escalateQuestions(w2.rt, BUILDER));
@@ -655,7 +655,7 @@ test("AGT-504: an archived asker, 15 min of silence and the fourth question go t
   // Silent: no re-wake and no hop; at 15 min the user is asked at the front desk.
   const w3 = await world();
   const c = await w3.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-  await w3.asks(c, "q3");
+  await w3.asks(c, "q3\nOPTIONS: Yes | No");
   const t0 = Date.parse(c.needsYou?.askedOfAt as string);
   await w3.rt.store.run(BUILDER, () =>
     escalateQuestions(w3.rt, BUILDER, t0 + QUESTION_BACKSTOP_MS - 1),
@@ -679,13 +679,13 @@ test("AGT-504: an archived asker, 15 min of silence and the fourth question go t
     { asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] },
     { questionsRouted: 3 },
   );
-  await w4.asks(d, "q4");
+  await w4.asks(d, "q4\nOPTIONS: Yes | No");
   expect(d.needsYou?.atDesk).toBe(LEAD);
 
   // No agent alive above (the only asker archived): the owner, the old way.
   const w5 = await world();
   const e = await w5.work({ asker: HUB });
-  await w5.asks(e, "q5");
+  await w5.asks(e, "q5\nOPTIONS: Yes | No");
   w5.rt.store.require(HUB).agent.archivedAt = new Date().toISOString();
   await w5.rt.store.run(BUILDER, () => escalateQuestions(w5.rt, BUILDER));
   expect(e.needsYou?.askedOf).toBeUndefined();
@@ -1818,10 +1818,85 @@ describe("AGT-504 (D-100): what only the user settles surfaces at the front desk
     expect(frontDeskOf(w.rt, BUILDER, routine)).toBe(BUILDER);
   });
 
+  test("one operation, one tap and one result even after withdrawal and replay", async () => {
+    const { tapChoice, closeDeskCards } = await import("./choices.ts");
+    const w = await world();
+    const ask = async (id: string, version: string) => {
+      const t = await w.work({ asker: LEAD, id }, { questionsRouted: 3 });
+      await w.asks(t, `Publish?\nOPTIONS: Publish | Cancel\nACTION: publish docs ${version}`);
+      return t;
+    };
+    const [a, b, d] = await Promise.all([
+      ask("x_same", "v1"),
+      ask("x_same", "v1"),
+      ask("x_same", "v1"),
+    ]);
+    await drainReturns(w.rt);
+    const cards = () => w.rt.store.require(LEAD).exchanges.choices ?? [];
+    expect(cards()).toHaveLength(1);
+    expect(w.pushes).toHaveLength(1);
+    expect(cards()[0]?.members).toHaveLength(3);
+    b.state = "stopped";
+    await w.rt.store.run(LEAD, () => closeDeskCards(w.rt, LEAD));
+    const id = cards()[0]?.id as string;
+    const taps = await Promise.all([tapChoice(w.rt, LEAD, id, 0), tapChoice(w.rt, LEAD, id, 1)]);
+    expect(taps.filter((t) => t.ok)).toHaveLength(1);
+    expect(w.sends).toHaveLength(1);
+    const [primary, follower] = a.revision === 2 ? [a, d] : [d, a];
+    expect(primary.revision).toBe(2);
+    expect(follower.revision).toBe(1);
+    await w.finishes(primary);
+    await w.rt.store.run(BUILDER, () => escalateQuestions(w.rt, BUILDER));
+    expect(follower.result?.text).toBe(primary.result?.text);
+    expect(follower.state).toBe("done");
+    await drainReturns(w.rt);
+    const { Store } = await import("./store.ts");
+    const restored = new Store(w.rt.store.root);
+    await restored.loadAll();
+    const restarted = Object.assign(Object.create(w.rt), { store: restored });
+    expect((await tapChoice(restarted, LEAD, id, 0)).ok).toBe(false);
+    expect(restored.require(LEAD).exchanges.choices?.[0]?.members).toHaveLength(3);
+    expect(w.sends).toHaveLength(1);
+    await ask("x_other", "v1");
+    await ask("x_same", "v2");
+    await drainReturns(w.rt);
+    expect(cards()).toHaveLength(3);
+  });
+
+  test("internal review stays with the requesting desk after turn, pass, timeout and cap", async () => {
+    for (const reason of ["turn", "pass", "timeout", "cap"]) {
+      const w = await world();
+      const t = await w.work({ asker: LEAD }, { questionsRouted: reason === "cap" ? 3 : 0 });
+      await w.asks(t, "Please arrange a site review with Design.");
+      await drainReturns(w.rt);
+      const e = w.inbox(LEAD);
+      const id = t.needsYou?.questionId as string;
+      if (reason === "pass") await answerQuestion(w.rt, LEAD, { id, pass: true });
+      if (reason === "turn") {
+        (w.rt as unknown as { questionTurnEnded(s: string, k: string): void }).questionTurnEnded(
+          LEAD,
+          e?.id as string,
+        );
+        await Bun.sleep(20);
+      }
+      if (reason === "timeout")
+        await w.rt.store.run(BUILDER, () =>
+          escalateQuestions(w.rt, BUILDER, Date.now() + QUESTION_BACKSTOP_MS + 1),
+        );
+      await drainReturns(w.rt);
+      expect(t.needsYou?.askedOf).toBe(LEAD);
+      expect(t.needsYou?.atDesk).toBeUndefined();
+      expect(w.heldOf(LEAD)[0]?.forUser).toBeFalsy();
+      expect(w.heldOf(LEAD)[0]?.state).toBe("open");
+      expect(w.rt.store.require(LEAD).exchanges.choices ?? []).toHaveLength(0);
+      expect(w.pushes).toEqual([]);
+    }
+  });
+
   test("4: the asker's woken turn ends without an answer or a pass: the card goes to the front desk at once", async () => {
     const w = await world();
     const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-    await w.asks(t, "Ship as P1?");
+    await w.asks(t, "Ship as P1?\nOPTIONS: Yes | No");
     await drainReturns(w.rt);
     const e = w.inbox(ARCH);
     expect(t.needsYou?.atDesk).toBeUndefined();
@@ -1905,7 +1980,7 @@ describe("AGT-504 (D-100): what only the user settles surfaces at the front desk
   test("9: answered in the owner's own chat, the front-desk copy closes too", async () => {
     const w = await world();
     const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-    await w.asks(t, "Ship as P1?");
+    await w.asks(t, "Ship as P1?\nOPTIONS: Yes | No");
     await drainReturns(w.rt);
     w.inbox(ARCH);
     const id = t.needsYou?.questionId as string;
@@ -1961,12 +2036,15 @@ describe("AGT-504 (D-100): what only the user settles surfaces at the front desk
     })) as UserEntry;
     startTurn(w.rt.store.require(ARCH).agent.frontDesk, ask.id);
     const { askChoiceAnywhere, tapChoice, consentedItems } = await import("./choices.ts");
-    const out = await askChoiceAnywhere(w.rt, ARCH, {
-      question: "Create the card?",
-      options: ["Yes", "No"],
-      consent: 0,
-      action: "create card AGT-999",
-    });
+    const request = () =>
+      askChoiceAnywhere(w.rt, ARCH, {
+        question: "Create the card?",
+        options: ["Yes", "No"],
+        consent: 0,
+        action: "create card AGT-999",
+      });
+    const [out, duplicate] = await Promise.all([request(), request()]);
+    expect(duplicate.id).toBe(out.id);
     expect(out.note).toContain("«Chief»");
     // One push in Chief's chat.
     expect(w.pushes).toEqual([`${LEAD}: Planner asks: Create the card?`]);
@@ -2101,7 +2179,7 @@ describe("AGT-504 (D-100): what only the user settles surfaces at the front desk
     ).toEqual(["choice"]);
     // A question passed by Planner: Planner's about: card is refused.
     const q = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
-    await w.asks(q, "Ship as P1?");
+    await w.asks(q, "Ship as P1?\nOPTIONS: Yes | No");
     await drainReturns(w.rt);
     w.inbox(ARCH);
     const id = q.needsYou?.questionId as string;

@@ -20,7 +20,7 @@
 // a close of another agent's copy from inside a queue is deferred (closeLater).
 
 import { z } from "zod";
-import { choiceOf, normAction, showView, waitsOnQuestion } from "./choices.ts";
+import { choiceOf, normAction, selectMember, showView, waitsOnQuestion } from "./choices.ts";
 import { turnEntry } from "./exchange.ts";
 import { chatLabels } from "./language.ts";
 import type { Runtime } from "./runtime.ts";
@@ -216,7 +216,8 @@ export async function dismissChoice(rt: Runtime, slug: string, id: string): Prom
   const w = workOf(slug, won.c);
   if (w) {
     try {
-      await tellDismissed(rt, w.owner, w.ref, w.qid);
+      for (const m of won.c.members ?? [{ task: w.ref, id: w.qid }])
+        await tellDismissed(rt, w.owner, m.task, m.id);
     } catch (err) {
       rt.bb.log.warn(
         `choice dismiss ${slug}/${id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -553,6 +554,7 @@ export async function sweepChoices(rt: Runtime, now = Date.now()): Promise<void>
           });
           continue;
         }
+        selectMember(rt, s, c);
         const w = workOf(s, c);
         if (w) {
           const task = rt.store.get(w.owner)?.tasks.tasks.find((t) => t.ref === w.ref);

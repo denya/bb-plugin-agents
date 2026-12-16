@@ -1413,7 +1413,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block), in the turn it reaches you. The answer goes to that same work, which continues. pass: true when only the user can answer: the plugin shows the user the question as a card in their chat (do not ask it yourself). A question you leave unanswered when your turn ends goes to the user the same way. When the user answered in your chat, answer in their turn, or give userWords: the plugin passes their whole message on as their answer. An approval card of that work takes decision allow or deny.",
+      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block), in the turn it reaches you. The answer goes to that same work, which continues. pass: true when only the user can answer: the plugin shows the user the question as a card in their chat (do not ask it yourself). Plain internal requests stay with the requesting desk even on pass or timeout. Resolve them there. For a separate user decision use agents_choice with about and the exact action. When the user answered in your chat, answer in their turn, or give userWords: the plugin passes their whole message on as their answer. An approval card of that work takes decision allow or deny.",
     labels: ["Answering a question", "Answered a question"],
     parameters: questionAnswerParams,
     run: (slug, args) => answerQuestion(rt, slug, args),

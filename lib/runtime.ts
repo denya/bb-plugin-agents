@@ -143,6 +143,7 @@ import {
   escalateQuestions,
   frontDeskOf,
   heldQuestionLines,
+  internalQuestion,
   QUESTION_ID_IN_TEXT,
   questionTarget,
   sendQuestion,
@@ -4781,7 +4782,7 @@ export class Runtime {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);
         } else if (reask) answerReaskLater(this, slug, task);
-        else if (!card && frontDeskOf(this, slug, task) !== slug)
+        else if (!card && (frontDeskOf(this, slug, task) !== slug || internalQuestion(slug, task)))
           // AGT-504 (D-100): no agent may answer it: a card at the front desk, one push there.
           await toFrontDesk(this, slug, task);
         else if (!routedCard) {

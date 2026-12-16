@@ -1455,6 +1455,10 @@ export interface ChoiceOption {
  * the stored `action`, once for a rights-widening step.
  */
 export interface Choice {
+  /** Same owner and operation, with independently withdrawable question ids. */
+  operation?: string;
+  members?: { task: string; id: string; revision: number }[];
+
   id: string;
   at: string;
   question: string;

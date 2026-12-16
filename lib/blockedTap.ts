@@ -6,7 +6,7 @@
 // is remembered on the work, so it is never asked again.
 import { grantAccess } from "./accessGrant.ts";
 import { blockedAction, blockedAnswer, blockedKey } from "./blocked.ts";
-import { choiceOf, normAction } from "./choices.ts";
+import { choiceOf } from "./choices.ts";
 import { expectedLanguage } from "./language.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
@@ -27,7 +27,7 @@ export function blockedTapOf(rt: Runtime, task: Task, said: TapSaid): "allow" | 
   // never an action the worker wrote (Security, AGT-519 pre-release audit).
   const want =
     q.blocked.kind === "step" ? q.action : blockedAction(q.blocked, expectedLanguage(task));
-  if (!want || normAction(c.action) !== normAction(want)) return null;
+  if (!want || c.action !== want) return null;
   return c.options[c.chosen.option]?.consent ? "allow" : "deny";
 }
 
