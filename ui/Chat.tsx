@@ -33,7 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { cardLive, outcomeLabel } from "../lib/cardAsk.ts";
-import { chatLabels, conversationLanguage } from "../lib/chatLanguage.ts";
+import { chatLabels } from "../lib/chatLanguage.ts";
 import { edgeLoad, nextQuestion, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
@@ -71,6 +71,7 @@ import {
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import {
+  approvalChoice,
   chatTier,
   latestTaskEntries,
   oneLineResult,
@@ -88,13 +89,15 @@ import {
   cardRequest,
   cardResult,
   duplicateReturnEntries,
+  endedReturn,
   isRequestReturn,
   peerFold,
   peerSummary,
   returnedResult,
   withoutBbPrefix,
+  withoutLate,
 } from "../lib/peerLine.ts";
-import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
+import { groupStacks, type StackItem, stackLang, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import {
@@ -108,6 +111,7 @@ import {
 } from "../lib/runningBar.ts";
 import { splitResultDetails } from "../lib/turns.ts";
 import type {
+  AgentEntry,
   Avatar as AvatarValue,
   ChoiceView,
   FileLinkRecord,
@@ -1078,6 +1082,22 @@ function CompactResult({
 
 // ----- AGT-556 (D5.2): the user's decision on a question, one line ----------------
 
+/** «command · allowed»: what a settled approval was about and how it ended. */
+function approvalLine(choice: ChoiceView, labels: ReturnType<typeof chatLabels>["choice"]): string {
+  const words = labels.approval;
+  const how =
+    choice.state === "chosen"
+      ? choice.chosen?.option === 0
+        ? words.allowed
+        : words.denied
+      : choice.state === "dismissed"
+        ? words.dismissed
+        : choice.state === "answered-in-text"
+          ? labels.text
+          : words.closed;
+  return `${words.subject[choice.detail?.subjectKind ?? "command"]} · ${how}`;
+}
+
 /**
  * «✓ You chose: «Allow» · <the action> · time». The question the user answered
  * shows on a tap, with the card as it closed. One row instead of a «question ·
@@ -1092,7 +1112,7 @@ function DecisionLine({
   onError,
 }: {
   slug: string;
-  entry: TaskEntry;
+  entry: TaskEntry | AgentEntry;
   choice: ChoiceView;
   labels: ReturnType<typeof chatLabels>["choice"];
   onOpen?: (() => void) | undefined;
@@ -1109,6 +1129,13 @@ function DecisionLine({
       : typed
         ? labels.answered(typed)
         : labels.text;
+  const approval = approvalChoice(choice);
+  // Allowed, or any other answer: a check. Denied or closed with no answer: a cross.
+  const refused =
+    approval &&
+    (choice.state === "dismissed" ||
+      choice.state === "closed" ||
+      (choice.state === "chosen" && choice.chosen?.option !== 0));
   return (
     <div className="@container my-1 min-w-0" data-entry={entry.id} data-decision="">
       <button
@@ -1118,11 +1145,29 @@ function DecisionLine({
         onClick={() => setShown((v) => !v)}
         className="flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-sm hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11"
       >
-        <Icon name="Check" className="size-3.5 shrink-0 text-success" aria-hidden />
-        <span className="min-w-0 max-w-[70%] shrink-0 truncate font-medium">{label}</span>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {choice.action ? `· ${choice.action}` : ""}
-        </span>
+        <Icon
+          name={refused ? "X" : "Check"}
+          className={`size-3.5 shrink-0 ${refused ? "text-muted-foreground" : "text-success"}`}
+          aria-hidden
+        />
+        {approval ? (
+          // Whose work gives way on a phone; what it was and the decision stay whole.
+          <>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              {choice.head ?? ("title" in entry ? entry.title : "")}
+            </span>
+            <span className="shrink-0 whitespace-nowrap text-xs font-medium">
+              {approvalLine(choice, labels)}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="min-w-0 max-w-[70%] shrink-0 truncate font-medium">{label}</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              {choice.action ? `· ${choice.action}` : ""}
+            </span>
+          </>
+        )}
         <span className="flex shrink-0 items-center text-xs text-muted-foreground">
           <TimeStamp ts={choice.chosen?.at || entry.ts} />
         </span>
@@ -1130,18 +1175,21 @@ function DecisionLine({
       <div id={id}>
         {shown ? (
           <div className="ml-2 border-l border-border pl-2">
-            <MessageHeader
-              title={entry.title}
-              tone="work"
-              suffix="· question"
-              ts={entry.ts}
-              open={onOpen ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
-            />
+            {entry.kind === "task" ? (
+              <MessageHeader
+                title={entry.title}
+                tone="work"
+                suffix="· question"
+                ts={entry.ts}
+                open={onOpen ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
+              />
+            ) : null}
             <ChoiceCard
               slug={slug}
               choice={choice}
               labels={labels}
-              showQuestion
+              // The card shows the command itself: never the question with the same code.
+              showQuestion={!choice.detail}
               onOther={() => undefined}
               onError={onError}
             />
@@ -1389,6 +1437,8 @@ function StatusLine({
   onOpen,
   onTakeBack,
   onOpenThread,
+  stoppedLabel,
+  retryLabel,
 }: {
   entry: TaskEntry;
   task: TaskView | undefined;
@@ -1398,6 +1448,9 @@ function StatusLine({
   onOpen: () => void;
   onTakeBack: () => void;
   onOpenThread: (threadId: string) => void;
+  /** In the chat's language (AGT-564). */
+  stoppedLabel: string;
+  retryLabel: string;
 }) {
   const approval = entry.event === "needs_you" && live;
   // A needs_you line that no longer waits: dismissed, or settled in the thread.
@@ -1423,7 +1476,7 @@ function StatusLine({
         : entry.event === "started"
           ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, clock?.now)}` : ""}`
           : entry.event === "stopped"
-            ? "stopped"
+            ? stoppedLabel
             : w === "busy"
               ? "waiting: the thread is busy"
               : w === "held"
@@ -1466,7 +1519,7 @@ function StatusLine({
   const label = entry.askedBy
     ? "question asked"
     : entry.event === "stopped"
-      ? "stopped"
+      ? stoppedLabel
       : settled
         ? `${entry.needsType === "approval" ? "approval" : "question"} · ${settledLabel}`
         : entry.needsType === "approval"
@@ -1499,7 +1552,7 @@ function StatusLine({
         extra={
           entry.event === "stopped" ? (
             <button type="button" className={btn} onClick={onRetry}>
-              Retry
+              {retryLabel}
             </button>
           ) : null
         }
@@ -3212,15 +3265,10 @@ export function AgentChat({
   };
 
   let lastDay = "";
-  const copy = chatLabels(
-    conversationLanguage(
-      entries
-        .filter((entry) => entry.kind === "user" && entry.sender.kind === "user")
-        .slice(-50)
-        .map((entry) => entry.text ?? ""),
-      "",
-    ),
-  );
+  // AGT-564: the server reads it from the user's own messages over the whole
+  // chat; what this page holds (often no message of theirs) never switches it.
+  const language = chatData?.language ?? "English";
+  const copy = chatLabels(language);
   const rows: ReactNode[] = [];
   // B-206: rows of messages between agents (row index → entry id) and what a stack shows of them.
   const duplicateReturns = duplicateReturnEntries(entries);
@@ -3248,9 +3296,17 @@ export function AgentChat({
       original.kind !== "notice" &&
       !(original.kind === "user" && original.sender.kind === "user") &&
       typeof original.text === "string"
-        ? shownResult(original.text)
+        ? shownResult(withoutLate(original.text))
         : null;
-    const e = stated?.verdict ? ({ ...original, text: stated.text } as typeof original) : original;
+    // AGT-564: work that was stopped says so in the chat's language.
+    const ended = endedReturn(original);
+    const said = ended
+      ? copy.ended[ended.byUser ? "byUser" : ended.how](ended.title)
+      : (stated?.text ?? null);
+    const e =
+      said !== null && "text" in original && said !== original.text
+        ? ({ ...original, text: said } as typeof original)
+        : original;
     const verdictSuffix =
       stated?.verdict && stated.verdict !== "ok" && stated.verdict !== "info"
         ? copy.cardResult[stated.verdict]
@@ -3461,7 +3517,15 @@ export function AgentChat({
               : null
           }
           tag={pointer ? null : fold.tag}
-          tagLabel={fold.tag === "note" ? copy.note : undefined}
+          tagLabel={
+            fold.tag === "note"
+              ? copy.note
+              : fold.tag === "failed"
+                ? copy.ended.failed
+                : fold.tag === "ask" || fold.tag === "answer" || fold.tag === "result"
+                  ? copy.foldTag[fold.tag]
+                  : undefined
+          }
           solo={note}
           summary={open ? "" : summary}
           ts={e.ts}
@@ -3565,12 +3629,44 @@ export function AgentChat({
           onRetry={() => void act(() => rpc.call("chat.retrySend", { slug, entryId: e.id }))}
         />,
       );
+    } else if (
+      e.kind === "agent" &&
+      e.choice &&
+      e.choice.state !== "open" &&
+      approvalChoice(e.choice)
+    ) {
+      // AGT-564: a settled approval is one line: whose work, what, the decision, the time.
+      if (tier === "activity")
+        meta({
+          work: e.choice.head,
+          summary: [e.choice.head, approvalLine(e.choice, copy.choice)].filter(Boolean).join(" · "),
+        });
+      rows.push(
+        <DecisionLine
+          key={e.id}
+          slug={slug}
+          entry={e}
+          choice={e.choice}
+          labels={copy.choice}
+          onError={(text) => say(text)}
+        />,
+      );
     } else if (e.kind === "agent") {
       rows.push(
         <AgentMessage
           key={e.id}
           slug={slug}
-          entry={e}
+          // AGT-564: the card below shows the command; the message only asks.
+          entry={
+            e.choice?.detail
+              ? {
+                  ...e,
+                  text: copy.choice.approval.asks(
+                    copy.choice.approval.subject[e.choice.detail.subjectKind],
+                  ),
+                }
+              : e
+          }
           detailsLabel={copy.technicalDetails}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
@@ -3836,6 +3932,8 @@ export function AgentChat({
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
             onTakeBack={() => void act(() => rpc.call("tasks.takeBack", { slug, task: e.task }))}
             onOpenThread={(threadId) => navigate.toThread(threadId)}
+            stoppedLabel={copy.ended.short}
+            retryLabel={copy.retry}
           />,
         );
       }
@@ -3878,7 +3976,8 @@ export function AgentChat({
     if (
       (e.kind === "agent" || e.kind === "task") &&
       e.choice &&
-      !(e.kind === "task" && (userDecided(e.choice) || tier === "activity"))
+      !(e.kind === "task" && (userDecided(e.choice) || tier === "activity")) &&
+      !(e.kind === "agent" && e.choice && e.choice.state !== "open" && approvalChoice(e.choice))
     ) {
       rows.push(
         <ChoiceCard
@@ -3897,9 +3996,7 @@ export function AgentChat({
   }
   // B-206: two or more messages between agents in a row fold into one stack.
   // Rows that render nothing are not items, so they never break a run.
-  const lang = chatLang(
-    entries.slice(-12).map((x) => ("text" in x && typeof x.text === "string" ? x.text : "")),
-  );
+  const lang = stackLang(language);
   const items: StackItem<ReactNode>[] = [];
   rows.forEach((row, i) => {
     if (row === null || row === undefined || row === false) return;

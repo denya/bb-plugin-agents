@@ -43,6 +43,10 @@ export const runsNow = (task: { state: string } | undefined): boolean =>
 export const userDecided = (choice: ChoiceView | undefined): boolean =>
   choice?.state === "chosen" || choice?.state === "answered-in-text";
 
+/** AGT-564: a card that asks the user to allow a command, a tool or a file change. */
+export const approvalChoice = (choice: ChoiceView | undefined): boolean =>
+  !!choice && (!!choice.detail || /^approval: /.test(choice.question));
+
 /**
  * A result, review or failure that is not the user's: work another agent asked
  * for, or one whose result went back to an agent. An entry without `audience`
@@ -101,6 +105,8 @@ export function chatTier(e: PublicEntry, ctx: TierContext = {}): ChatTier {
   if (e.kind === "agent" || e.kind === "task") {
     if (e.parts) return "talk";
     if (e.choice?.state === "open" || userDecided(e.choice)) return "talk";
+    // AGT-564: an approval nobody needs any more is a line of the block.
+    if (e.choice?.state === "closed" && approvalChoice(e.choice)) return "activity";
   }
   if (e.kind === "notice") {
     // A settled system line (an approval already answered, a stopped turn) is noise.

@@ -1264,6 +1264,12 @@ export class Runtime {
         entry.event === "stopped"
           ? "was stopped before it finished"
           : "was closed before it finished",
+        {
+          how: entry.event,
+          ...(entry.event === "stopped" && task.stoppedBy === "user"
+            ? { byUser: true as const }
+            : {}),
+        },
       );
     } catch (err) {
       // The entry is written; a failed note to the asker must not undo the caller's own work.

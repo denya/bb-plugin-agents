@@ -64,3 +64,24 @@ test("B-216: agent-to-agent traffic does not move an agent up in the time order"
   ];
   expect(sortAgents(rows, "recent").map((r) => r.slug)).toEqual(["money", "groceries"]);
 });
+
+test("AGT-564: the preview shows the question, never the VERDICT line or an approval's command", () => {
+  const asked = entry(1, {
+    kind: "agent",
+    text: "VERDICT: question\n\n**Which page** goes first?",
+    ts: at(10),
+  });
+  expect(lastPublic([asked]).line).toBe("Which page goes first?");
+  const approval = entry(3, {
+    kind: "agent",
+    text: "approval: run `cd /tmp && ls`",
+    ts: at(12),
+    choice: {
+      state: "open",
+      question: "approval: run `cd /tmp && ls`",
+      detail: { subjectKind: "command", command: "cd /tmp && ls" },
+    },
+  });
+  const user = entry(2, { kind: "user", text: "Покажи", sender: { kind: "user" }, ts: at(11) });
+  expect(lastPublic([asked, user, approval]).line).toBe("Нужно ваше разрешение: команда");
+});

@@ -127,6 +127,7 @@ export function reviveForFollowup(task: Task, now = Date.now()): Effects {
   task.state = "running";
   task.needsYou = null;
   delete task.stoppedFor;
+  delete task.stoppedBy;
   task.revision += 1;
   task.startedAt = nowIso(now);
   return none;

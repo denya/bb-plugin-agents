@@ -156,7 +156,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-559: +1 for a command that only reads files, whatever the files are called.
 // AGT-557: +6 for lasting threads by the user's word: another agent's shown thread, the
 // tidy command with its undo, and four for what a worker's thread shows (lib/threadMessage.test.ts).
-const TEST_CEILING = 2029;
+// AGT-564: +6 for the clean chat's leftovers: one result per work, stopped work (its line and
+// who stopped it), settled approvals, the list preview, one language for every page.
+const TEST_CEILING = 2035;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

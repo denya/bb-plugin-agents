@@ -43,16 +43,12 @@ export function groupStacks<T>(items: ReadonlyArray<StackItem<T>>): StackPart<T>
 export const stackOpen = (ids: readonly string[], open: ReadonlySet<string>) =>
   ids.some((id) => open.has(id));
 
-/** The chat's language from the newest text written in it (cardAsk's three languages). */
-export function chatLang(texts: readonly string[]): StackLang {
-  for (let i = texts.length - 1; i >= 0; i--) {
-    const t = texts[i] ?? "";
-    if (/[Ѐ-ӿ]/.test(t)) return "ru";
-    if (/[¿¡ñÑ]|\b(que|para|con|los|las|una|está|gracias)\b/i.test(t)) return "es";
-    if (/[A-Za-z]{3,}/.test(t)) return "en";
-  }
-  return "en";
-}
+/**
+ * The words of the blocks for the chat's language (Runtime.chatLanguage: what the
+ * user writes). AGT-564: never from the newest text, which may be a command.
+ */
+export const stackLang = (language: string): StackLang =>
+  language === "Russian" ? "ru" : language === "Spanish" ? "es" : "en";
 
 /** «5 сообщений», «2 mensajes», «1 message». Russian plurals: 1, 2–4, 5+ (11–14 → many). */
 export function messagesLabel(n: number, lang: StackLang): string {

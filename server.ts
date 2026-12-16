@@ -56,7 +56,14 @@ import { runClock, untilAborted } from "./lib/clock.ts";
 import { gatewayKey, openaiDecisionKey } from "./lib/decisionMaker.ts";
 import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
-import { ask, drainReturns, findAgent, requestStatus, requestTimers } from "./lib/exchange.ts";
+import {
+  ask,
+  drainReturns,
+  findAgent,
+  requestStatus,
+  requestTimers,
+  userCommandTurn,
+} from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -1260,7 +1267,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     description: "Stop running or queued work.",
     labels: ["Stopping work", "Stopped work"],
     parameters: z.object({ ref: z.string() }),
-    run: (slug, args) => stopTask(rt, slug, args.ref),
+    run: (slug, args) => stopTask(rt, slug, args.ref, { byUser: userCommandTurn(rt, slug) }),
   });
   tool({
     name: "agents_task_close",
@@ -2235,7 +2242,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       tasks: tasksList(rt, requireSlug(slug)),
       maxWorkers: rt.maxWorkersFor(requireSlug(slug)),
     }),
-    "tasks.stop": ({ slug, task }) => store.run(requireSlug(slug), () => stopTask(rt, slug, task)),
+    "tasks.stop": ({ slug, task }) =>
+      store.run(requireSlug(slug), () => stopTask(rt, slug, task, { byUser: true })),
     "tasks.close": ({ slug, task }) =>
       store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
     "tasks.matterThread": ({ slug, task, keep }) =>

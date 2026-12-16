@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import {
-  chatLang,
   groupStacks,
   messagesLabel,
   namesLabel,
   spanLabel,
+  stackLang,
   stackOpen,
 } from "./peerStack.ts";
 
@@ -92,10 +92,7 @@ test("labels: Russian plurals, names, span, language", () => {
   );
   expect(pm(spanLabel("2026-12-01T09:05:00Z", "2026-12-01T09:05:30Z", us))).toBe("9:05 AM");
   expect(spanLabel("bad", "2026-12-01T14:31:00Z", ru)).toBe("14:31");
-  expect(chatLang(["Hello there", "Привет"])).toBe("ru");
-  expect(chatLang(["Привет", "Thanks for the report"])).toBe("en");
-  expect(chatLang(["¿Qué tal?"])).toBe("es");
-  expect(chatLang([])).toBe("en");
+  expect(["Russian", "Spanish", "English"].map(stackLang)).toEqual(["ru", "es", "en"]);
 });
 
 test("AGT-504 test 16: a run of agent talk is one line «Agents · N»; anything for the user splits it", async () => {

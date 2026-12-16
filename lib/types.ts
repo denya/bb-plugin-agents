@@ -504,6 +504,8 @@ export interface Task {
   /** AGT-61: the revision whose native question the plugin already sent back once. */
   nativeAskRedirected?: number;
   stoppedFor?: "approval";
+  /** AGT-564: the user stopped it themselves (Stop, a dismissed approval, their own message). */
+  stoppedBy?: "user";
   /** AGT-518 (D-107): a newer run of the same routine replaced this waiting one (its ref). */
   supersededBy?: string;
   /** Started in an exchange turn; its wake carries the lineage on. */
@@ -729,12 +731,23 @@ export type TaskEvent =
   | "stopped"
   | "closed";
 
+/** AGT-564: how work for another agent's request ended with no result; `byUser`: the user stopped it. */
+export interface EndedWork {
+  how: "stopped" | "closed";
+  byUser?: true;
+}
+
 interface ChatBase {
   answer?: import("./oneAnswer.ts").AnswerLink;
   answerAnchor?: string;
   parts?: import("./oneAnswer.ts").Part[];
   /** Presentation only. Never conveys authority. */
   audience?: "internal" | "user" | "action";
+  /**
+   * AGT-564: a newer result of the same work for the same request is below it.
+   * Set on the page's copy only (lib/peerLine.ts markSuperseded), never stored.
+   */
+  superseded?: true;
   reportRoot?: string;
   id: string;
   ts: string;
@@ -770,6 +783,8 @@ export interface UserEntry extends ChatBase {
           title: string | null;
           /** B-174: a proposed change put to the requester. */
           edit?: true;
+          /** AGT-564: the work was stopped or closed before it had a result. */
+          ended?: EndedWork;
         };
         /**
          * The user's own message the request was made from, as the plugin quoted it
@@ -938,6 +953,8 @@ export interface RelayEntry extends ChatBase {
   text: string;
   /** A returned work result kept as a line without waking the agent. */
   result?: true;
+  /** AGT-564: the work was stopped or closed before it had a result. */
+  ended?: EndedWork;
   title: string | null;
   /** Never rendered and never given to a model. */
   exchange: string;
@@ -1442,6 +1459,8 @@ export interface PendingReturn {
   receipt?: boolean;
   /** B-141, kind "result": the work failed, stopped or never started. */
   failed?: boolean;
+  /** AGT-564, kind "result": stopped or closed with no result (the chat's line says it). */
+  ended?: EndedWork;
   /** B-220, kind "answer": the receiver's turn ended silent; closes the request with one line, no wake. */
   silent?: boolean;
   /** B-220, kind "result": the work ended with it (no further result comes). */

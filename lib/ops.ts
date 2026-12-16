@@ -12,7 +12,7 @@ import { sha256, slugify } from "./ids.ts";
 import { chatLabels, conversationLanguage } from "./language.ts";
 import { alignSync } from "./notes.ts";
 import { answerLink, answerPage } from "./oneAnswer.ts";
-import { answeredAsks, cardResult } from "./peerLine.ts";
+import { answeredAsks, cardResult, markSuperseded } from "./peerLine.ts";
 import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
@@ -47,6 +47,7 @@ import {
   type UnreadSummary,
   unreadSummary,
 } from "./unread.ts";
+import { shownResult } from "./verdictLine.ts";
 import { withoutVis } from "./vis.ts";
 import { asksOfAgent, type WaitingItem, waitingOfAgent } from "./waiting.ts";
 
@@ -115,8 +116,12 @@ export interface AgentSummary {
 }
 
 function previewLine(text: string): string {
+  // AGT-564: «VERDICT: question» is protocol between agents, as in the chat.
   return plainLine(
-    withoutVis(text).replace(/^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim, ""),
+    withoutVis(shownResult(text).text).replace(
+      /^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim,
+      "",
+    ),
   );
 }
 
@@ -126,25 +131,30 @@ export function lastPublic(
   workingTitle = "",
 ): { line: string; at: string | null } {
   const foldedReplies = answeredAsks(entries);
+  const labels = () =>
+    chatLabels(
+      conversationLanguage(
+        entries
+          .filter((e) => e.kind === "user" && e.sender.kind === "user")
+          .slice(-50)
+          .map((e) => e.text ?? ""),
+        "",
+      ),
+    );
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (!e || !countsForUnread(e) || foldedReplies.has(e.id)) continue;
     if (e.kind !== "agent" && e.kind !== "task") continue;
-    const text = splitResultDetails(e.text ?? "").text;
+    // AGT-564: an approval says what it asks for, not «approval: run `…`».
+    const asks = e.choice?.detail;
+    const text = asks
+      ? labels().choice.approval.asks(labels().choice.approval.subject[asks.subjectKind])
+      : splitResultDetails(e.text ?? "").text;
     const line = previewLine(text);
     if (line) return { line, at: e.ts };
   }
   if (!workingTitle) return { line: "", at: null };
-  const labels = chatLabels(
-    conversationLanguage(
-      entries
-        .filter((e) => e.kind === "user" && e.sender.kind === "user")
-        .slice(-50)
-        .map((e) => e.text ?? ""),
-      "",
-    ),
-  );
-  return { line: plainLine(labels.workingOn(workingTitle)), at: null };
+  return { line: plainLine(labels().workingOn(workingTitle)), at: null };
 }
 
 function lastWorkCompleted(entries: readonly PublicEntry[]): string | null {
@@ -185,7 +195,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     needsYou: waiting.length,
     waiting,
     asks: asks.length,
-    askLine: asks.at(-1)?.text ? plainLine(asks.at(-1)?.text ?? "") : null,
+    askLine: asks.at(-1)?.text ? previewLine(asks.at(-1)?.text ?? "") : null,
     unread: unreadCount > 0,
     unreadCount,
     archived: record.agent.archivedAt !== null,
@@ -1013,8 +1023,10 @@ export function chatList(
   starred: string[];
   read: ReadState;
   unread: UnreadSummary;
+  /** AGT-564: the chat's language, from the user's own messages: one for every page. */
+  language: string;
 } {
-  const raw = withoutFalseReturns(rt, input.slug, rt.store.view(input.slug));
+  const raw = markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug)));
   const all = answerPage(raw);
   let start: number;
   let stop: number;
@@ -1060,6 +1072,7 @@ export function chatList(
     starred: record.starred.items.map((i) => i.key),
     read,
     unread: unreadSummary(all, read),
+    language: rt.chatLanguage(input.slug),
   };
 }
 

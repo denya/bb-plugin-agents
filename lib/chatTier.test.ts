@@ -13,7 +13,14 @@ import {
   tierContext,
 } from "./chatTier.ts";
 import { answerPage, markAnswers } from "./oneAnswer.ts";
-import { cardRequest, cardResult, peerFold } from "./peerLine.ts";
+import {
+  cardRequest,
+  cardResult,
+  endedReturn,
+  markSuperseded,
+  peerFold,
+  withoutLate,
+} from "./peerLine.ts";
 import type { PublicEntry, TaskEntry } from "./types.ts";
 import { countsForUnread } from "./unread.ts";
 import { shownResult } from "./verdictLine.ts";
@@ -442,4 +449,84 @@ test("a day change breaks a block, like the divider on the page", () => {
     { kind: "row", id: id(1) },
     { kind: "row", id: id(5) },
   ]);
+});
+
+const ret = (n: number, hm: string, text: string, over: Record<string, unknown> = {}) =>
+  pointer(n, hm, {
+    text,
+    sender: {
+      kind: "agent",
+      slug: "hub",
+      exchange: { ...exchange, origin: "user" },
+      returnOf: { kind: "result", title: "Why the tap failed", ...over },
+    },
+  });
+
+test("AGT-564: of several results of one work only the newest is a message", () => {
+  const late = "Late, the request was already closed: VERDICT: info\nThe final cause.";
+  const entries = markSuperseded([
+    ret(1, "15:40", "Taken, working on it.", { kind: "answer", title: null }),
+    ret(2, "15:42", "First cause."),
+    ret(3, "15:42", "Late, the request was already closed: Second cause."),
+    ret(4, "15:43", late),
+    ret(5, "15:44", "Another work's result.", { title: "Check the page" }),
+    // It ended with no result, so it replaces nothing.
+    ret(6, "15:45", "«Why the tap failed» was stopped before it finished. It returned no result."),
+    // Another request with the same title is its own matter.
+    relay(7, "15:46", { result: true, exchange: "x_2", title: "Why the tap failed" }),
+  ]);
+  expect(entries.map((e) => chatTier(e))).toEqual([
+    "activity",
+    "activity",
+    "activity",
+    "talk",
+    "talk",
+    "activity",
+    "talk",
+  ]);
+  // Relays without a turn follow the same rule, one the user asked for too.
+  const relays = markSuperseded([
+    relay(1, "15:40", { forUser: true, result: true, title: "T" }),
+    relay(2, "15:41", { forUser: true, result: true, title: "T" }),
+  ]);
+  expect(relays.map((e) => chatTier(e))).toEqual(["activity", "talk"]);
+  // The service words go before the VERDICT line does.
+  expect(shownResult(withoutLate(late)).text).toBe("The final cause.");
+  // A card pointer has no content of its own, so the real result stays.
+  const kept = markSuperseded([
+    ret(1, "16:00", "The page is live."),
+    pointer(2, "16:01", {
+      sender: {
+        ...(pointer(2, "16:01") as { sender: object }).sender,
+        returnOf: { kind: "result", title: "Why the tap failed" },
+      },
+    }),
+  ]);
+  expect(chatTier(kept[0]!)).toBe("talk");
+});
+
+test("AGT-564: stopped work is a line; a failure only when the user did not stop it", () => {
+  const text = "«Scan» was stopped before it finished. It returned no result.";
+  const old = ret(1, "16:12", text, { title: "Scan" });
+  const mine = ret(2, "16:13", text, { title: "Scan", ended: { how: "stopped", byUser: true } });
+  expect([old, mine].map((e) => chatTier(e))).toEqual(["activity", "activity"]);
+  expect([old, mine].map((e) => peerFold(e)?.tag)).toEqual(["failed", null]);
+  expect(endedReturn(old)).toEqual({ how: "stopped", title: "Scan" });
+  expect(endedReturn(mine)).toEqual({ how: "stopped", byUser: true, title: "Scan" });
+  // Work that could not start, or a result that only quotes the sentence, stays in sight.
+  expect(chatTier(ret(3, "16:14", "«Scan» could not start. It returned no result."))).toBe("talk");
+  expect(chatTier(ret(4, "16:15", `Done. ${text}`))).toBe("talk");
+});
+
+test("AGT-564: an approval stays in sight while open and as the user's decision, then folds", () => {
+  const card = (choice: Record<string, unknown>, question = "approval: run `ls`") =>
+    reply(1, "16:20", {
+      audience: "action",
+      text: question,
+      choice: { id: "c", question, options: [], ...choice },
+    });
+  const tiers = ["open", "chosen", "dismissed", "closed"].map((s) => chatTier(card({ state: s })));
+  expect(tiers).toEqual(["talk", "talk", "talk", "activity"]);
+  // A plain question that closed keeps its message: the text is the agent's own.
+  expect(chatTier(card({ state: "closed" }, "Which page first?"))).toBe("talk");
 });
