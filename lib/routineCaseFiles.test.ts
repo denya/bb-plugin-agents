@@ -1,11 +1,20 @@
 // AGT-561 (D-132): the page images of an independent check.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   attachedPages,
   checkPages,
+  dropCopies,
   loadPages,
   MAX_PAGE_BYTES,
   pagesOpened,
@@ -108,6 +117,17 @@ test("a check may open its own copies of the pages and nothing else", () => {
     { type: "fileChange", path: join(dir, "p1.png") },
   ])
     expect(usedTool(rows(view("p1.png"), bad), linked)).toBe(bad.type);
+});
+
+test("after the check its copies are removed, and only those", async () => {
+  const upload = join(home, ".bb", "attachments", "proj");
+  const thread = join(home, ".bb", "thread-storage", "thr_c", "Attachments");
+  for (const dir of [upload, thread]) {
+    mkdirSync(dir, { recursive: true });
+    for (const n of ["page-1-17-ab.png", "mine.png"]) writeFileSync(join(dir, n), png(n));
+  }
+  await dropCopies(["page-1-17-ab.png", "mine.png", "../proj/mine.png"], "proj", "thr_c", home);
+  expect([readdirSync(upload), readdirSync(thread)]).toEqual([["mine.png"], ["mine.png"]]);
 });
 
 test("the pages are sent as attachments, and a stray read stops the check", async () => {

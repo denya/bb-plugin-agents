@@ -9,7 +9,7 @@
 // one-turn check thread (runPrompt, runCheck) and its verdict.
 
 import { randomBytes } from "node:crypto";
-import { attachedPages, opensPage, type Page, pagesOpened } from "./caseFiles.ts";
+import { attachedPages, dropCopies, opensPage, type Page, pagesOpened } from "./caseFiles.ts";
 import { newTaskRef } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import { spawnModeFor } from "./permission.ts";
@@ -217,6 +217,8 @@ export async function runPrompt(
   checksInUse += 1;
   let threadId: string | null = null;
   let requested = false;
+  let unsure = false;
+  const copies: string[] = [];
   try {
     // After a reload the ids are set only once something needed them.
     await rt.ensureContext().catch(() => undefined);
@@ -241,6 +243,7 @@ export async function runPrompt(
         filename: `page-${i + 1}.${page.ext}`,
         mimeType: `image/${page.ext === "jpg" ? "jpeg" : page.ext}`,
       });
+      copies.push(copy.path);
       images.push({
         type: "localImage",
         path: copy.path,
@@ -317,6 +320,7 @@ export async function runPrompt(
     const rejected =
       !threadId &&
       (!requested || (!!status && status >= 400 && status < 500 && ![408, 409].includes(status)));
+    unsure = !threadId && !rejected;
 
     return {
       outage: cut(scrub(msg), 120) || "it could not start",
@@ -333,6 +337,8 @@ export async function runPrompt(
         .catch(() => undefined)
         .finally(() => verifierThreads.delete(id));
     }
+    // A start nobody can confirm may still need them: the recovery by ticket removes those.
+    if (copies.length && !unsure) await dropCopies(copies, rt.personalProjectId, threadId);
   }
 }
 

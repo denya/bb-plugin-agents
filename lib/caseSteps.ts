@@ -1,10 +1,12 @@
 // A worker may request a scoped operation. Only the orchestrator can attest
 // a separate validator, and only a matching read-back closes a draft.
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import { z } from "zod";
 import type { requirement } from "./caseDelivery.ts";
 import {
   attachedPages,
+  dropCopies,
   loadPages,
   PAGE_PROVIDERS,
   PAGES_TIMEOUT_SEC,
@@ -703,6 +705,12 @@ async function stepOnce(
         delete live.started;
         return null;
       });
+      if (pages)
+        await dropCopies(
+          [...pages].map((p) => basename(p)),
+          rt.personalProjectId,
+          id!,
+        );
       if (past) return past;
     }
     const pages = s.files?.length ? await loadPages(s.files) : undefined;

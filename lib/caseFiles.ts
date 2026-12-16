@@ -4,7 +4,7 @@
 // reach the verifier as BB attachments, and it may open those copies and nothing else.
 
 import { realpathSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -133,6 +133,28 @@ export function attachedPages(
       .filter((name) => name !== "" && !name.includes("/") && !name.startsWith("."))
       .map((name) => join(dir, name)),
   );
+}
+
+/**
+ * The check is over: its copies of the pages go. BB has no call for it, so they are
+ * removed where it keeps them (the upload, and the thread's own copy). Only names BB
+ * gave to this plugin's uploads; a copy that is not there is no error.
+ */
+export async function dropCopies(
+  names: Iterable<string>,
+  projectId: string | null,
+  threadId: string | null,
+  home = homedir(),
+): Promise<void> {
+  for (const name of names) {
+    if (!/^page-\d{1,2}[\w-]*\.(png|jpg|webp)$/.test(name)) continue;
+    if (projectId)
+      await unlink(join(home, ".bb", "attachments", projectId, name)).catch(() => undefined);
+    if (threadId)
+      await unlink(join(home, ".bb", "thread-storage", threadId, "Attachments", name)).catch(
+        () => undefined,
+      );
+  }
 }
 
 /** Narrows B-194 for a step with pages only: a plain read of one of its own copies. */
