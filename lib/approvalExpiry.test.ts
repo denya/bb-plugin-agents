@@ -332,6 +332,13 @@ test("B-122: a stop that gets 404 (thread gone) ends the task as stopped and fre
 test("AGT-564: the asking agent is told who stopped the work", async () => {
   const { rt, store } = await runtimeWithQueue();
   await store.create(newAgentJson({ slug: "hub", name: "Hub" }), "");
+  // Delivery runs on its own queue and empties the outbox: note each return as it is saved.
+  const saved = new Map<string, unknown>();
+  const save = store.saveExchanges.bind(store);
+  store.saveExchanges = async (slug: string) => {
+    for (const r of store.require(slug).exchanges.outbox ?? []) saved.set(r.exchange, r.ended);
+    await save(slug);
+  };
   const ended = async (ref: string, stop: (ref: string) => Promise<unknown>) => {
     const t = addTask(
       rt,
@@ -342,7 +349,7 @@ test("AGT-564: the asking agent is told who stopped the work", async () => {
     t.exchange = { id: `x_${ref}`, asker: "hub", depth: 1, chain: ["hub", "s"] };
     await store.run("s", () => stop(ref));
     expect(t.state).toBe("stopped");
-    return store.require("s").exchanges.outbox?.find((r) => r.exchange === `x_${ref}`)?.ended;
+    return saved.get(`x_${ref}`);
   };
   expect(await ended("t_user01", (r) => stopTask(rt, "s", r, { byUser: true }))).toEqual({
     how: "stopped",
