@@ -62,6 +62,18 @@ test("the first message and a follow-up show exactly the user's words; the model
   expect(next[0]?.text).toContain("Repeat it at phone width.");
   expect(next[0]?.text).toContain("и на телефоне тоже");
   expect(shown(next).map((p) => p.text)).toEqual(["и на телефоне тоже"]);
+
+  // Kept from here on: the worker knows its own thread is the lasting one.
+  const note = "put this very thread in the user's BB list";
+  expect(next[0]?.text).not.toContain(note);
+  const keep = async () => {
+    task.state = "done";
+    await userTurn(rt.store, "s", "заведи под это постоянный тред");
+    await tellTask(rt, "s", { ref, message: "Go on.", mode: "queue", keep: "you asked" });
+    return sends.at(-1)?.[0]?.text;
+  };
+  expect(await keep()).toContain(note);
+  expect(await keep()).not.toContain(note);
 });
 
 test("work no person started shows who asks for what; a routine's line is the same every run", async () => {
@@ -75,7 +87,11 @@ test("work no person started shows who asks for what; a routine's line is the sa
     "Tess: Find the cause\n\nну давай",
   );
   expect(handoffContext(rt, "s")).toEqual({});
-  const run = { title: "x", language: "Russian", routine: { title: "Почта" } } as Task;
+  const run = {
+    title: "x",
+    brief: "Result language: Russian",
+    routine: { title: "Почта" },
+  } as Task;
   expect(taskWords(run)).toBe("Рутина «Почта»");
 });
 
@@ -101,9 +117,11 @@ test("the thread's header: what waits on the user, how it ended, why it is in th
     text: "Booked for 3 May.",
     why: "In BB's list because: every trip",
   });
-  const asks = { type: "question", text: "Which hotel?", interactionId: null };
+  const asks = { type: "question", text: "Booked the train.\n\nWhich hotel?", interactionId: null };
   expect(threadHead({ ...t, state: "needs_you", needsYou: asks } as unknown as Task)).toMatchObject(
     { state: "you", text: "Which hotel?" },
   );
+  const first = { ...t, language: undefined, brief: "x\n\nResult language: Russian" };
+  expect(threadHead(first as unknown as Task).label).toBe("Готово");
   expect(threadHead({ ...t, state: "running" })).toMatchObject({ state: "work", text: "" });
 });

@@ -4,6 +4,7 @@
  * the whole instruction goes to the model as an agent-only part, unchanged.
  */
 import { chatLabels } from "./chatLanguage.ts";
+import { expectedLanguage } from "./language.ts";
 import { plainLine } from "./plainLine.ts";
 import type { Runtime } from "./runtime.ts";
 import type { TextItem } from "./stateblock.ts";
@@ -46,7 +47,7 @@ export function shownWords(
 export function taskWords(task: Task): string {
   if (task.words) return task.words;
   return task.routine
-    ? `${chatLabels(task.language ?? "").routine} «${task.routine.title}»`
+    ? `${chatLabels(expectedLanguage(task) ?? "").routine} «${task.routine.title}»`
     : task.title;
 }
 

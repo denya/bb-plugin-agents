@@ -4,6 +4,7 @@
  * the thread stands in BB's list. Pure.
  */
 import { chatLabels } from "./chatLanguage.ts";
+import { expectedLanguage } from "./language.ts";
 import { plainLine } from "./plainLine.ts";
 import type { Task } from "./types.ts";
 import { shownResult } from "./verdictLine.ts";
@@ -20,14 +21,14 @@ export interface ThreadHead {
 }
 
 export function threadHead(task: Task): ThreadHead {
-  const words = chatLabels(task.language ?? "").head;
+  const words = chatLabels(expectedLanguage(task) ?? "").head;
   const why = task.matter?.shown && task.matter.keep;
   const head = {
     about: task.title,
     ...(why ? { why: `${words.why}: ${why}` } : {}),
   };
   if (task.needsYou && !task.needsYou.dismissedAt)
-    return { ...head, state: "you", label: words.you, text: line(task.needsYou.text) };
+    return { ...head, state: "you", label: words.you, text: line(asked(task.needsYou.text)) };
   if (["queued", "starting", "running"].includes(task.state))
     return { ...head, state: "work", label: words.work, text: "" };
   const failed = task.state === "failed";
@@ -38,6 +39,13 @@ export function threadHead(task: Task): ThreadHead {
     text: line(task.result?.text ?? ""),
   };
 }
+
+/** The question itself: a worker tells what it did first, and asks last. */
+const asked = (text: string) =>
+  shownResult(text)
+    .text.split(/\n\s*\n/)
+    .filter((p) => p.includes("?"))
+    .at(-1) ?? text;
 
 const line = (text: string) => plainLine(shownResult(text).text, TEXT_MAX);
 

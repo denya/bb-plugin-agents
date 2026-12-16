@@ -252,6 +252,10 @@ export { conversationLanguage, detectLanguage, languageOf };
 /** How many of the user's latest messages set an agent's language. */
 const LANGUAGE_WINDOW = 50;
 
+/** How a worker writes in a thread the user reads. */
+const LASTING =
+  "This work is a lasting matter: the user reads its thread. Write your result for a person, with no STATUS:, KIND:, FILES: or SOURCES: lines. Instead, right before your final message, run `bb agents result done` (or question, failed, nothing; a step only the user can do: `bb agents result step --kind payment|communicate|physical|other`), adding `--files a,b` for files you made and `--sources id,id` for message ids you report.";
+
 /** Texts of the user's own latest messages in an agent's chat, oldest first. */
 export function recentUserTexts(rt: Runtime, slug: string): string[] {
   const out: string[] = [];
@@ -804,10 +808,7 @@ async function briefFooter(
       ...sources,
     );
   // B-072 (AGT-68): a matter's thread is read by the user: no envelope lines in it.
-  if (args.matter?.trim())
-    lines.push(
-      "This work is a lasting matter: the user reads its thread. Write your result for a person, with no STATUS:, KIND:, FILES: or SOURCES: lines. Instead, right before your final message, run `bb agents result done` (or question, failed, nothing; a step only the user can do: `bb agents result step --kind payment|communicate|physical|other`), adding `--files a,b` for files you made and `--sources id,id` for message ids you report.",
-    );
+  if (args.matter?.trim() || args.keep) lines.push(LASTING);
   const team = pluginTeamLine(rt.settings, slug, rt.store.get(slug)?.agent.accessFolder?.path);
   if (team) lines.push(team);
   // B-170: secrets come through the agent's browser login card, never `op` in a worker.
@@ -1998,7 +1999,10 @@ async function tellTaskInner(
     task.section = section;
   }
   // AGT-557: like a section, the place in BB's list does not wait for the delivery.
-  if (args.keep && keepMatter(task, args.keep))
+  const keptBefore = !!task.matter?.keep;
+  const keeps = !!args.keep && keepMatter(task, args.keep);
+  const nowLasting = keeps && !keptBefore && !task.matter?.hidden;
+  if (keeps)
     await showMatterThread(rt, slug, task).catch((e) =>
       rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
     );
@@ -2022,6 +2026,12 @@ async function tellTaskInner(
     ...(fileNames.length ? [`Attached files: ${fileNames.join(", ")}`] : []),
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
+    // The worker's brief was for hidden work: say that its thread is the lasting one now.
+    ...(nowLasting
+      ? [
+          `${LASTING} The plugin has already put this very thread in the user's BB list: do not open another or ask about it.`,
+        ]
+      : []),
     ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
     resultLanguage(language, reply ? ctx.userSource?.text : undefined),
   ];
