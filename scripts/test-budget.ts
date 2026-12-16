@@ -162,10 +162,11 @@ import { testPlan } from "./test-area.ts";
 // AGT-561: +19 for independent checks that see the pages and always end: the fingerprint
 // shared with the ingest script, page files and their limits, the narrow read rule and the
 // copies, each ending of a check, recovery after a reload, drafts, the run's line, a case thread.
+// +1 more: pages go to another provider only when the worker's own is at its limit.
 // AGT-549: +1 for a chat that crosses the window limit without remounting its rows.
 // AGT-563 (D-130): +23 for a case's current thread: which thread fits and why not, each
 // change of it (renamed, moved, hidden, archived, replaced), rebinding, delivery into work.
-const TEST_CEILING = 2084;
+const TEST_CEILING = 2085;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

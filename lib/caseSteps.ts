@@ -747,22 +747,26 @@ async function stepOnce(
       ? own
       : (rows.flat().find((l) => linkKey(l) === s.preferred && l.model) ?? own);
     const chain = s.strict ? [own] : [first, ...chainAfter(rows, first.provider, first.model!)];
-    // CEO, 16.12 (AGT-561): page images go only to the provider of the worker that has them,
-    // until Denis decides otherwise; and only where such a check was tried live.
+    // AGT-561: page images go to the provider of the worker that has them. The user, 16.12:
+    // when that one is at its limit, to the fallback providers too. Only where such a check
+    // was tried live.
+    const home = (l: { provider: string }) => l.provider === s.worker?.provider;
+    const all = [...(s.strict ? [] : chain), ...(s.worker ? [s.worker] : [])].filter(
+      (l) => !!PAGE_PROVIDERS[l.provider] && !s.avoid.includes(l.provider),
+    );
     const links = pages
-      ? [...(s.strict ? [] : chain), ...(s.worker ? [s.worker] : [])].filter(
-          (l) =>
-            l.provider === s.worker?.provider &&
-            !!PAGE_PROVIDERS[l.provider] &&
-            !s.avoid.includes(l.provider),
-        )
+      ? all.some(home)
+        ? [...all.filter(home), ...all.filter((l) => !home(l))]
+        : []
       : chain;
+    let limited = false;
     if (pages && !links.length)
       return unavailable("model", "No model that may see the pages is available for this check.");
     const providers = await rt.sdk.providers.list();
     const tried = new Set<string>();
     const resets: number[] = [];
     for (const link of links) {
+      if (pages && !home(link) && !limited) break;
       const candidate = await caseCandidate(rt, host, "accept-edits", providers, link);
       if (!candidate) continue;
       const pick = { ...candidate, provider: link.provider };
@@ -774,6 +778,7 @@ async function stepOnce(
       const obs = await observe(rt, res, pick.model);
       if (obs && "reset" in obs && obs.reset) resets.push(obs.reset);
       const q = obs?.q;
+      if (home(link) && (q ? q.blocked : obs && "reset" in obs)) limited = true;
       if (!q || q.blocked) {
         if (q) resets.push(q.until);
         continue;
@@ -862,6 +867,7 @@ async function stepOnce(
             source: "case step",
           };
           resets.push(until);
+          if (home(link)) limited = true;
           delete live.ticket;
           delete live.model;
           return "next";

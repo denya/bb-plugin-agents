@@ -1052,7 +1052,7 @@ async function pages(w: Awaited<ReturnType<typeof setup>>, n = 2) {
   return { files, register, dir };
 }
 
-test("AGT-561: the pages go to the worker's own provider only, and the journal holds no bytes", async () => {
+test("AGT-561: the pages go to the worker's own provider first, and the journal holds no bytes", async () => {
   const w = await setup(0);
   const p = await pages(w);
   const id = await p.register();
@@ -1064,6 +1064,36 @@ test("AGT-561: the pages go to the worker's own provider only, and the journal h
   expect(calls[0]![3]!.pages!.map((x) => x.ext)).toEqual(["png", "png"]);
   expect(calls[0]![3]!.timeoutSec).toBe(240);
   expect(JSON.stringify(transaction(w.rt.store.root, (j) => j))).not.toContain("page 0");
+});
+
+test("AGT-561: the pages go to another provider only when the worker's own is at its limit", async () => {
+  const run = async (blocked: number, claude: Awaited<ReturnType<Runner>> | null) => {
+    const w = await setup(blocked);
+    w.t.provider = ids[0]!;
+    w.t.model = models[0]!;
+    const id = await (await pages(w)).register();
+    const ok = says({ status: "complete", result: "All read." });
+    const { calls, wrapped } = counted((...a) =>
+      claude && a[3]!.provider === ids[0] ? Promise.resolve(claude) : ok(...a),
+    );
+    const { state } = await w.act({ id, phase: "run" }, wrapped);
+    return [state, ...calls.map((c) => c[3]!.provider)];
+  };
+  const down = { outage: "stopped", model: models[0]!, ms: 1 };
+  // Gemini stands before Codex in the chain, but has not been tried with pages.
+  expect(await run(1, null)).toEqual(["confirmed", "codex"]);
+  expect(
+    await run(0, {
+      ...down,
+      ended: "failed",
+      limit: { kind: "limit", scope: "account", resetsAtMs: Date.now() + 3600000 },
+    } as never),
+  ).toEqual(["confirmed", "claude-code", "codex"]);
+  // Any other trouble is no reason to show the scans to someone else.
+  const failed = await run(0, { ...down, ended: "failed" } as never);
+  expect(failed).not.toContain("codex");
+  expect(failed).toContain("claude-code");
+  expect(await run(3, null)).toEqual(["pending"]);
 });
 
 test("AGT-561: a worker on a provider that was never tried with pages: an end with its reason, not a loop", async () => {

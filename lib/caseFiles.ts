@@ -30,6 +30,8 @@ export type Page = { bytes: Buffer; ext: "png" | "jpg" | "webp" };
  * Providers whose checks were tried live with page images (16.12.2026, AGT-561).
  * `opens`: the model gets the path and opens the page with Read, so every page it
  * opened is on record; otherwise the image itself is in the model's input.
+ * Google (antigravity-plus) may get pages too (the user, 16.12), but had no credits left
+ * to try: until a live check shows that it sees them, it is not listed.
  */
 export const PAGE_PROVIDERS: Record<string, { opens: boolean }> = {
   "claude-code": { opens: true },
