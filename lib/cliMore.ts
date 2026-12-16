@@ -1763,6 +1763,18 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           type: "string",
           description: "For a step: payment, communicate, physical or other",
         },
+        options: {
+          type: "string",
+          description: "For a question: 2 to 4 short answers as buttons, 'A | B', the yes first",
+        },
+        action: {
+          type: "string",
+          description: "For a question with --options: the exact outside action the yes approves",
+        },
+        blocked: {
+          type: "string",
+          description: "For a question about a blocked step: 'host|dir|step <value>'",
+        },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -1778,6 +1790,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               files: (options.files ?? "").split(","),
               sources: (options.sources ?? "").split(","),
               kind: options.kind,
+              options: options.options,
+              action: options.action,
+              blocked: options.blocked,
             }),
           );
           return out(

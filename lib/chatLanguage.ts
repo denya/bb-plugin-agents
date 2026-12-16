@@ -116,6 +116,14 @@ const CHAT_LABELS = {
       failed: "Не получилось",
       stopped: "Остановлено",
       why: "В списке BB, потому что",
+      /** What an approval asks, never its raw command. */
+      allow: {
+        command: "разрешить команду",
+        file_change: "разрешить изменение файлов",
+        plan: "одобрить план",
+        tool_use: "разрешить инструмент",
+        permissions: "дать доступ",
+      },
     },
     cardRequest: "запрос",
     cardResult: {
@@ -201,6 +209,14 @@ const CHAT_LABELS = {
       failed: "No ha salido",
       stopped: "Detenido",
       why: "En la lista de BB porque",
+      /** What an approval asks, never its raw command. */
+      allow: {
+        command: "permitir un comando",
+        file_change: "permitir cambios en archivos",
+        plan: "aprobar el plan",
+        tool_use: "permitir una herramienta",
+        permissions: "dar acceso",
+      },
     },
     cardRequest: "solicitud",
     cardResult: {
@@ -286,6 +302,14 @@ const CHAT_LABELS = {
       failed: "Failed",
       stopped: "Stopped",
       why: "In BB's list because",
+      /** What an approval asks, never its raw command. */
+      allow: {
+        command: "allow a command",
+        file_change: "allow file changes",
+        plan: "approve the plan",
+        tool_use: "allow a tool",
+        permissions: "give access",
+      },
     },
     cardRequest: "request",
     cardResult: {

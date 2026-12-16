@@ -3,6 +3,7 @@
  * model call: what it is about, what waits on the user or how it ended, and why
  * the thread stands in BB's list. Pure.
  */
+import type { ApprovalDetail } from "./approvalFormat.ts";
 import { chatLabels } from "./chatLanguage.ts";
 import { expectedLanguage } from "./language.ts";
 import { plainLine } from "./plainLine.ts";
@@ -18,17 +19,27 @@ export interface ThreadHead {
   label: string;
   text: string;
   why?: string;
+  /** The language of its words and buttons. */
+  language: string;
 }
 
 export function threadHead(task: Task): ThreadHead {
-  const words = chatLabels(expectedLanguage(task) ?? "").head;
+  const language = expectedLanguage(task) ?? "";
+  const words = chatLabels(language).head;
   const why = task.matter?.shown && task.matter.keep;
   const head = {
     about: task.title,
+    language,
     ...(why ? { why: `${words.why}: ${why}` } : {}),
   };
-  if (task.needsYou && !task.needsYou.dismissedAt)
-    return { ...head, state: "you", label: words.you, text: line(asked(task.needsYou.text)) };
+  const q = task.needsYou;
+  if (q && !q.dismissedAt) {
+    const text =
+      q.type === "approval"
+        ? words.allow[q.approval?.subjectKind ?? approvalKind(q.text)]
+        : line(asked(q.text));
+    return { ...head, state: "you", label: words.you, text };
+  }
   if (["queued", "starting", "running"].includes(task.state))
     return { ...head, state: "work", label: words.work, text: "" };
   const failed = task.state === "failed";
@@ -39,6 +50,18 @@ export function threadHead(task: Task): ThreadHead {
     text: line(task.result?.text ?? ""),
   };
 }
+
+/** The kind of an approval saved without its detail, from its «approval: …» line. */
+const approvalKind = (text: string): ApprovalDetail["subjectKind"] =>
+  text.startsWith("approval: run ")
+    ? "command"
+    : text.startsWith("approval: change files")
+      ? "file_change"
+      : text.startsWith("approval: a plan")
+        ? "plan"
+        : text.startsWith("approval: use ")
+          ? "tool_use"
+          : "permissions";
 
 /** The question itself: a worker tells what it did first, and asks last. */
 const asked = (text: string) =>

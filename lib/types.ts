@@ -498,6 +498,10 @@ export interface Task {
     files: string[];
     sources: string[];
     stepKind?: "payment" | "communicate" | "physical" | "other";
+    /** AGT-557: what the OPTIONS:, ACTION: and BLOCKED: lines say elsewhere. */
+    options?: string[];
+    action?: string;
+    blocked?: string;
   };
   /** AGT-27: the scout sent watched messages here: its card offers «Not relevant». */
   scoutRouted?: true;
