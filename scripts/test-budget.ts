@@ -147,7 +147,9 @@ import { testPlan } from "./test-area.ts";
 // to the worker, a refusal after it, the work folder and shell variables in a delete.
 // a delivery in doubt, a check without evidence, a write in doubt, the end of the wait
 // with and without a resumed turn, a message in an ended run).
-const TEST_CEILING = 2005;
+// AGT-558 (D-124): +5 for inherited models: a task that kept an old model, a recorded choice,
+// a wake that waits for the desk's new session, a manual retry and the load migration.
+const TEST_CEILING = 2010;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
