@@ -28,10 +28,15 @@ type Props = {
   restorePage: () => void;
 };
 
+/** Up to this many rows all stay mounted. */
+const ALL_MOUNTED = 32;
+
 // The data page stays intact. Only the expensive row components are windowed.
+// Short chats use the same DOM: crossing the limit must not remount the rows,
+// or the reading position, focus and open blocks are lost.
 export function ChatRows(props: Props) {
   const { rows } = props;
-  if (rows.length <= 32) return rows;
+  if (!rows.length) return null;
   const keys: string[] = [];
   for (const row of rows) {
     if (!isValidElement(row) || row.key == null) return rows;
@@ -53,7 +58,8 @@ function WindowedRows({
 }: Props & { keys: string[] }) {
   const container = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<string>();
-  const [all, setAll] = useState(false);
+  const [showAll, setAll] = useState(false);
+  const all = showAll || rows.length <= ALL_MOUNTED;
   const held = useRef(new Set<string>());
   const index = useCallback((id: string) => keys.indexOf(aliases.get(id) ?? id), [keys, aliases]);
   useEffect(() => {

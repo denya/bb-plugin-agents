@@ -1,6 +1,9 @@
 // The message list follows the newest entry only when the user expects it.
 
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ChatRows } from "../ui/ChatRows.tsx";
 import {
   AT_BOTTOM_SLACK_PX,
   anchorCorrection,
@@ -317,4 +320,35 @@ test("while a press holds its row, only opening the chat or a send at the end ca
   expect(landingWhileHeld("end", { ...held, firstShow: true })).toBe("end");
   expect(landingWhileHeld("end", { ...held, sentAtEnd: true })).toBe("end");
   expect(landingWhileHeld("end", { ...held, held: false })).toBe("end");
+});
+
+test("AGT-549: a chat that grows past the window limit keeps the DOM of its rows", () => {
+  const g = globalThis as { window?: unknown };
+  const before = g.window;
+  g.window = { innerWidth: 800, innerHeight: 600 };
+  try {
+    const html = (count: number) =>
+      renderToStaticMarkup(
+        createElement(ChatRows, {
+          rows: Array.from({ length: count }, (_, i) => createElement("p", { key: `c_${i}` }, i)),
+          aliases: new Map(),
+          keep: [],
+          access: { current: null },
+          scroll: { current: null },
+          measureRead: { current: () => {} },
+          restorePage: () => {},
+        }),
+      );
+    const mounted = (page: string) => page.match(/ data-chat-key="/g)?.length ?? 0;
+    // Another structure below the limit remounts every row at 32 to 33: the
+    // reader is thrown to the end, focus and open blocks are lost.
+    for (const count of [1, 32, 33])
+      expect(html(count)).toStartWith(`<div data-chat-rows="${count}"`);
+    expect(mounted(html(32))).toBe(32);
+    expect(mounted(html(33))).toBeLessThan(33);
+    expect(html(0)).toBe("");
+  } finally {
+    if (before === undefined) delete g.window;
+    else g.window = before;
+  }
 });
