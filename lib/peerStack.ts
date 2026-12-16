@@ -1,6 +1,8 @@
 // B-206 (AGT-183): a run of two or more messages between agents folds into one
 // stack in the chat. Render time only: nothing stored changes. Pure; the page
 // uses it (no Node imports). Card AGT-183.
+// AGT-556: a member is now every row of the activity layer (lib/chatTier.ts),
+// not only a message between agents: one block per stretch between talk rows.
 
 export type StackLang = "ru" | "es" | "en";
 
@@ -88,8 +90,29 @@ export function agentNames(names: readonly string[]): string {
   return uniq.length <= 3 ? uniq.join(", ") : `${uniq.slice(0, 3).join(", ")} +${uniq.length - 3}`;
 }
 
-/** AGT-504: «Agents · 7» (the interface is in English). */
-export const agentsCount = (n: number): string => `Agents · ${n}`;
+/**
+ * AGT-556 (was AGT-504 «Agents · 7»): the block holds everything that is not
+ * the user's conversation, so its word is «Activity», in the chat's language.
+ */
+export const activityCount = (n: number, lang: StackLang): string =>
+  `${lang === "ru" ? "Работа" : lang === "es" ? "Actividad" : "Activity"} · ${n}`;
+
+/** «5 событий», «2 eventos», «1 event»: the block's size for a screen reader. */
+export function eventsLabel(n: number, lang: StackLang): string {
+  if (lang === "ru") {
+    const d = n % 10;
+    const dd = n % 100;
+    const w =
+      d === 1 && dd !== 11
+        ? "событие"
+        : d >= 2 && d <= 4 && (dd < 12 || dd > 14)
+          ? "события"
+          : "событий";
+    return `${n} ${w}`;
+  }
+  if (lang === "es") return `${n} ${n === 1 ? "evento" : "eventos"}`;
+  return `${n} ${n === 1 ? "event" : "events"}`;
+}
 
 /** The fixed words of the stack in the chat's language. */
 export function stackWords(lang: StackLang) {

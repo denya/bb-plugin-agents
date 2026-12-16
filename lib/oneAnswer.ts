@@ -60,9 +60,21 @@ export function deskLink(entries: PublicEntry[], key: string | null | undefined)
   if (source?.answer) return { root: source.answer.root, source: source.id };
 }
 
+/**
+ * The answer blocks of a chat, keyed by the id of each block's first part.
+ * AGT-556: a block never crosses a message of the user. A routine's root lives
+ * while its thread is reused and a later revision keeps its root, so the first
+ * part after the user wrote starts a new block of the same root: an answer
+ * always stands below the message it answers.
+ */
 export function answerParts(entries: readonly PublicEntry[]) {
   const groups = new Map<string, Part[]>();
+  let open = new Map<string, Part[]>();
   for (const [index, e] of entries.entries()) {
+    if (e.kind === "user" && e.sender.kind === "user") {
+      open = new Map();
+      continue;
+    }
     if (!e.answer || e.audience !== "user" || (e.kind !== "task" && e.kind !== "agent") || e.choice)
       continue;
     if (
@@ -71,7 +83,7 @@ export function answerParts(entries: readonly PublicEntry[]) {
         : e.answers || e.ownerProposal
     )
       continue;
-    let group = groups.get(e.answer.root);
+    let group = open.get(e.answer.root);
     // Folding a stop into the first answer must never lift it above an intervening row.
     if (
       group &&
@@ -82,7 +94,8 @@ export function answerParts(entries: readonly PublicEntry[]) {
       continue;
     if (!group) {
       group = [];
-      groups.set(e.answer.root, group);
+      open.set(e.answer.root, group);
+      groups.set(e.id, group);
     }
     group.push(e);
   }
@@ -102,14 +115,20 @@ export function markAnswers(entries: readonly PublicEntry[]) {
 }
 
 export function answerPage(entries: readonly PublicEntry[]) {
-  // Filtering notices for display must not change the stored view's grouping decision.
-  const groups = answerParts(entries.filter((e) => e.answerAnchor));
+  // The stored view decided the blocks (answerAnchor): rows filtered out for
+  // display, a user's message among them, never change that grouping.
+  const groups = new Map<string, Part[]>();
+  for (const e of entries) {
+    if (!e.answerAnchor || (e.kind !== "task" && e.kind !== "agent")) continue;
+    const group = groups.get(e.answerAnchor);
+    if (group) group.push(e);
+    else groups.set(e.answerAnchor, [e]);
+  }
   return entries
     .filter((e) => !e.answerAnchor || e.answerAnchor === e.id)
     .map((e) => {
-      if (!e.answer || (e.kind !== "task" && e.kind !== "agent")) return e;
-      const parts = groups.get(e.answer.root);
-      return parts?.[0] === e && parts.length > 1 ? { ...e, parts } : e;
+      const parts = groups.get(e.id);
+      return parts && parts.length > 1 ? { ...e, parts } : e;
     });
 }
 

@@ -99,7 +99,7 @@ test("labels: Russian plurals, names, span, language", () => {
 });
 
 test("AGT-504 test 16: a run of agent talk is one line «Agents · N»; anything for the user splits it", async () => {
-  const { agentNames, agentsCount, groupStacks } = await import("./peerStack.ts");
+  const { activityCount, agentNames, eventsLabel, groupStacks } = await import("./peerStack.ts");
   const m = (id: string) => ({ kind: "member" as const, id, row: id });
   const run = [m("a1"), m("a2"), m("a3"), m("a4"), m("a5"), m("a6"), m("a7")];
   expect(groupStacks(run)).toEqual([
@@ -107,7 +107,17 @@ test("AGT-504 test 16: a run of agent talk is one line «Agents · N»; anything
   ]);
   const split = groupStacks([m("a1"), m("a2"), { kind: "other", row: "user" }, m("a3"), m("a4")]);
   expect(split.map((p) => p.kind)).toEqual(["stack", "row", "stack"]);
-  expect(agentsCount(7)).toBe("Agents · 7");
+  // AGT-556: the block holds all activity, and its word follows the chat's language.
+  expect(activityCount(7, "en")).toBe("Activity · 7");
+  expect(activityCount(16, "ru")).toBe("Работа · 16");
+  expect(activityCount(2, "es")).toBe("Actividad · 2");
+  expect([1, 2, 5, 11, 21].map((n) => eventsLabel(n, "ru"))).toEqual([
+    "1 событие",
+    "2 события",
+    "5 событий",
+    "11 событий",
+    "21 событие",
+  ]);
   expect(agentNames(["Forge", "Scout", "Forge", "Architect", "Hub", "Chief"])).toBe(
     "Forge, Scout, Architect +2",
   );

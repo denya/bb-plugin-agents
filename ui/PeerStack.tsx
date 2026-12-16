@@ -2,13 +2,16 @@
 // stack. AGT-504 (D-100): its head is one muted line «Agents · N · names ·
 // time». A click opens the list as it is today (each message a PeerLine); the
 // head, or «Свернуть N сообщений» under a long list, folds it again.
+// AGT-556: the block holds every row that is not the user's conversation
+// (lib/chatTier.ts): «Activity · N · names · ● k failed · 14:11–14:19». With no
+// agent in it, the newest work's title stands for the names.
 
 import { type ReactNode, useId, useRef } from "react";
 import { Icon } from "@/components/ui/icon";
 import {
+  activityCount,
   agentNames,
-  agentsCount,
-  messagesLabel,
+  eventsLabel,
   namesLabel,
   type StackLang,
   spanLabel,
@@ -20,8 +23,10 @@ import { TimeStamp } from "./MessageHeader.tsx";
 
 export interface StackMember {
   id: string;
-  /** The other agent (or thread) of this message. */
+  /** The other agent (or thread) of this message; "" when the row names none. */
   name: string;
+  /** The work this row is about, for a block that names no agent. */
+  work?: string | undefined;
   avatar: { slug: string; name: string; avatar: AvatarValue | null } | null;
   ts: string;
   summary: string;
@@ -34,6 +39,9 @@ const STACK_CSS = `
 .agents-peer-stack .ps-front:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 /* A very narrow column: the faces give way so the count and the time still fit. */
 @container (max-width: 16rem) { .agents-peer-stack .ps-faces, .agents-peer-stack .ps-word { display: none; } }
+/* A phone-width column shows when the block ended, a wider one its whole span. */
+.agents-peer-stack .ps-span { display: none; }
+@container (min-width: 26rem) { .agents-peer-stack .ps-span { display: inline; } .agents-peer-stack .ps-last { display: none; } }
 `;
 let cssMounted = false;
 function useStackCss() {
@@ -66,18 +74,18 @@ export function PeerStack({
   const n = members.length;
   const w = stackWords(lang);
   const names = members.map((m) => m.name);
-  const who = agentNames(names);
-  const count = messagesLabel(n, lang);
+  const count = eventsLabel(n, lang);
   const first = members[0];
   const newest = members[n - 1];
   const span = first && newest ? spanLabel(first.ts, newest.ts) : "";
+  const who = agentNames(names) || ([...members].reverse().find((m) => m.work)?.work ?? "");
   const failed = members.filter((m) => m.failed).length;
   const starred = members.some((m) => m.starred);
   const unread = members.some((m) => m.unread);
   const faces = [
     ...new Map(members.filter((m) => m.avatar).map((m) => [m.avatar?.slug, m.avatar])).values(),
   ];
-  const label = `${count} ${w.between}: ${namesLabel(names, lang)}, ${span}${failed ? `, ${failed} ${w.notSent}` : ""}`;
+  const label = `${activityCount(n, lang)}${who ? `: ${namesLabel(names, lang) || who}` : ""}, ${span}${failed ? `, ${failed} ${w.failed}` : ""}`;
   // AGT-504 (D-100): the run is one muted line «Agents · N · names · time»,
   // like a message header (D-098); a tap opens the messages in place.
   return (
@@ -111,9 +119,9 @@ export function PeerStack({
             ) : null,
           )}
         </span>
-        <span className="shrink-0 whitespace-nowrap font-medium">{agentsCount(n)}</span>
+        <span className="shrink-0 whitespace-nowrap font-medium">{activityCount(n, lang)}</span>
         <span className="min-w-0 flex-1 truncate">
-          <span aria-hidden>·&nbsp;</span>
+          {who ? <span aria-hidden>·&nbsp;</span> : null}
           {who}
         </span>
         {failed ? (
@@ -128,12 +136,24 @@ export function PeerStack({
         {unread && !open ? (
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ring" />
         ) : null}
-        {newest ? <TimeStamp ts={newest.ts} /> : null}
+        {newest ? (
+          <>
+            <span className="ps-last shrink-0">
+              <TimeStamp ts={newest.ts} />
+            </span>
+            <span
+              className="ps-span shrink-0 whitespace-nowrap tabular-nums"
+              title={new Date(newest.ts).toLocaleString()}
+            >
+              {span}
+            </span>
+          </>
+        ) : null}
       </button>
       {open ? (
         <fieldset
           id={listId}
-          aria-label={`${count} ${w.between}`}
+          aria-label={count}
           className="m-0 mt-1 ml-3 min-w-0 border-0 border-l border-border p-0 pl-2"
         >
           {children}
