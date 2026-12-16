@@ -604,6 +604,13 @@ function answerText(c: Choice, option: number): string {
   return tapText(c, option);
 }
 
+/** AGT-557: what the work's thread shows for it: the user's choice, not the line around it. */
+function answerWords(c: Choice, option: number): string {
+  if (option < 0) return c.text ?? "";
+  const o = c.options[option];
+  return [o?.label ?? "", ...(o?.consent && c.action ? [c.action] : [])].join("\n\n");
+}
+
 async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Promise<void> {
   if (c.from.kind === "desk") {
     // The user's own message in the asking desk's chat, a reply to the card: a desk turn of origin user.
@@ -629,6 +636,7 @@ async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Pr
   }
   const said = {
     text: answerText(c, option),
+    shown: answerWords(c, option),
     ts: c.chosen?.at ?? new Date().toISOString(),
     agent: slug,
     // A tap answers only its own card: its mark is the card, never a message of the chat.
