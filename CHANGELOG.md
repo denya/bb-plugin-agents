@@ -13,6 +13,12 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.10.6 — 2026-12-16
+
+- **Questions stay in the chat.** Jump to an unanswered question with the arrow. Navigation controls stay clear of the text, even with the phone keyboard open.
+- **Fewer interruptions.** Agents handle internal requests themselves more often. Duplicate requests for the same action share one decision and run at most once.
+
+
 ## 0.10.5 — 2026-12-16
 
 - **Faster chats.** Long conversations render only nearby messages. Scrolling keeps your place across pages, and status timers no longer redraw the conversation.
