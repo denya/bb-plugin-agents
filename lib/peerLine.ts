@@ -2,7 +2,7 @@
 // request: otherwise it multiplies spam endlessly). No Node imports: the
 // page uses this. The summary is a cheap heuristic, never a model call.
 
-import type { PublicEntry } from "./types.ts";
+import type { EndedWork, PublicEntry } from "./types.ts";
 import type { Verdict } from "./verdictLine.ts";
 
 /** Longest summary kept; the row cuts it further to its width. */
@@ -16,6 +16,78 @@ const BB_PREFIX = /^\s*\[bb message from thread:[^\]]*\]\s*/;
 
 /** AGT-121: a thread's message without BB's «[bb message from thread:…]» line. */
 export const withoutBbPrefix = (text: string): string => text.replace(BB_PREFIX, "");
+
+/** What the asking agent reads before a return that came after its request closed. */
+export const LATE_PREFIX = "Late, the request was already closed: ";
+
+/** AGT-564: the text as the chat shows it; the stored one keeps the mark for the agent. */
+export const withoutLate = (text: string): string =>
+  text.startsWith(LATE_PREFIX) ? text.slice(LATE_PREFIX.length) : text;
+
+/** An answer or result another agent sent back for this agent's request. */
+function workReturn(e: PublicEntry): { request: string; title: string | null } | null {
+  if (e.kind === "relay")
+    return e.dir === "in" && !e.edit && (e.result || e.forUser)
+      ? { request: `${e.peer}:${e.exchange}`, title: e.title }
+      : null;
+  if (e.kind !== "user" || e.sender.kind !== "agent") return null;
+  const ret = e.sender.returnOf;
+  if (ret?.kind !== "answer" && ret?.kind !== "result") return null;
+  return { request: `${e.sender.slug}:${e.sender.exchange.id}`, title: ret.title };
+}
+
+const ENDED_TEXT =
+  /^«([\s\S]+)» was (stopped|closed) before it finished\. It returned no result\.\s*$/;
+
+/**
+ * AGT-564: work for this agent's request that was stopped or closed with no
+ * result. Entries written before `ended` existed are read by the plugin's own
+ * sentence; who stopped them is not known.
+ */
+export function endedReturn(e: PublicEntry): (EndedWork & { title: string }) | null {
+  const ret = workReturn(e);
+  if (!ret || !("text" in e) || typeof e.text !== "string") return null;
+  const match = ENDED_TEXT.exec(withoutLate(e.text));
+  const stored =
+    e.kind === "relay"
+      ? e.ended
+      : e.kind === "user" && e.sender.kind === "agent"
+        ? e.sender.returnOf?.ended
+        : undefined;
+  const how = stored?.how ?? (match?.[2] as EndedWork["how"] | undefined);
+  if (!how) return null;
+  return {
+    how,
+    ...(stored?.byUser ? { byUser: true as const } : {}),
+    title: ret.title ?? match?.[1] ?? "",
+  };
+}
+
+/**
+ * AGT-564: of several results of one work for one request only the newest stays
+ * a message; the earlier ones are marked and fold into the block. An answer
+ * with no work of its own gives way to whatever came later for that request.
+ * Different works of one request each keep their result, and work that ended
+ * with no result replaces nothing. Over the whole chat, before it is cut into
+ * pages, so an older page folds them too.
+ */
+export function markSuperseded(entries: readonly PublicEntry[]): PublicEntry[] {
+  const requests = new Set<string>();
+  const works = new Set<string>();
+  const out = [...entries];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const e = out[i] as PublicEntry;
+    const ret = workReturn(e);
+    // A pointer at a card comment holds no content: it replaces nothing.
+    if (!ret || cardResult(e) || endedReturn(e)) continue;
+    const work = `${ret.request}:${ret.title ?? ""}`;
+    if (ret.title ? works.has(work) : requests.has(ret.request))
+      out[i] = { ...e, superseded: true };
+    requests.add(ret.request);
+    works.add(work);
+  }
+  return out;
+}
 
 const NO_ANSWERS: ReadonlyMap<string, string> = new Map();
 
@@ -147,6 +219,9 @@ export function peerFold(
   e: PublicEntry,
   answered: ReadonlyMap<string, string> = NO_ANSWERS,
 ): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
+  // AGT-564: work that ended with no result is a line; a failure unless the user stopped it.
+  const ended = endedReturn(e);
+  if (ended) return { from: "peer", tag: ended.byUser ? null : "failed", title: null };
   if (e.kind === "agent") {
     if (e.choice) return null;
     // AGT-556 (D5.3): the agent's own note, not a message from «another thread».
@@ -154,7 +229,7 @@ export function peerFold(
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
-  if (!cardResult(e)) {
+  if (!cardResult(e) && !e.superseded) {
     if ("forUser" in e && e.forUser) return null;
     if (isRequestReturn(e)) return null;
     if (returnedResult(e) && !agentOnlyReturn(e)) return null;

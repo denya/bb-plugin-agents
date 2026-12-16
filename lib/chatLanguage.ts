@@ -46,6 +46,22 @@ export function conversationLanguage(texts: readonly string[], fallback: string)
 const CHAT_LABELS = {
   Russian: {
     choice: {
+      approval: {
+        asks: (what: string) => `Нужно ваше разрешение: ${what}`,
+        allow: "Разрешить",
+        deny: "Не разрешать",
+        allowed: "разрешено",
+        denied: "не разрешено",
+        dismissed: "закрыто без ответа",
+        closed: "больше не нужно",
+        subject: {
+          command: "команда",
+          file_change: "изменение файлов",
+          plan: "план",
+          tool_use: "инструмент",
+          permissions: "доступ",
+        },
+      },
       action: "Действие:",
       other: "Другой ответ…",
       chosen: (label: string) => `Вы выбрали: «${label}»`,
@@ -73,6 +89,15 @@ const CHAT_LABELS = {
         `${chars} симв.${lines > 1 ? ` · ${lines} ${lines % 10 === 1 && lines % 100 !== 11 ? "строка" : lines % 10 >= 2 && lines % 10 <= 4 && (lines % 100 < 12 || lines % 100 > 14) ? "строки" : "строк"}` : ""}`,
       loading: "Загружаю полную команду…",
       expired: "Полный текст больше не хранится; показано начало.",
+    },
+    foldTag: { ask: "просит", answer: "ответ", result: "результат" },
+    /** AGT-564: work for another agent's request that ended with no result. */
+    ended: {
+      stopped: (title: string) => `Работа «${title}» остановлена, результата нет`,
+      byUser: (title: string) => `Вы остановили работу «${title}»`,
+      closed: (title: string) => `Работа «${title}» закрыта без результата`,
+      short: "остановлена",
+      failed: "сбой",
     },
     workingOn: (title: string) => `Работаю над ${title}`,
     login: "Войдите в аккаунт в настройках BB, затем повторите отправку.",
@@ -107,6 +132,22 @@ const CHAT_LABELS = {
   },
   Spanish: {
     choice: {
+      approval: {
+        asks: (what: string) => `Hace falta tu permiso: ${what}`,
+        allow: "Permitir",
+        deny: "No permitir",
+        allowed: "permitido",
+        denied: "no permitido",
+        dismissed: "cerrado sin respuesta",
+        closed: "ya no hace falta",
+        subject: {
+          command: "comando",
+          file_change: "cambio de archivos",
+          plan: "plan",
+          tool_use: "herramienta",
+          permissions: "acceso",
+        },
+      },
       action: "Acción:",
       other: "Otra respuesta…",
       chosen: (label: string) => `Elegiste: «${label}»`,
@@ -134,6 +175,15 @@ const CHAT_LABELS = {
         `${chars} caracteres${lines > 1 ? ` · ${lines} líneas` : ""}`,
       loading: "Cargando el comando completo…",
       expired: "El texto completo ya no se guarda; se muestra el inicio.",
+    },
+    foldTag: { ask: "pide", answer: "respuesta", result: "resultado" },
+    /** AGT-564: work for another agent's request that ended with no result. */
+    ended: {
+      stopped: (title: string) => `El trabajo «${title}» se detuvo sin resultado`,
+      byUser: (title: string) => `Detuviste el trabajo «${title}»`,
+      closed: (title: string) => `El trabajo «${title}» se cerró sin resultado`,
+      short: "detenido",
+      failed: "fallo",
     },
     workingOn: (title: string) => `Trabajando en ${title}`,
     login: "Inicia sesión en los ajustes de BB y vuelve a enviar el mensaje.",
@@ -167,6 +217,22 @@ const CHAT_LABELS = {
   },
   English: {
     choice: {
+      approval: {
+        asks: (what: string) => `Your approval is needed: ${what}`,
+        allow: "Allow",
+        deny: "Deny",
+        allowed: "allowed",
+        denied: "denied",
+        dismissed: "closed without an answer",
+        closed: "no longer needed",
+        subject: {
+          command: "command",
+          file_change: "file changes",
+          plan: "plan",
+          tool_use: "tool",
+          permissions: "access",
+        },
+      },
       action: "Action:",
       other: "Other answer…",
       chosen: (label: string) => `You chose: «${label}»`,
@@ -194,6 +260,15 @@ const CHAT_LABELS = {
         `${chars} chars${lines > 1 ? ` · ${lines} lines` : ""}`,
       loading: "Loading the full command…",
       expired: "The full text is no longer kept; showing the start.",
+    },
+    foldTag: { ask: "asks", answer: "answer", result: "result" },
+    /** AGT-564: work for another agent's request that ended with no result. */
+    ended: {
+      stopped: (title: string) => `The work «${title}» was stopped, no result`,
+      byUser: (title: string) => `You stopped the work «${title}»`,
+      closed: (title: string) => `The work «${title}» was closed without a result`,
+      short: "stopped",
+      failed: "failed",
     },
     workingOn: (title: string) => `Working on ${title}`,
     login: "Sign in from BB Settings, then retry your message.",

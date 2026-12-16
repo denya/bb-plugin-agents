@@ -2985,7 +2985,7 @@ export async function stopTask(
   rt: Runtime,
   slug: string,
   ref: string,
-  opts: { keepOthersRows?: boolean; keepQueue?: boolean } = {},
+  opts: { keepOthersRows?: boolean; keepQueue?: boolean; byUser?: boolean } = {},
 ): Promise<{ state: string; kept?: string[] }> {
   const task = requireTask(rt, slug, ref);
   // A stop ends a standing order, also between its runs (lib/chain.ts).
@@ -3001,6 +3001,11 @@ export async function stopTask(
       );
     await takeBack(rt, slug, ref);
     return { state: task.state };
+  }
+  // AGT-564: who stopped it, for the line the asking agent's chat shows.
+  if (task.state === "queued" || isLive(task)) {
+    if (opts.byUser) task.stoppedBy = "user";
+    else delete task.stoppedBy;
   }
   if (task.state === "queued" && !task.threadId) {
     stopUnstarted(task);
@@ -3169,7 +3174,13 @@ export const APPROVAL_WAIT_MS = 2 * 60 * 60 * 1000;
  * card itself comes from the interrupted turn (onWorkerOutcome), so the reason
  * is a notice of its own. Inside the agent queue.
  */
-async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): Promise<string> {
+async function stopBlocked(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  why: string,
+  byUser = false,
+): Promise<string> {
   const revision = task.revision;
   // Marked for the stop only: a stop that fails, or leaves the work running,
   // must not make the user's own later Stop look like this one.
@@ -3177,7 +3188,7 @@ async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): 
   let kept: string[] = [];
   try {
     // The user's own queued words in the thread are kept, never deleted (B-134).
-    kept = (await stopTask(rt, slug, task.ref, { keepOthersRows: true })).kept ?? [];
+    kept = (await stopTask(rt, slug, task.ref, { keepOthersRows: true, byUser })).kept ?? [];
   } finally {
     if (task.state !== "stopped") {
       delete task.stoppedFor;
@@ -3274,7 +3285,7 @@ export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Prom
   await dropBrowserWait(rt, slug, task);
   if (!blocked) return;
   try {
-    await stopBlocked(rt, slug, task, "its approval was dismissed.");
+    await stopBlocked(rt, slug, task, "its approval was dismissed.", true);
   } catch (err) {
     // The mark stays dismissed; the approval timeout stops it later.
     rt.bb.log.warn(`stop after dismiss ${ref}: ${errMessage(err)}`);

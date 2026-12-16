@@ -237,6 +237,15 @@ export function ChoiceCard({
       setBusy(null);
     }
   };
+  // AGT-564: the plugin's own two buttons of an approval, in the chat's language.
+  const approvalLabel = (label: string) =>
+    !choice.detail
+      ? label
+      : label === "Allow"
+        ? labels.approval.allow
+        : label === "Deny"
+          ? labels.approval.deny
+          : label;
   const field = choice.typed && (writing || choice.options.length === 0);
   const tapTarget = "[@media(pointer:coarse)]:min-h-11";
   const isOpen = choice.state === "open";
@@ -316,7 +325,7 @@ export function ChoiceCard({
                   disabled={!open}
                   onClick={() => void send(i)}
                 >
-                  {o.label}
+                  {approvalLabel(o.label)}
                 </Button>
               ))}
               {field ? null : (
@@ -384,7 +393,7 @@ export function ChoiceCard({
       ) : (
         <div className="break-words text-xs text-muted-foreground">
           {choice.state === "chosen" && picked
-            ? `${labels.chosen(picked.label)} · ${timeLabel(choice.chosen?.at ?? "")}`
+            ? `${labels.chosen(approvalLabel(picked.label))} · ${timeLabel(choice.chosen?.at ?? "")}`
             : choice.state === "dismissed"
               ? labels.dismissed
               : choice.state === "answered-in-text"

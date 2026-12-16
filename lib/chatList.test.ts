@@ -89,3 +89,46 @@ test("an old timeout is hidden only when the card result and earlier completion 
     setSystemTime();
   }
 });
+
+test("AGT-564: every page has the chat's language and knows a newer result beyond it", async () => {
+  const { rt } = await fakeRuntime({});
+  const user = {
+    kind: "user" as const,
+    replyTo: null,
+    attachments: [],
+    delivery: "sent" as const,
+    queuedMessageId: null,
+    messageSequence: null,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  };
+  await rt.store.append("s", {
+    ...user,
+    clientKey: "mine",
+    text: "Почему не сработало?",
+    sender: { kind: "user" },
+  });
+  const result = (n: number) =>
+    rt.store.append("s", {
+      ...user,
+      clientKey: `r${n}`,
+      text: `approval: run cd the folder and check this ${n}`,
+      sender: {
+        kind: "agent",
+        slug: "forge",
+        exchange: { id: "x_1", asker: "s", depth: 1, chain: ["s", "forge"], origin: "user" },
+        returnOf: { kind: "result", title: "Cause" },
+      },
+    });
+  const first = await result(1);
+  const second = await result(2);
+  const older = chatList(rt, { slug: "s", before: second?.id, limit: 1 });
+  expect(older.entries.map((e) => [e.id, e.superseded])).toEqual([[first?.id as string, true]]);
+  const newest = chatList(rt, { slug: "s", limit: 1 });
+  expect(newest.entries[0]?.superseded).toBeUndefined();
+  expect([older.language, newest.language]).toEqual(["Russian", "Russian"]);
+  // The mark is the page's own: the stored entry does not change.
+  expect(rt.store.view("s").some((e) => e.superseded)).toBe(false);
+});

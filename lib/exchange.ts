@@ -40,6 +40,7 @@ import { sha256, wakeRefOf } from "./ids.ts";
 import { correspondence, openingRequest, withoutQuotedHistory } from "./language.ts";
 import { type MetricOrigin, pairCode } from "./metrics.ts";
 import { ownerContinuationScope, ownerContinuationTarget } from "./ownerContinuation.ts";
+import { LATE_PREFIX } from "./peerLine.ts";
 import { shownBefore, USER_WORDS_WINDOW } from "./reply.ts";
 import { addSources, reportSources } from "./reportSources.ts";
 import {
@@ -61,6 +62,7 @@ import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
 import { runText } from "./turnRun.ts";
 import type {
+  EndedWork,
   ExchangeItem,
   ExchangeRef,
   ExchangeReply,
@@ -2251,7 +2253,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
       return null;
     }
     // AGT-215: a front desk gets the answer or result whole, as a worker does (AGT-208).
-    const text = d.late ? `Late, the request was already closed: ${r.text}` : r.text;
+    const text = d.late ? `${LATE_PREFIX}${r.text}` : r.text;
     const deskText = await rt.store.handoffText(r.asker, text);
     // Keep an existing report complete even if the late turn stays silent,
     // a worker is closed, or the ping gets coalesced with another return.
@@ -2285,6 +2287,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         peer: r.from,
         text: deskText,
         ...(r.kind === "result" ? { result: true as const } : {}),
+        ...(r.ended ? { ended: r.ended } : {}),
         // AGT-504 §4.6: no desk turn relays it: the answer the user asked for shows open.
         ...(item.origin === "user" && !r.receipt ? { forUser: true as const } : {}),
         title: r.title,
@@ -2365,7 +2368,11 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         ...(r.tainted ? { tainted: true } : {}),
       },
       ...(ping ? { ping } : {}),
-      returnOf: { kind: r.kind === "result" ? "result" : "answer", title: r.title },
+      returnOf: {
+        kind: r.kind === "result" ? "result" : "answer",
+        title: r.title,
+        ...(r.ended ? { ended: r.ended } : {}),
+      },
     },
   });
 }
@@ -2973,7 +2980,7 @@ export async function returnFor(
   slug: string,
   what:
     | { kind: "answer"; text: string; turnId: string; silent?: boolean }
-    | { kind: "result"; task: Task; text: string; failed?: boolean },
+    | { kind: "result"; task: Task; text: string; failed?: boolean; ended?: EndedWork },
 ): Promise<void> {
   if (what.kind === "answer") {
     const e = turnEntry(rt, slug);
@@ -3057,6 +3064,7 @@ export async function returnFor(
     title: what.task.title,
     key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
     ...(failed ? { failed: true } : {}),
+    ...(what.ended ? { ended: what.ended } : {}),
     final,
     ...(others ? { others: true } : {}),
     // B-209: a result keeps how its request began; routine-born work is data.
@@ -3086,6 +3094,7 @@ export async function returnForEnded(
   slug: string,
   task: Task,
   how: string,
+  ended?: EndedWork,
 ): Promise<void> {
   const x = task.exchange;
   if (!x || x.asker === slug) return;
@@ -3095,6 +3104,7 @@ export async function returnForEnded(
     task,
     text: `«${task.title}» ${how.replace(/[.\s]+$/, "")}. It returned no result.`,
     failed: true,
+    ...(ended ? { ended } : {}),
   });
   await rt.store.saveTasks(slug);
 }

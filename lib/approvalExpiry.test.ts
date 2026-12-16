@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
+import { newAgentJson } from "./store.ts";
 import { APPROVAL_WAIT_MS, dismissNeeds, expireApprovals, stopTask } from "./tasks.ts";
 import type { NeedsYou, NoticeEntry, Task } from "./types.ts";
 
@@ -326,4 +327,37 @@ test("B-122: a stop that gets 404 (thread gone) ends the task as stopped and fre
   // Expiry finds nothing left to stop.
   await store.run("s", () => expireApprovals(rt, "s", Date.now() + 3 * HOUR));
   expect(rt.store.require("s").tasks.tasks.filter((x) => x.state === "needs_you")).toHaveLength(0);
+});
+
+test("AGT-564: the asking agent is told who stopped the work", async () => {
+  const { rt, store } = await runtimeWithQueue();
+  await store.create(newAgentJson({ slug: "hub", name: "Hub" }), "");
+  // Delivery runs on its own queue and empties the outbox: note each return as it is saved.
+  const saved = new Map<string, unknown>();
+  const save = store.saveExchanges.bind(store);
+  store.saveExchanges = async (slug: string) => {
+    for (const r of store.require(slug).exchanges.outbox ?? []) saved.set(r.exchange, r.ended);
+    await save(slug);
+  };
+  const ended = async (ref: string, stop: (ref: string) => Promise<unknown>) => {
+    const t = addTask(
+      rt,
+      ref,
+      { type: "approval", text: "run git push", interactionId: `pint_${ref}` },
+      new Date().toISOString(),
+    );
+    t.exchange = { id: `x_${ref}`, asker: "hub", depth: 1, chain: ["hub", "s"] };
+    await store.run("s", () => stop(ref));
+    expect(t.state).toBe("stopped");
+    return saved.get(`x_${ref}`);
+  };
+  expect(await ended("t_user01", (r) => stopTask(rt, "s", r, { byUser: true }))).toEqual({
+    how: "stopped",
+    byUser: true,
+  });
+  expect(await ended("t_dism01", (r) => dismissNeeds(rt, "s", r))).toEqual({
+    how: "stopped",
+    byUser: true,
+  });
+  expect(await ended("t_desk01", (r) => stopTask(rt, "s", r))).toEqual({ how: "stopped" });
 });
