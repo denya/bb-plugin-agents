@@ -43,7 +43,19 @@ test("nextWaiting goes through the cards in chat order and wraps round", () => {
   expect(nextWaiting([], "c_000001")).toBeNull();
 });
 
-test("showToEnd: far above the end, or in a window of older entries", () => {
+test("message navigation stays outside the scrolling text, including older windows", async () => {
+  const chat = await Bun.file(new URL("../ui/Chat.tsx", import.meta.url)).text();
+  const nav = chat.slice(
+    chat.indexOf('aria-label="Message navigation"'),
+    chat.indexOf("</nav>", chat.indexOf('aria-label="Message navigation"')),
+  );
+  expect(chat.indexOf('aria-label="Message navigation"')).toBeGreaterThan(
+    chat.indexOf("<RunningBar"),
+  );
+  expect(nav).toContain("onClick={toUnread}");
+  expect(nav).toContain("toNewBelow : toLatest");
+  expect(nav).not.toMatch(/absolute|fixed|sticky/);
+
   const g = (scrollTop: number) => ({ scrollTop, scrollHeight: 10_000, clientHeight: 800 });
   expect(showToEnd(g(9200), false)).toBe(false);
   expect(showToEnd(g(9200 - 1000), false)).toBe(false);

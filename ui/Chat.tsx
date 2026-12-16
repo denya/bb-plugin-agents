@@ -3759,8 +3759,6 @@ export function AgentChat({
               </div>
             </div>
           ) : null}
-          {/* The jump button floats over the list: in flow it would change the
-              list's height and clamp its scroll position (see 58ea061). */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={scrollRef}
@@ -3822,56 +3820,6 @@ export function AgentChat({
                 <div ref={holdEl} aria-hidden />
               </div>
             </div>
-            {toEnd && !showNewBelow ? (
-              // Telegram-style, at the right: clear of the centred pills at 360 px.
-              <button
-                type="button"
-                onClick={toLatest}
-                aria-label={
-                  newCount ? `To the newest message: ${newCount} new` : "To the newest message"
-                }
-                title="To the newest message"
-                className="absolute bottom-3 right-3 z-10 flex size-9 items-center justify-center rounded-full border border-border bg-background/95 text-muted-foreground shadow-sm backdrop-blur hover:bg-state-hover hover:text-foreground md:right-5 [@media(hover:none)_and_(pointer:coarse)]:size-11"
-              >
-                <Icon name="ArrowDown" className="size-4" />
-                {newCount ? (
-                  <span className="absolute -top-1.5 -right-1 min-w-5 rounded-full bg-ring px-1 text-center text-[11px] font-semibold leading-5 tabular-nums text-background">
-                    {newCount}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-            {showNewBelow ? (
-              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
-                <button
-                  type="button"
-                  onClick={toNewBelow}
-                  className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border border-border bg-background/95 pl-2.5 pr-3 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:h-10 [@media(hover:none)_and_(pointer:coarse)]:px-4"
-                >
-                  <Icon name="ArrowDown" className="size-3.5 text-muted-foreground" />
-                  New messages
-                </button>
-              </div>
-            ) : null}
-            {jump && liveCount > 0 ? (
-              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
-                <button
-                  type="button"
-                  onClick={toUnread}
-                  aria-label={`Jump to unread: ${liveCount}`}
-                  className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border border-ring/50 bg-background/95 pl-2.5 pr-3 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:h-10 [@media(hover:none)_and_(pointer:coarse)]:px-4"
-                >
-                  <Icon
-                    name={jump === "up" ? "ArrowUp" : "ArrowDown"}
-                    className="size-3.5 text-ring"
-                  />
-                  Jump to unread
-                  <span className="min-w-5 rounded-full bg-ring/15 px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-ring">
-                    {liveCount}
-                  </span>
-                </button>
-              </div>
-            ) : null}
           </div>
           <DeskLine
             name={agentName}
@@ -3885,18 +3833,51 @@ export function AgentChat({
             onResize={keepEndOnTray}
             onOpen={(i) => open(i.ref, i.title, i.threadId)}
           />
-          {win ? (
-            <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
-              <span>Earlier messages</span>
-              <span>·</span>
-              <button
-                type="button"
-                className="font-medium text-foreground hover:underline"
-                onClick={() => setWin(null)}
-              >
-                Jump to latest
-              </button>
-            </div>
+          {win || toEnd || showNewBelow || (jump && liveCount > 0) ? (
+            <nav
+              aria-label="Message navigation"
+              className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-end gap-2 px-3 text-xs font-medium text-muted-foreground md:px-6"
+            >
+              {jump && liveCount > 0 ? (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={toUnread}
+                  aria-label={`Jump to unread: ${liveCount}`}
+                  className="mr-auto flex h-8 items-center gap-1 rounded-md px-2 hover:bg-state-hover hover:text-foreground pointer-coarse:h-10"
+                >
+                  <Icon
+                    name={jump === "up" ? "ArrowUp" : "ArrowDown"}
+                    className="size-3.5 text-ring"
+                  />
+                  Jump to unread
+                  <span className="rounded-full bg-ring/15 px-1.5 tabular-nums text-ring">
+                    {liveCount}
+                  </span>
+                </button>
+              ) : null}
+              {showNewBelow || win || toEnd ? (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={showNewBelow ? toNewBelow : toLatest}
+                  aria-label={
+                    showNewBelow
+                      ? "New messages"
+                      : newCount
+                        ? `To the newest message: ${newCount} new`
+                        : "To the newest message"
+                  }
+                  className="flex h-8 items-center gap-1 rounded-md px-2 hover:bg-state-hover hover:text-foreground pointer-coarse:h-10"
+                >
+                  {showNewBelow ? "New messages" : "Jump to latest"}
+                  {newCount && !showNewBelow ? (
+                    <span className="tabular-nums">{newCount}</span>
+                  ) : null}
+                  <Icon name="ArrowDown" className="size-4" />
+                </button>
+              ) : null}
+            </nav>
           ) : null}
           {flash ? (
             <div
