@@ -751,3 +751,115 @@ test("a message in an ended run's thread does not start the wait again", async (
   expect(w.t.state).toBe("done");
   expect(w.t.result?.text).not.toContain("Not confirmed");
 });
+
+// AGT-563 (D-129): a probe run that answers «nothing new» has given its outcome.
+async function probeRun(events: string[]) {
+  const w = await setup();
+  const { cachedProbes, loadProbes } = await import("./probes.ts");
+  const { settleRun } = await import("./routines.ts");
+  Object.assign(w.rt.sdk.threads, { archive: async () => ({}) });
+  await loadProbes(w.rt, "s");
+  const probe = {
+    id: "p",
+    routineId: "routine",
+    told: [] as { k: string; by: string; at: string }[],
+    pending: {
+      run: "run",
+      keys: events.map((e) => `k${e}`),
+      approval: { events: events.map((e) => `tg:${account}:10#${e}@0`) },
+    },
+  };
+  cachedProbes(w.rt, "s")!.probes.push(probe as never);
+  const routines = w.rt.store.require("s").routines;
+  const r = routines.routines[0]!;
+  r.failures = 2;
+  const run = { id: "run", routineId: r.id, status: "running" };
+  routines.runs.push(run as never);
+  w.rt.onRoutineSettled = (slug, task) => settleRun(w.rt, slug, task);
+  const end = async (status: string, text = "") => {
+    w.t.routine!.probe = true;
+    reply(w.rt, status, 1, text);
+    await w.rt.processThread("s", "worker");
+  };
+  const tellAll = () => {
+    probe.told = probe.pending.keys.map((k) => ({ k, by: "t_other", at: "" }));
+  };
+  return { ...w, r, run, end, tellAll };
+}
+
+test("AGT-563: a quiet probe run with no record ends quiet, says nothing and clears the failures", async () => {
+  const w = await probeRun(["10|1"]);
+  const before = w.rt.store.view("s").length;
+  await w.end("nothing");
+  // A quiet run is closed at once.
+  expect(w.t.state).toBe("closed");
+  expect(w.t.routine?.quiet).toBe(true);
+  expect(w.run.status).toBe("quiet");
+  expect(w.r.failures).toBe(0);
+  expect(w.r.paused).toBeNull();
+  expect(w.rt.store.view("s")).toHaveLength(before);
+});
+
+test("AGT-563: one event recorded and confirmed, two with no record: still quiet", async () => {
+  const w = await probeRun(["10|1", "10|2", "10|3"]);
+  const id = await w.register();
+  await w.act({ id, phase: "prepare", live: { ...live(1), answered: true }, evidence });
+  await w.end("nothing");
+  expect(w.run.status).toBe("quiet");
+  expect(w.r.failures).toBe(0);
+});
+
+test("AGT-563: an unfinished step or a delivery in doubt is never quiet, and a doubt outlives the wait", async () => {
+  for (const kind of ["step", "delivery", "draft"]) {
+    const start = new Date("2026-12-16T15:00:00Z");
+    setSystemTime(start);
+    const w = await probeRun(["10|1", "10|2"]);
+    if (kind === "delivery") {
+      await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
+      const key = await caseKeyOf();
+      transaction(w.rt.store.root, (j) => {
+        j.cases[key]!.hold = "Unconfirmed outcome. Check the case before retrying.";
+      });
+    } else {
+      const id = await w.register();
+      if (kind === "draft")
+        transaction(w.rt.store.root, (j) => {
+          j.steps![id]!.expected = sha256("text");
+        });
+    }
+    // Coverage by other work does not turn the failure into a quiet run either.
+    w.tellAll();
+    await w.end("nothing");
+    expect(w.t.routine?.quiet).not.toBe(true);
+    expect(w.run.status).not.toBe("quiet");
+    if (kind !== "step") {
+      expect(caseProblem(w.rt, "s", w.t, true, true)).toBeTruthy();
+      setSystemTime(new Date(start.getTime() + 31 * 60_000));
+      await w.rt.decideLimits("s", Date.now());
+      expect(w.t.state).toBe("failed");
+      expect(w.t.routine?.covered).toBeUndefined();
+    }
+  }
+});
+
+test("AGT-563: `done` with no record fails in plain words, unless other work told every message", async () => {
+  const w = await probeRun(["10|1"]);
+  w.t.language = "Russian";
+  await w.end("done", "Проверил сообщения.");
+  expect(w.t.state).toBe("failed");
+  expect(w.t.result?.text).toContain("Запуск не записал, чем закончилась проверка сообщений.");
+  expect(w.r.failures).toBe(3);
+
+  const told = await probeRun(["10|1"]);
+  told.tellAll();
+  await told.end("done", "Checked the messages.");
+  expect(told.run.status).toBe("quiet");
+  expect(told.r.failures).toBe(0);
+});
+
+test("AGT-563: a scheduled run that answers nothing must still record its scan", async () => {
+  const w = await setup();
+  reply(w.rt, "nothing", 1, "");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("failed");
+});

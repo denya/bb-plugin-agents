@@ -4595,13 +4595,19 @@ export class Runtime {
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
       // B-191: a probe run whose every message other work already told is quiet too.
       // AGT-211: so is any routine run whose every listed message was already told.
+      // AGT-563 (D-129): for a probe run that answer is also the outcome of its batch.
+      const tacit =
+        !!task.routine?.probe &&
+        (parsed.status === "nothing" ||
+          ((parsed.status === "done" || parsed.status === null) &&
+            probeRunCovered(this, slug, task)));
       const missing =
         task.routine &&
         (parsed.status === "nothing" ||
           parsed.status === "done" ||
           parsed.status === null ||
           !!task.routine.covered)
-          ? caseProblem(this, slug, task)
+          ? caseProblem(this, slug, task, false, tacit)
           : null;
       if (missing) {
         const pending = outstanding(this, slug, task);
@@ -4626,8 +4632,11 @@ export class Runtime {
           this.signal(slug, "task");
           return;
         }
-        const blocking = late && pending.length ? caseProblem(this, slug, task, true) : missing;
+        const blocking =
+          late && pending.length ? caseProblem(this, slug, task, true, tacit) : missing;
         if (blocking) {
+          // The run failed: coverage by other work must not count it as quiet.
+          if (task.routine) delete task.routine.covered;
           parsed.status = "failed";
           parsed.text = `Не завершено / Incomplete: ${blocking}`;
           parsed.files = [];

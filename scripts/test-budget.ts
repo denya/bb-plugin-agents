@@ -158,7 +158,8 @@ import { testPlan } from "./test-area.ts";
 // tidy command with its undo, and four for what a worker's thread shows (lib/threadMessage.test.ts).
 // AGT-564: +6 for the clean chat's leftovers: one result per work, stopped work (its line and
 // who stopped it), settled approvals, the list preview, one language for every page.
-const TEST_CEILING = 2036;
+// AGT-563: +5 for a probe run's quiet answer: no record, part recorded, in doubt, `done`, scheduled.
+const TEST_CEILING = 2041;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
