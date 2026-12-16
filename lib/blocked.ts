@@ -119,8 +119,11 @@ export function refusedAfterYes(
   if (!b) return null;
   const yes = plainStep(task.approvedStep ?? "");
   const step = plainStep(b.value);
-  if (b.kind === "step" && yes && step && (step.includes(yes) || yes.includes(step)))
-    return { block: b, approved: true };
+  // A short fragment («git») could sit inside an unrelated approved action.
+  const same =
+    step === yes ||
+    (Math.min(step.length, yes.length) >= 12 && (step.includes(yes) || yes.includes(step)));
+  if (b.kind === "step" && yes && step && same) return { block: b, approved: true };
   return (task.blockedAnswered ?? []).includes(blockedKey(b))
     ? { block: b, approved: false }
     : null;

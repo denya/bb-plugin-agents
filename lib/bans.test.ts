@@ -332,7 +332,11 @@ test("AGT-559 only a relative path in an unknown folder is sent back for the ful
   const back = (c: string, cwd: string | null = null) => needsFullPath(c, cwd, WORK);
   expect(back("rm -rf agents; git clone -q /srv/code/repo agents; cd agents && ls")).toBe(true);
   expect(back("W=$PWD/work-20261216-134608-93y; rm -rf $W/published; cd $W/published")).toBe(true);
+  expect(back("git reset --hard")).toBe(true);
+  expect(back("git -C /srv/code/repo reset --hard")).toBe(false);
   expect(back("rm -rf agents", "/srv/docs")).toBe(false);
+  // A delete inside a loop or a condition is read too.
+  expect(commandBans("if true; then rm -rf ~/x; fi", null, 0, WORK)).toEqual(["destroy"]);
   expect(back(`rm -rf ${WORK}/agents`)).toBe(false);
   for (const c of ["rm -rf ~/x", "rm -rf ../x", "rm -rf *", "rm -rf /srv/docs", "rm -rf a ~/b"])
     expect([c, back(c)]).toEqual([c, false]);
