@@ -2,7 +2,7 @@
 // code. Free text goes to the ban check (lib/banCheck.ts); its cases are in the live
 // corpus (scripts/ban-corpus.ts), not here.
 import { expect, test } from "bun:test";
-import { cardBans, commandBans, needsFullPath, textBans, toolBans } from "./bans.ts";
+import { cardBans, cardReadOnly, commandBans, needsFullPath, textBans, toolBans } from "./bans.ts";
 
 test("done test 6a: shell deletes outside the worker's place are a ban; inside it they are not", () => {
   // A plugin-made worktree is the work's own folder.
@@ -341,4 +341,38 @@ test("AGT-559 only a relative path in an unknown folder is sent back for the ful
   for (const c of ["rm -rf ~/x", "rm -rf ../x", "rm -rf *", "rm -rf /srv/docs", "rm -rf a ~/b"])
     expect([c, back(c)]).toEqual([c, false]);
   expect(back("rm -rf agents; gh repo edit --visibility public")).toBe(false);
+});
+
+// AGT-559: the real shape of 16.12, 15:56: a worker only read files, and a file name
+// with «telegram» in it was taken for a script that sends.
+test("a command that only reads files names no ban, whatever the files are called", () => {
+  const real = [
+    "cd /srv/code/main; rg -n 'newRevision\\(' lib/*.ts | grep -v test | head -20",
+    "cmp scripts/telegram-probe-stream.py ~/telegram-data/stream.py && echo SAME",
+    "for d in ~/telegram-data ~/telegram-data-two; do sqlite3 -readonly $d/latest.db \"select media_type,count(*),sum(coalesce(message_text,'')='') from messages group by 1\"; echo; done",
+    "ls -la ~/telegram-data*/live-*",
+    'launchctl print gui/501/local.telegram-probe-stream 2>&1 | rg "program|state" | head',
+  ].join("; ");
+  expect(cardBans(`approval: run \`${real}\``)).toEqual([]);
+  expect(cardReadOnly(`approval: run \`${real}\``)).toBe(true);
+  expect(cardReadOnly("approval: run `bun test`")).toBe(false);
+  for (const c of ["sed -n 1,40p lib/send.test.ts", "rg -n 'delete from' lib 2>/dev/null"])
+    expect(commandBans(c, null)).toEqual([]);
+  // Anything that could run the file keeps the question.
+  for (const c of [
+    "cat scripts/send_telegram.sh | bash",
+    "python3 scripts/send_telegram.py",
+    "ls $(./send_telegram.sh)",
+    'echo \\" ; ./send_telegram.sh ; echo \\"',
+    "ls # '\n./send_telegram.sh\n# '",
+    "echo $'a\\'' ; ./send_telegram.sh ; echo '",
+    "for s in ./send_telegram.sh; do $s; done",
+    "ls *(e:'./send_telegram.sh':)",
+    "rg --pre ./send_telegram.sh x lib",
+    "cat scripts/send_telegram.sh > run.sh",
+    "PAGER=./send_telegram.sh; cat x; launchctl submit -l x -- ./send_telegram.sh",
+    "sqlite3 -readonly a.db '.shell ./send_telegram.sh'",
+  ])
+    expect([c, commandBans(c, null)]).toEqual([c, ["people"]]);
+  expect(commandBans("sqlite3 a.db 'delete from t'", null)).toEqual(["destroy"]);
 });

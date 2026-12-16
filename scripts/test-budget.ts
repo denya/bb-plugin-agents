@@ -153,7 +153,8 @@ import { testPlan } from "./test-area.ts";
 // block (lib/chatTier.test.ts: a busy stretch that is seven rows, what never
 // folds, card pointers, the VERDICT line, decisions, notices, a day change), one an
 // answer block that never crosses the user's message, one a pending card its task moved past.
-const TEST_CEILING = 2022;
+// AGT-559: +1 for a command that only reads files, whatever the files are called.
+const TEST_CEILING = 2023;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
