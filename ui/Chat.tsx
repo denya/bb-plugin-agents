@@ -50,6 +50,7 @@ import {
   isAtBottom,
   JUMP_SETTLE_MS,
   jumping,
+  keepEdge,
   type LandingFollow,
   LINE_LATE_MS,
   LINE_TOP_GAP_PX,
@@ -2120,7 +2121,7 @@ export function AgentChat({
   onOpenFiles: () => void;
 }) {
   // Null shows the newest page; `around` shows a window of older entries.
-  const [win, setWin] = useState<{ around: string } | null>(null);
+  const [win, setWin] = useState<{ around: string; keep?: string } | null>(null);
   // The entry a window was opened for: it is centred (a jump) and may flash.
   const [target, setTarget] = useState<{ anchor: string; flash: boolean } | null>(null);
   // AGT-436: a page loaded at an edge, on its way: the window asked for, when
@@ -2463,7 +2464,19 @@ export function AgentChat({
     // AGT-436: what they read is measured when the page comes, not now: a
     // flick goes on moving the list while the page loads.
     pageKeep.current = { around: id, at: Date.now(), snap: null };
-    setWin({ around: id });
+    const box = el.getBoundingClientRect();
+    const far = keepEdge(
+      shown.map((node) => {
+        const r = node.getBoundingClientRect();
+        return { node, top: r.top, bottom: r.bottom };
+      }),
+      box.top,
+      box.bottom,
+      dir,
+    );
+    const ids = far?.dataset.entries?.split(" ");
+    const keep = (dir === "older" ? ids?.at(-1) : ids?.[0]) ?? far?.dataset.entry;
+    setWin(keep ? { around: id, keep } : { around: id });
   };
 
   // What the user has not read. The server keeps a cursor and the entries
@@ -2703,10 +2716,22 @@ export function AgentChat({
     hold.current = px;
     if (holdEl.current) holdEl.current.style.height = px ? `${px}px` : "";
   };
+  // Older entries above a list shorter than the screen: there is nothing below
+  // to scroll into, so the spacer gives the list that room.
+  const moveList = useCallback((el: HTMLElement, shift: number) => {
+    const top = el.scrollTop + shift;
+    el.scrollTop = top;
+    if (top - el.scrollTop < 1) return;
+    const content = el.firstElementChild?.getBoundingClientRect().height ?? 0;
+    hold.current += Math.max(0, top + el.clientHeight - content);
+    if (holdEl.current) holdEl.current.style.height = `${hold.current}px`;
+    el.scrollTop = top;
+  }, []);
   // Another agent's chat or a new entry: the list moves anyway, the spacer goes.
-  const holdFor = `${slug}:${entries[entries.length - 1]?.id ?? ""}`;
+  const holdFor = `${slug}:${win ? "window" : "latest"}:${entries[entries.length - 1]?.id ?? ""}`;
   useEffect(() => {
-    if (!holdFor || !hold.current) return;
+    // A page that just landed may need the spacer (moveList).
+    if (!holdFor || !hold.current || pageLanding.current) return;
     hold.current = 0;
     if (holdEl.current) holdEl.current.style.height = "";
   }, [holdFor]);
@@ -2801,7 +2826,7 @@ export function AgentChat({
       });
     else if (found.shift) {
       ownScrollUntil.current = Date.now() + 150;
-      el.scrollTop += found.shift;
+      moveList(el, found.shift);
     }
     if (touch)
       requestAnimationFrame(() => {
@@ -2868,11 +2893,11 @@ export function AgentChat({
     const correction = pageShift(page.anchors, (id) => entryOffset(el, id));
     if (!correction) return false;
     if (correction.shift) {
-      el.scrollTop += correction.shift;
+      moveList(el, correction.shift);
       reading.current = measureReading(el);
     }
     return true;
-  }, []);
+  }, [moveList]);
   // Any other change of the content's height while they read further up
   // (B-045): put the reading position back. A ResizeObserver runs after
   // layout and before paint, so the shift is never seen. At the bottom the

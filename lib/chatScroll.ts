@@ -360,8 +360,11 @@ export interface PageAnchor {
   offset: number;
 }
 
-/** The most entries in view noted as anchors: the first is used, the rest stand in when it left the page. */
-export const PAGE_ANCHORS = 4;
+/**
+ * The most entries in view noted as anchors: the first is used, the rest stand in when it
+ * left the page. All of them stay mounted through the change, so this covers a tall screen.
+ */
+export const PAGE_ANCHORS = 40;
 
 /**
  * How far to scroll so the first anchor still on the new page is back where
@@ -378,6 +381,25 @@ export function pageShift(
     return { id: a.id, shift: anchorCorrection(a.offset, now) };
   }
   return null;
+}
+
+/**
+ * The entry a page loaded at an edge must still reach, or the list ends above
+ * what they read and the browser clamps the scroll: the last one that starts
+ * within a screen below the view (paging back), the first one that ends within
+ * a screen above it (paging on). `rows` are the mounted entries in order.
+ */
+export function keepEdge<T>(
+  rows: readonly Placed<T>[],
+  listTop: number,
+  listBottom: number,
+  dir: "older" | "newer",
+): T | null {
+  const screen = listBottom - listTop;
+  const near = rows.filter((r) =>
+    dir === "older" ? r.top < listBottom + screen : r.bottom > listTop - screen,
+  );
+  return (dir === "older" ? near[near.length - 1] : near[0])?.node ?? null;
 }
 
 // ----- a page waits for the list to stop (AGT-435) ----------------------------

@@ -319,6 +319,8 @@ export const rpcContract = defineRpcContract({
         before: z.string().optional(),
         around: z.string().optional(),
         after: z.string().optional(),
+        /** With `around`: the window also reaches to this entry, so what they read stays on it. */
+        keep: z.string().optional(),
         limit: z.number().int().min(1).max(500),
       })
       .strict(),

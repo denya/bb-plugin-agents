@@ -1006,6 +1006,9 @@ function withoutFalseReturns(
   return hidden.size ? entries.filter((entry) => !hidden.has(entry.id)) : entries;
 }
 
+/** The most entries a window grows by to reach `keep`. */
+const KEEP_MAX = 1000;
+
 export function chatList(
   rt: Runtime,
   input: {
@@ -1013,6 +1016,7 @@ export function chatList(
     before?: string | undefined;
     around?: string | undefined;
     after?: string | undefined;
+    keep?: string | undefined;
     limit: number;
   },
 ): {
@@ -1044,6 +1048,13 @@ export function chatList(
     start = Math.max(0, i - Math.floor(input.limit / 2));
     stop = Math.min(all.length, start + input.limit);
     start = Math.max(0, stop - input.limit);
+    // Most entries draw little or nothing, so half a window can be less than a
+    // screen: it reaches on to the entry at the far edge of what they see.
+    const keep = at(input.keep);
+    if (keep >= 0) {
+      start = Math.max(Math.min(start, keep), start - KEEP_MAX);
+      stop = Math.min(Math.max(stop, keep + 1), stop + KEEP_MAX);
+    }
   } else if (input.after && at(input.after) >= 0) {
     start = at(input.after) + 1;
     stop = Math.min(all.length, start + input.limit);

@@ -20,6 +20,21 @@ test("chat.list opens a window around an old entry and reports what is beyond it
   expect(newest.hasMore).toBe(true);
 });
 
+test("a window reaches on to the entry at the far edge of what they see", async () => {
+  const { rt } = await fakeRuntime({});
+  for (let i = 0; i < 12; i++)
+    await rt.store.append("s", { kind: "notice", level: "info", text: `n${i}`, eventKey: `k${i}` });
+  const all = rt.store.view("s").map((e) => e.id);
+  const ids = (around: number, keep?: string) =>
+    chatList(rt, { slug: "s", around: all[around], keep, limit: 4 }).entries.map((e) => e.id);
+  expect(ids(4)).toEqual(all.slice(2, 6));
+  expect(ids(4, all[9])).toEqual(all.slice(2, 10));
+  expect(ids(8, all[3])).toEqual(all.slice(3, 10));
+  // Already in the window, or not in the chat: the window is as before.
+  expect(ids(4, all[5])).toEqual(all.slice(2, 6));
+  expect(ids(4, "c_999999")).toEqual(all.slice(2, 6));
+});
+
 test("an old timeout is hidden only when the card result and earlier completion are recorded", async () => {
   const { rt } = await fakeRuntime({});
   await rt.store.create(newAgentJson({ slug: "forge", name: "Forge" }), "");

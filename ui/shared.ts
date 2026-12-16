@@ -55,7 +55,10 @@ export function useAgents() {
   return useRpcQuery({ contract: rpcContract, method: "agents.list", input: null });
 }
 
-export function useChat(slug: string, window: { around?: string; after?: string } = {}) {
+export function useChat(
+  slug: string,
+  window: { around?: string; after?: string; keep?: string } = {},
+) {
   const latestLimit = useIsCompactViewport() ? 50 : 300;
   return useRpcQuery({
     contract: rpcContract,

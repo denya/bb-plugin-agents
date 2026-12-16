@@ -17,6 +17,7 @@ import {
   isAtBottom,
   JUMP_SETTLE_MS,
   jumping,
+  keepEdge,
   landing,
   landingWhileHeld,
   listSettled,
@@ -302,6 +303,18 @@ test("growPage keeps the shown page's older entries in front of the fresh page",
   expect(growPage(shown, [9, 10].map(e), num).map((x) => num(x.id))).toEqual([9, 10]);
   expect(growPage([3, 4].map(e), [1, 2, 3].map(e), num).map((x) => num(x.id))).toEqual([1, 2, 3]);
   expect(growPage([], fresh, num)).toEqual(fresh);
+});
+
+// A window that dropped what they saw below the anchor clamped the scroll.
+test("a page loaded at an edge reaches the entries within a screen of the view", () => {
+  const row = (node: string, top: number) => ({ node, top, bottom: top + 90 });
+  const rows = [row("a", -900), row("b", -600), row("c", 10), row("d", 500), row("e", 1100)];
+  // A row held far below the gap does not stretch the page.
+  const held = [...rows, row("held", 9000)];
+  expect(keepEdge(held, 0, 800, "older")).toBe("e");
+  expect(keepEdge(rows, 0, 800, "newer")).toBe("b");
+  expect(keepEdge([row("a", 10)], 0, 800, "older")).toBe("a");
+  expect(keepEdge([], 0, 800, "older")).toBeNull();
 });
 
 // B-137 (AGT-126): a press that opened a row holds it against late content.

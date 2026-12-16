@@ -17,6 +17,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 - **A clean chat.** Your messages and the agent's answers stay in view. Everything else (messages between agents, results of work an agent asked for, notes, card pointers, status lines) folds into one line, «Activity · N», that opens in place. What waits on you and what failed for you never folds (AGT-556).
 - **Answers under the question.** A reply no longer joins an older answer above your latest message.
+- **«Show earlier» keeps your place.** Loading older messages no longer moves what you are reading, also in a short chat (AGT-549).
 - **No stale spinners.** Running work shows once, in the tray above the composer, with its Stop button. A finished result no longer says the agent is still reading it.
 - **One answer, not two.** When another agent's result comes back for your request, the chat shows the agent's reply, not the returned text and then the reply that repeats it. The original stays one tap away: in the reply's details or as a line of «Activity». A result nobody answered within ten minutes shows in full, as before.
 - **Quieter lines.** An answered question becomes one line with your choice. The `VERDICT:` line of a report and raw card pointers are not shown. Long titles are cut instead of running into the time.

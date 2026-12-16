@@ -171,7 +171,8 @@ import { testPlan } from "./test-area.ts";
 // step put in, a sender's name, deletes in every shell shape, label lines, the fence, the route.
 // AGT-556 (D8): +8 for one answer instead of a returned result and the reply that repeats it
 // (lib/chatReturn.test.ts: SPEC v2 acceptance 15–19, short and late returns, the desk's sentence).
-const TEST_CEILING = 2101;
+// AGT-549: +2 for an older page that keeps what they read on it: the window's reach and its far edge.
+const TEST_CEILING = 2103;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
