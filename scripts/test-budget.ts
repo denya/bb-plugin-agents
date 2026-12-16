@@ -165,7 +165,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-549: +1 for a chat that crosses the window limit without remounting its rows.
 // AGT-563 (D-130): +23 for a case's current thread: which thread fits and why not, each
 // change of it (renamed, moved, hidden, archived, replaced), rebinding, delivery into work.
-const TEST_CEILING = 2084;
+// AGT-560: +1 for the attachment type from the live stream to the decision, once.
+const TEST_CEILING = 2085;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
