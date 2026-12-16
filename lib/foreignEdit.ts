@@ -18,6 +18,7 @@ import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove, relayedQuestionAnswer } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
+import { workerText } from "./threadMessage.ts";
 import type { HeldQuestion, ProposedEdit, Task, TaskState } from "./types.ts";
 
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
@@ -259,7 +260,7 @@ async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit
     mode: e.mode === "steer" ? "steer-if-active" : "queue-if-active",
     model: task.model,
     ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-    input: [{ type: "text", text: `${head}\n\n${e.message}`, mentions: [] }],
+    input: workerText(rt, `${head}\n\n${e.message}`, `${nameOf(rt, e.from)}: ${e.message}`),
   });
   task.lastInstruction = e.message;
 }

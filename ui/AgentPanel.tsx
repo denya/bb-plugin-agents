@@ -1319,9 +1319,10 @@ function MatterRows({
                 aria-label={`${m.shown ? "Hide from BB" : "Show in BB"}: ${m.title}`}
                 title={m.shown ? "Hide from BB" : "Show in BB"}
                 onClick={() => onShow(m.ref, !m.shown)}
-                className="grid size-8 shrink-0 place-items-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className={`grid size-8 shrink-0 place-items-center rounded hover:bg-secondary hover:text-foreground ${m.shown ? "text-foreground" : "text-muted-foreground/50"}`}
+                aria-pressed={!!m.shown}
               >
-                <Icon name={m.shown ? "EyeOff" : "Eye"} className="size-4" />
+                <Icon name="agents-eye" className="size-4" />
               </button>
             ) : null}
             <button

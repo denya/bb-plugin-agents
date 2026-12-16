@@ -6,10 +6,12 @@
  * progress line) backs off: 30 min, then 2 h, then the order pauses and the
  * asker hears it once. Stop, close or `chain: false` end the order.
  */
+
 import { queueReturn } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { markRevived } from "./tasks.ts";
+import { workerText } from "./threadMessage.ts";
 import type { Task } from "./types.ts";
 
 /** Waits after the 1st and 2nd run in a row that finished nothing; the 3rd pauses. */
@@ -121,13 +123,11 @@ export async function continueChain(rt: Runtime, slug: string, task: Task): Prom
       mode: "queue-if-active",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: [
-        {
-          type: "text",
-          text: `${text}\n\nResult language: ${task.language ?? "the language of the brief"}`,
-          mentions: [],
-        },
-      ],
+      input: workerText(
+        rt,
+        `${text}\n\nResult language: ${task.language ?? "the language of the brief"}`,
+        "",
+      ),
     });
   } catch (err) {
     rt.bb.log.warn(`chain continue ${task.ref}: ${String(err)}`);

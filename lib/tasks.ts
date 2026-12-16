@@ -11,6 +11,7 @@ import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
+import { chatLabels } from "./chatLanguage.ts";
 import { approvedStepOf } from "./choices.ts";
 import {
   bindPlace,
@@ -94,6 +95,7 @@ import {
 } from "./ownerContinuation.ts";
 import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
+import { plainLine } from "./plainLine.ts";
 import { loadProbes } from "./probes.ts";
 import { tellAsUserAnswer } from "./questionRoute.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
@@ -129,6 +131,7 @@ import {
   stopLive,
   stopUnstarted,
 } from "./taskLife.ts";
+import { joinWords, shownWords, workerText } from "./threadMessage.ts";
 import { turnAuthority } from "./turnAuthority.ts";
 import {
   charCount,
@@ -590,6 +593,18 @@ function approvedStepField(rt: Runtime, slug: string): Pick<Task, "approvedStep"
     e?.sender.kind === "user" ? { agent: slug, entryId: e.id } : userSourceOfTurn(rt, slug);
   const step = approvedStepOf(rt, src);
   return step ? { approvedStep: step } : {};
+}
+
+/** AGT-557: what the worker's thread shows of this turn's instruction. */
+function turnWords(rt: Runtime, slug: string, ctx: HandoffContext, what: string): string {
+  const s = turnEntry(rt, slug)?.sender;
+  const turn =
+    s?.kind === "user"
+      ? { kind: "user" as const }
+      : s?.kind === "agent"
+        ? { kind: "agent" as const, slug: s.slug }
+        : null;
+  return shownWords(rt, slug, turn, ctx.userSource?.text, what);
 }
 
 function requireWorkInstruction(text: string, ctx: HandoffContext) {
@@ -1322,6 +1337,7 @@ async function startTaskInner(
       : {}),
     wakeDelivery: null,
     brief,
+    words: turnWords(rt, slug, ctx, args.title),
     ...(brief.includes(`./${workDir}/`) ? { workDir } : {}),
     ...approvedStepField(rt, slug),
     lastInstruction: null,
@@ -1620,6 +1636,7 @@ async function stageWorkerContinuation(
   old: string,
   choice: WorkerChoice,
   text: string,
+  words: string | undefined,
   files: HeldFile[],
   finish: () => void,
   override?: PendingTell["modelOverride"],
@@ -1652,6 +1669,7 @@ async function stageWorkerContinuation(
   try {
     finish();
     task.brief = brief;
+    if (words) task.words = words;
     task.attachments = attachments;
     task.handover = {
       brief: task.brief,
@@ -2048,6 +2066,7 @@ async function tellTaskInner(
     attachments: args.attachments ?? [],
   };
   let text = workText;
+  let words: string | undefined = turnWords(rt, slug, ctx, note || task.title);
   if (review) {
     const { entry, x, item } = review;
     const mark = startMark(rt, slug);
@@ -2056,6 +2075,7 @@ async function tellTaskInner(
       ...(previousQueue ?? []),
       {
         text,
+        words,
         files,
         from: x.asker,
         at: new Date().toISOString(),
@@ -2169,6 +2189,7 @@ async function tellTaskInner(
     task.tellTurn = tellTurn;
     setChain();
     task.brief = brief;
+    task.words = joinWords(task.words, words);
     rememberFollowup(task, followup);
     await rt.store.saveTasks(slug);
     return { state: task.state };
@@ -2194,7 +2215,7 @@ async function tellTaskInner(
       grant();
       setChain();
     }
-    holdTell(rt, slug, task, text, files);
+    holdTell(rt, slug, task, text, files, words);
     if (continuation && task.pendingTell) task.pendingTell.instruction = instructionMark(previous);
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     if (override && task.pendingTell) task.pendingTell.modelOverride = override;
@@ -2212,7 +2233,7 @@ async function tellTaskInner(
   await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
   const heldCompact = held?.compactFirst;
-  ({ text, files } = withHeld(task, text, files));
+  ({ text, files, words } = withHeld(task, text, files, words));
   const compactFirst = !!args.compactFirst || !!heldCompact;
   const wasRunning = task.state === "running";
   const priorTell = workInstructionTurn(task);
@@ -2227,6 +2248,7 @@ async function tellTaskInner(
       threadId,
       choice,
       text,
+      words,
       files,
       () => {
         task.pendingTell = null;
@@ -2245,6 +2267,7 @@ async function tellTaskInner(
   }
   const sending: PendingTell = {
     text,
+    ...(words ? { words } : {}),
     files,
     from: held?.from ?? slug,
     at: new Date().toISOString(),
@@ -2322,13 +2345,21 @@ export const HELD_NOTE =
   "This agent's workers are at its limit: the follow-up waits and reaches the worker when a slot frees. Tell the user it waits, not that it was sent.";
 
 /** Keeps an agent's follow-up on the task; a newer one is appended, never dropped. */
-function holdTell(rt: Runtime, slug: string, task: Task, text: string, files: HeldFile[]): void {
+function holdTell(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  text: string,
+  files: HeldFile[],
+  words: string | undefined,
+): void {
   const e = turnEntry(rt, slug);
   const from = e?.sender.kind === "agent" ? e.sender.slug : slug;
   const prev = task.pendingTell;
   task.pendingTell = {
     ...prev,
     text: prev ? `${prev.text}\n\n---\n\n${text}` : text,
+    words: joinWords(prev?.words, words),
     files: [...(prev?.files ?? []), ...files],
     from,
     at: new Date().toISOString(),
@@ -2381,10 +2412,12 @@ function withHeld(
   task: Task,
   text: string,
   files: HeldFile[],
-): { text: string; files: HeldFile[] } {
+  words: string | undefined,
+): { text: string; files: HeldFile[]; words: string | undefined } {
   const p = task.pendingTell;
-  if (!p) return { text, files };
+  if (!p) return { text, files, words };
   return {
+    words: joinWords(p.words, words),
     text: `Held while workers were busy:\n${p.text}\n\n---\n\n${text}`,
     files: [...p.files, ...files],
   };
@@ -2448,9 +2481,10 @@ function rejectedFollowup(err: unknown): boolean {
   return status !== null && status >= 400 && status < 500 && status !== 408;
 }
 
-function workerFollowupInput(p: PendingTell, key: string) {
+function workerFollowupInput(rt: Runtime, p: PendingTell, key: string) {
   return [
-    { type: "text" as const, text: p.text, mentions: [] },
+    // The owner's verified continuation keeps its exact shape (ownerContinuationDispatchRefusal).
+    ...workerText(rt, p.text, p.ownerContinuation ? undefined : p.words),
     {
       type: "text" as const,
       text: `<agents-key>${key}</agents-key>`,
@@ -2511,7 +2545,7 @@ async function sendWorkerFollowup(
       model: choice.model,
       ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
       ...(p.compactFirst ? { compactFirst: true as const } : {}),
-      input: workerFollowupInput(p, key),
+      input: workerFollowupInput(rt, p, key),
     });
     return { delivery, key };
   } catch (err) {
@@ -2549,7 +2583,7 @@ export async function reconcileWorkerFollowup(
     );
   if (!delivered) return false;
   // An edited queue row can retain its key, but it no longer carries the original approval.
-  const expected = queuedContentHash(workerFollowupInput(p, sent.key));
+  const expected = queuedContentHash(workerFollowupInput(rt, p, sent.key));
   const unchanged = expected !== null && expected === queuedContentHash(delivered.input);
   if (p.instruction?.review) {
     if (unchanged && expected) await acceptReviewInput(rt, slug, task, p, sent.key, expected);
@@ -2743,6 +2777,7 @@ export async function deliverHeld(
       threadId,
       choice,
       p.text,
+      p.words,
       p.files,
       () => {
         task.pendingTell = null;
@@ -2769,7 +2804,7 @@ export async function deliverHeld(
     if (proof && delivery.delivery === "queued") return false;
     if (review) {
       if (delivery?.delivery === "queued") return false;
-      const hash = queuedContentHash(workerFollowupInput(p, key));
+      const hash = queuedContentHash(workerFollowupInput(rt, p, key));
       if (!hash) return false;
       await acceptReviewInput(rt, slug, task, p, key, hash);
       return true;
@@ -2808,9 +2843,11 @@ export async function answerWorkQuestion(
   slug: string,
   task: Task,
   text: string,
-  opts: { fromUser?: boolean } = {},
+  /** `shown`: what the thread shows of it; by default its first line. */
+  opts: { fromUser?: boolean; shown?: string } = {},
 ): Promise<void> {
   if (!task.threadId) throw new Error("That work has no thread any more.");
+  const words = opts.shown ?? plainLine(text, 200);
   if (task.pendingTell?.submitted)
     throw new Error("Delivery of the previous follow-up is still being verified.");
   refuseIfBrowserBusy(rt, slug, task);
@@ -2819,7 +2856,7 @@ export async function answerWorkQuestion(
   // AGT-308: an agent's answer is agent work: it waits for a slot like any.
   // AGT-376 (3): the user's own answer goes at once, like their own message.
   if (!opts.fromUser && revivable(task) && atLimit(rt, slug)) {
-    holdTell(rt, slug, task, full, []);
+    holdTell(rt, slug, task, full, [], words);
     rememberInstruction(task, text);
     delete task.lastTellHash;
     delete task.lastTellEarlierHashes;
@@ -2829,7 +2866,7 @@ export async function answerWorkQuestion(
   }
   await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
-  const out = withHeld(task, full, []);
+  const out = withHeld(task, full, [], words);
   await syncSessionMode(
     rt,
     task.threadId,
@@ -2846,6 +2883,7 @@ export async function answerWorkQuestion(
       ? {
           ...held,
           text: out.text,
+          ...(out.words ? { words: out.words } : {}),
           files: out.files,
           submitted: { threadId, key, afterSeq: task.eventCursor ?? 0 },
         }
@@ -2868,8 +2906,8 @@ export async function answerWorkQuestion(
       ...(held?.compactFirst ? { compactFirst: true as const } : {}),
       input:
         sending && key
-          ? workerFollowupInput(sending, key)
-          : [{ type: "text", text: out.text, mentions: [] }, ...out.files],
+          ? workerFollowupInput(rt, sending, key)
+          : [...workerText(rt, out.text, out.words), ...out.files],
     });
     rememberTellTurn(task, delivery, null);
     task.pendingTell = null;
@@ -3413,7 +3451,7 @@ export async function retryTask(
       mode: "auto",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: [{ type: "text", text, mentions: [] }],
+      input: workerText(rt, text, chatLabels(agentLanguage(rt, slug, text)).retry),
     });
     await markRevived(rt, slug, task);
     return { state: task.state };
@@ -3814,6 +3852,7 @@ async function startSuccessor(
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
+  task.words = turnWords(rt, slug, ctx, args.title);
   if (brief.includes(`./${workDir}/`)) task.workDir = workDir;
   else delete task.workDir;
   delete task.approvedStep;

@@ -208,6 +208,7 @@ import {
   revive,
   startFailed,
 } from "./taskLife.ts";
+import { taskWords, workerText } from "./threadMessage.ts";
 import { Timers } from "./timers.ts";
 import { runOf } from "./turnRun.ts";
 import {
@@ -5591,14 +5592,13 @@ export class Runtime {
           model: task.model,
           ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
           input: [
-            {
-              type: "text",
-              text:
-                r.cause === "auth"
-                  ? "Sign-in restored. Resume the last request. Read back uncertain actions first and never repeat a completed write."
-                  : CONTINUE_ON_NEW_MODEL,
-              mentions: [],
-            },
+            ...workerText(
+              this,
+              r.cause === "auth"
+                ? "Sign-in restored. Resume the last request. Read back uncertain actions first and never repeat a completed write."
+                : CONTINUE_ON_NEW_MODEL,
+              "",
+            ),
             {
               type: "text",
               text: `<agents-key>${r.sendKey}</agents-key>`,
@@ -6284,7 +6284,7 @@ export class Runtime {
           .send({
             threadId: x.threadId,
             mode: "steer-if-active",
-            input: [{ type: "text", text: NUDGE_TEXT(x.n), mentions: [] }],
+            input: workerText(this, NUDGE_TEXT(x.n), ""),
           })
           .catch((e: unknown) => this.bb.log.warn(`digest nudge ${x.threadId}: ${String(e)}`));
       }
@@ -6485,7 +6485,7 @@ export class Runtime {
         mode: "queue-if-active",
         model: task.model,
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-        input: [{ type: "text", text, mentions: [] }],
+        input: workerText(this, text, ""),
       });
     } catch (err) {
       this.bb.log.warn(`watchdog send failed: ${errMessage(err)}`);
@@ -6512,15 +6512,13 @@ export class Runtime {
         mode: "queue-if-active",
         model: task.model,
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-        input: [
-          {
-            type: "text",
-            text: problem
-              ? `${problem} Correct the indicated field in memory, preserve signatures and quotes and return the same JSON with a ${language ?? "separate"} report. Do not write, send or repeat any action.`
-              : `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
-            mentions: [],
-          },
-        ],
+        input: workerText(
+          this,
+          problem
+            ? `${problem} Correct the indicated field in memory, preserve signatures and quotes and return the same JSON with a ${language ?? "separate"} report. Do not write, send or repeat any action.`
+            : `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
+          "",
+        ),
       });
       return true;
     } catch (err) {
@@ -7283,9 +7281,11 @@ export class Runtime {
     } catch (err) {
       return errMessage(err);
     }
-    const input: WorkerPlan["input"] = [
-      { type: "text", text: home ? withHomeLine(brief, home.path) : brief, mentions: [] },
-    ];
+    const input: WorkerPlan["input"] = workerText(
+      this,
+      home ? withHomeLine(brief, home.path) : brief,
+      taskWords(task),
+    );
     if (h?.files) return { ...where, ...fit, input: [...input, ...h.files] };
     const records = this.attachmentRecords(slug);
     for (const handle of task.attachments) {
@@ -7967,7 +7967,7 @@ export class Runtime {
   /** The plugin's own note into a running turn (after a refusal, which carries no reason). */
   private async steerNote(threadId: string, text: string): Promise<void> {
     await this.sdk.threads
-      .send({ threadId, mode: "steer-if-active", input: [{ type: "text", text, mentions: [] }] })
+      .send({ threadId, mode: "steer-if-active", input: workerText(this, text, "") })
       .catch((err) => this.bb.log.warn(`refusal note ${threadId}: ${errMessage(err)}`));
   }
 
@@ -8209,7 +8209,7 @@ export class Runtime {
         mode: "steer-if-active",
         model: task.model,
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-        input: [{ type: "text", text: ACP_MODE_STEER, mentions: [] }],
+        input: workerText(this, ACP_MODE_STEER, ""),
       } as never);
       this.bb.log.info(`${threadId}: session was in ${reported}; back to auto and steered on`);
       return true;

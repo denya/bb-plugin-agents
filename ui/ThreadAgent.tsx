@@ -22,6 +22,7 @@ import { agentMenuEntry } from "../lib/agentMenu.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { rowMark } from "../lib/rowMark.ts";
 import { NO_SECTION, sectionMoveEntry, sectionMoveWrites } from "../lib/sectionMove.ts";
+import type { ThreadHead } from "../lib/threadHead.ts";
 import { Avatar, initials } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { setPanelPart } from "./panelState.ts";
@@ -157,6 +158,8 @@ export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
   const { data } = useAgents();
   const [menu, setMenu] = useState(false);
   const row = rows[threadId];
+  if (row?.head && row.worker && settings.values?.showAgentInThread !== false)
+    return <WorkHead key={threadId} head={row.head} worker={row.worker} />;
   if (!row?.agent || settings.values?.showAgentInThread === false) return null;
   const agent = row.agent;
   // The same check as the menu entry: a thread that cannot be bound offers no change.
@@ -210,6 +213,48 @@ export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
           <Icon name="ChevronDown" className="size-3.5" />
         </button>
       </Menu>
+    </div>
+  );
+}
+
+const HEAD_TONE = {
+  you: "font-medium text-warning-text",
+  work: "font-medium text-foreground",
+  done: "font-medium text-foreground",
+  failed: "font-medium text-destructive-text",
+} as const;
+
+/** AGT-557: an agent's work thread says what it is about, how it ended and whether it waits. */
+function WorkHead({ head, worker }: { head: ThreadHead; worker: { slug: string; name: string } }) {
+  const navigate = useBbNavigate();
+  const [open, setOpen] = useState(false);
+  const clip = open ? "break-words" : "truncate";
+  return (
+    <div className="flex items-start gap-1 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="min-w-0 flex-1 text-left leading-5"
+      >
+        <span className={`block text-foreground ${clip}`}>{head.about}</span>
+        <span className={`block ${clip}`}>
+          <span className={HEAD_TONE[head.state]}>{head.label}</span>
+          {head.text ? `: ${head.text}` : null}
+        </span>
+        {head.why ? <span className={`block ${clip}`}>{head.why}</span> : null}
+      </button>
+      <button
+        type="button"
+        title={worker.name}
+        className="max-w-[35%] shrink-0 truncate leading-5 hover:text-foreground hover:underline"
+        onClick={() => {
+          setPanelPart(worker.slug, "threads");
+          navigate.toPluginPanel(PANEL_ID, { subPath: worker.slug });
+        }}
+      >
+        {worker.name}
+      </button>
     </div>
   );
 }

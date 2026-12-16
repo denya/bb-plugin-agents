@@ -429,7 +429,7 @@ export async function deliverUserAnswer(
       : []),
   ].join("\n");
   try {
-    await answerWorkQuestion(rt, owner, task, text, { fromUser: true });
+    await answerWorkQuestion(rt, owner, task, text, { fromUser: true, shown: said.text });
   } catch (err) {
     if (entryId) await rt.store.patch(owner, entryId, { settled: null });
     throw err;
@@ -769,7 +769,7 @@ export async function answerQuestion(
           held.owner,
           t,
           `${head}\n${answer}${noBan && !fromUser ? `\n\n${NO_BAN_LINE}` : ""}`,
-          { fromUser },
+          { fromUser, shown: fromUser ? answer : `${holderName}: ${answer}` },
         );
       } catch (err) {
         // The task still waits: the entry is not answered after all.
