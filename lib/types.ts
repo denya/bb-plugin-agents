@@ -1342,6 +1342,11 @@ export interface ExchangeItem extends RequestCore {
     line?: true;
   };
   userSource?: { text: string; ts: string; entryId?: string };
+  /**
+   * AGT-577: the user's words that go along for their meaning only, where the rules give
+   * the request no approval by them. Never read as consent.
+   */
+  userReference?: { text: string; ts: string; entryId?: string };
   shown?: ShownReply;
   /** AGT-P0: `userSource` is the user's message that started the asking worker's work. */
   userSourceWork?: true;
@@ -1371,7 +1376,7 @@ export interface ExchangeItem extends RequestCore {
    * AGT-295 §3.6: later asks merged into this open request, newest
    * last; AGT-577: on a card too, so the assignment is whole. `text` is never changed.
    */
-  updates?: { at: string; text: string }[];
+  updates?: { at: string; text: string; found?: string }[];
   /** AGT-295: pings sent for this request (the next ping's client key). */
   pings?: number;
   /** AGT-295 §3.2: the replace key of a request without a card (`from>to@origin`). */

@@ -10,12 +10,13 @@ import { isTainted } from "./ask.ts";
 import {
   assignmentBlock,
   assignmentText,
+  foundBlocks,
   type HandoffContext,
   handoffKind,
   shownBlock,
   shownTailBlock,
-  sourceBlock,
   USER_INSTRUCTION_HEADING,
+  USER_REFERENCE_HEADING,
   USER_SOURCE_HEADING,
   wordsBlock,
 } from "./assignment.ts";
@@ -154,7 +155,7 @@ import {
   type Where,
   type WorkerModel,
 } from "./types.ts";
-import { rootOfRun } from "./userRoot.ts";
+import { rootMetric, rootOfRun } from "./userRoot.ts";
 import {
   appendEarlierWork,
   boundWorkerBrief,
@@ -662,19 +663,22 @@ function assignmentOfTurn(rt: Runtime, slug: string) {
   if (!x || handoffKind({ worker: slug, exchange: x }) === "user") return null;
   const item = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id && i.to === slug);
   const entry = turnEntry(rt, slug);
-  // A pruned request: its message still holds it.
-  const request = item
-    ? assignmentText(item)
-    : entry?.sender.kind === "agent" && !entry.sender.returnOf
-      ? entry.text
-      : "";
+  // A pruned request: its message still holds it, with blocks of its own, so it goes as it is.
+  const raw = !item && entry?.sender.kind === "agent" && !entry.sender.returnOf ? entry.text : "";
+  const request = item ? assignmentText(item) : raw;
   if (!request.trim()) return null;
   return {
     asker: rt.store.get(x.asker)?.agent.name ?? x.asker,
     request,
+    raw: !!raw,
+    card: item?.boardCard,
+    /** The user's words that came along, for a turn whose own rules give none. */
+    said: item?.userReference ?? item?.userSource,
     /** The plugin's own record of the request, not only its message. */
     stored: !!item,
-    found: item?.source && !item.source.line ? sourceBlock(item.source) : "",
+    found: item
+      ? foundBlocks({ ...item, source: item.source?.line ? undefined : item.source })
+      : "",
   };
 }
 
@@ -703,21 +707,29 @@ async function workHandoff(
   const routing = note ? `Routing note (context):\n${fence(note, true)}` : "";
   const task = assignmentOfTurn(rt, slug);
   // D-144: between agents the request leads, then the user's words, then the facts found.
-  const assignment = task
-    ? assignmentBlock(task.asker, task.request, { words: !!source, letter: work.reply })
-    : "";
-  const heading = source ? (task ? USER_SOURCE_HEADING : USER_INSTRUCTION_HEADING) : origin;
-  const primary = source
-    ? wordsBlock(ctx, task ? USER_SOURCE_HEADING : undefined)
-    : task
-      ? ""
+  // Words the turn's rules do not take as an approval still say what the user meant.
+  const said = source ?? task?.said;
+  const assignment = !task
+    ? ""
+    : task.raw
+      ? task.request
+      : assignmentBlock(task.asker, task.request, {
+          words: !!said,
+          letter: work.reply || (!!said && correspondence(said.text, ctx.shown?.text)),
+        });
+  const peerHeading = source ? USER_SOURCE_HEADING : USER_REFERENCE_HEADING;
+  const heading = task ? peerHeading : source ? USER_INSTRUCTION_HEADING : origin;
+  const primary = task
+    ? wordsBlock({ userSource: said }, peerHeading)
+    : source
+      ? wordsBlock(ctx)
       : joinWorkBlocks(note, origin);
   // Only a worker on this machine can open the file with the whole previous reply.
   const shown = task
     ? await shownTailBlock(rt, slug, ctx, !!hostId && hostId === rt.primaryHostId)
     : shownBlock(ctx);
   const context = task
-    ? joinWorkBlocks(routing, shown, background ?? "")
+    ? (background ?? "")
     : joinWorkBlocks(card || !source ? "" : routing, card ? "" : shown, background ?? "");
   // Reserve space for the confirmed pointer before writing a REQUEST. Keep
   // the source and routing data in separate blocks through final assembly.
@@ -728,16 +740,23 @@ async function workHandoff(
     ref,
     {
       lead: assignment,
-      primary: !card || source ? primary : "",
+      primary: task || !card || source ? primary : "",
       heading,
-      original: source?.text ?? note,
+      original: said?.text ?? note,
       found: task?.found ?? "",
+      aside: task ? joinWorkBlocks(routing, shown) : "",
+      onCard: !!card,
       context,
       technical: budgetTail,
       staticBackground: staticBackground ?? "",
     },
     hostId,
   );
+  // A long result already stands whole in the asker's REQUEST on this same card.
+  const foundOnCard =
+    task && task.card === card && task.found.length > 4_000
+      ? `Already found: the result stands whole in the REQUEST of «${task.asker}» on this card.`
+      : (task?.found ?? "");
   let pointer = "";
   if (card) {
     const { receipt } = work;
@@ -751,7 +770,7 @@ async function workHandoff(
         await postRequest(
           card,
           task
-            ? `REQUEST\n${joinWorkBlocks(assignment, primary, task.found, joinWorkBlocks(origin, routing), shown)}`
+            ? `REQUEST\n${joinWorkBlocks(assignment, primary, foundOnCard, joinWorkBlocks(origin, routing), shown)}`
             : requestBlock(note, ctx, origin),
           rt.store.require(slug).agent.name,
         )
@@ -2476,6 +2495,8 @@ async function tellTaskInner(
     kind: "reuse",
     matter: !!task.matter || promote,
     ...(args.cardUse ? { card: true } : {}),
+    ...(task.userRoot ? { root: rootMetric(task.userRoot) } : {}),
+    task: task.ref,
   });
   // AGT-557: its record and context stay; a second message shows nothing in BB's list.
   if (promote) promoteToMatter(task);

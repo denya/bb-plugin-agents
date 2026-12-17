@@ -21,7 +21,7 @@ type TokenMetric = { cost?: { currency: string; amount: number } };
 
 export type MetricEvent =
   | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean; root?: string; task?: string }
-  | { kind: "reuse"; matter: boolean; card?: boolean }
+  | { kind: "reuse"; matter: boolean; card?: boolean; root?: string; task?: string }
   | { kind: "context"; usedTokens: number; window: number }
   | { kind: "silent"; wake: boolean }
   /** AGT-448: a wake reply that only retold a full result card, not published. */
@@ -415,6 +415,12 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     if (typeof root !== "string" || root.startsWith("x_")) s.perMessage.rootless += 1;
     else led.set(root, (led.get(root) ?? 0) + 1);
   };
+  // A work started again (another model, a lost thread) or told more is the same work.
+  const countWork = (l: { slug: string; root?: string; task?: string }) => {
+    const work = l.task ? `${l.root}>${l.slug}/${l.task}` : "";
+    if (!work || !seenWorks.has(work)) countRoot(l.root);
+    if (work) seenWorks.add(work);
+  };
   for (const raw of text.split("\n")) {
     if (!raw.trim()) continue;
     let l: MetricLine;
@@ -431,15 +437,14 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         if (l.role === "worker") {
           s.starts.worker += 1;
           if (l.matter) s.starts.matterWorker += 1;
-          // A work started again (another model, a lost thread) is the same work.
-          const work = l.task ? `${l.root}>${l.slug}/${l.task}` : "";
-          if (!work || !seenWorks.has(work)) countRoot(l.root);
-          if (work) seenWorks.add(work);
+          countWork(l);
         } else s.starts.frontDesk += 1;
         break;
       case "reuse":
         s.reuse.all += 1;
         if (l.matter) s.reuse.matter += 1;
+        // Finished work that went on for another message is work of that message too.
+        if (l.root) countWork(l);
         break;
       case "context":
         s.context.turns += 1;

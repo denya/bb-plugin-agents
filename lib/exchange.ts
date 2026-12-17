@@ -11,6 +11,7 @@ import { isTainted } from "./ask.ts";
 import {
   assignmentBlock,
   assignmentText,
+  foundBlocks,
   type HandoffContext,
   pointedHeading,
   shownBlock,
@@ -755,6 +756,8 @@ export const delegateOrigin = (x: { origin?: ExchangeRef["origin"] }) =>
 
 type AskSource = NonNullable<ExchangeItem["source"]> & {
   user?: { text: string; ts: string; entryId?: string };
+  /** The user's words shown beside a passed result; they approve nothing here. */
+  said?: { text: string; ts: string; entryId?: string };
   shown?: ShownReply;
 };
 
@@ -777,11 +780,12 @@ function sourceOf(
   const e = turnEntry(rt, from);
   if (about) {
     const found = result(rt.store.require(from).tasks.tasks.find((t) => t.ref === about));
-    // AGT-577: the user's message this very turn answers goes along with the result.
+    // AGT-577: the user's message this very turn answers goes along with the result,
+    // for its meaning: an approval is pointed at with `userWords`, as before.
     if (!found || e?.sender.kind !== "user") return found;
     return {
       ...found,
-      user: { text: runText(rt, from, e, true), ts: e.ts, entryId: e.id },
+      said: { text: runText(rt, from, e, true), ts: e.ts, entryId: e.id },
       ...shownFields(rt, from, e),
     };
   }
@@ -1011,6 +1015,12 @@ const DESK_TEXT_MAX = 30_000;
 async function deskText(rt: Runtime, from: string, parts: RequestParts, pointer = "") {
   const whole = [pointer, joinParts(parts)].filter(Boolean).join("\n\n");
   if (whole.length <= DESK_TEXT_MAX) return whole;
+  // The facts give way first, then the user's words, the assignment last; each whole in a file.
+  if (parts.source) {
+    const facts = `The facts that came with this request stand whole in a file. Read it before you answer. ${await rt.store.handoffText(from, parts.source, 0)}`;
+    const kept = [pointer, joinParts({ ...parts, source: facts })].filter(Boolean).join("\n\n");
+    if (kept.length <= DESK_TEXT_MAX) return kept;
+  }
   const file = await rt.store.handoffText(from, whole, 0);
   const lead = [pointer, parts.assignment].filter(Boolean).join("\n\n");
   const rest = `The user's words and the facts that came with this request stand whole in a file. ${file}`;
@@ -1523,7 +1533,7 @@ async function askOnce(
             : {}),
         ...(workSrc?.shown
           ? { shown: workSrc.shown }
-          : "shown" in src && src.shown
+          : "shown" in src && src.shown && !opts.handoff
             ? { shown: src.shown }
             : {}),
       };
@@ -1542,17 +1552,24 @@ async function askOnce(
           ? current.sender
           : null;
       const requestContext: HandoffContext = {
-        ...(passed?.userSource ? { userSource: passed.userSource } : {}),
         ...(passed?.shown ? { shown: passed.shown } : {}),
         ...context,
-        ...("user" in src && src.user
-          ? { userSource: src.user }
-          : originalWork
-            ? { userSource: originalWork.user }
-            : {}),
         ...(originalWork?.shown ? { shown: originalWork.shown } : {}),
       };
-      const said = requestContext.userSource;
+      // A hand-off's words are its own work's, never those of a turn that happens to run.
+      const said = opts.handoff
+        ? originalWork?.user
+        : (context.userSource ??
+          ("user" in src ? src.user : undefined) ??
+          ("said" in src ? src.said : undefined) ??
+          passed?.userSource ??
+          (passed ? prev?.userReference : undefined));
+      if (said) requestContext.userSource = said;
+      // The heading says no more than the receiver's checks grant (userSourceOfTurn).
+      const approves =
+        !!context.userSource &&
+        (quotesUser(sent) ||
+          (!!workSrc && !["say", "thread", "routine"].includes(sent.origin ?? "")));
       const wordsHead = w
         ? w.tellTurn === undefined
           ? "The user's own message that started this work"
@@ -1563,17 +1580,24 @@ async function askOnce(
         letter: !!said && correspondence(said.text, requestContext.shown?.text),
       };
       const workLine = workSrc ? `${wordsHead}: ${workSrc.label}.` : "";
+      const source: ExchangeItem["source"] = {
+        label: src.label,
+        quote: src.quote,
+        ...("found" in src && src.found ? { found: true as const } : {}),
+        ...(src.line && !pointedTainted ? { line: true as const } : {}),
+      };
       const parts: RequestParts = {
         assignment: assignmentBlock(me.name, args.request, marks),
         words: wordsBlock(
           requestContext,
           pointedTainted
             ? pointedHeading(TAINTED_WORDS_HEAD)
-            : context.userSource
+            : approves
               ? USER_SOURCE_HEADING
               : USER_REFERENCE_HEADING,
         ),
-        source: [sourceBlock(src), workLine].filter(Boolean).join("\n"),
+        // Pointed words stand above; what this turn was answering is shown beside them.
+        source: [sourceBlock(source), workLine].filter(Boolean).join("\n"),
         shown: await shownTailBlock(rt, from, requestContext),
       };
       const comment = `REQUEST\n${joinParts(parts)}`;
@@ -1584,17 +1608,13 @@ async function askOnce(
         const posted = item.boardCard
           ? (await postRequest(item.boardCard, comment, me.name)).pointer
           : null;
-        addUpdate(
-          item,
-          [args.request, src.found ? sourceBlock(src) : ""].filter(Boolean).join("\n\n"),
-          now,
-        );
+        addUpdate(item, args.request, now, source.found ? sourceBlock(source) : undefined);
         // The message may replace one not read yet: it holds the whole request, never its last part.
         const pointer = posted
           ? await cardMessage(posted, {
               ...parts,
               assignment: assignmentBlock(me.name, assignmentText(item), marks),
-              source: [sourceBlock(item.source), workLine].filter(Boolean).join("\n"),
+              source: [foundBlocks(item), workLine].filter(Boolean).join("\n"),
             })
           : undefined;
         item.pings = (item.pings ?? 0) + 1;
@@ -1607,9 +1627,10 @@ async function askOnce(
         return pointer;
       };
       const root = w || opts.handoff ? (w ?? opts.handoff)?.userRoot : rootOfRun(rt, from);
-      const hint = !w && !opts.handoff && !opts.direct && !back && root;
-      if (hint && args.about) foundTold(rt).add(`${rootCode(root)}>${to}:${args.about}`);
-      if (hint && !args.about) {
+      // A request that carries a result (named, the wake's own, a hand-off's) has told of it.
+      const carried = source.found && (opts.handoff?.ref ?? args.about ?? wakeTask(rt, from)?.ref);
+      if (carried && root) foundTold(rt).add(`${rootCode(root)}>${to}:${carried}`);
+      else if (!w && !opts.handoff && !opts.direct && !back && root) {
         const found = foundWork(rt, from, to, root);
         const key = found && `${rootCode(root)}>${to}:${found.ref}`;
         if (found && key && !foundTold(rt).has(key)) {
@@ -1783,13 +1804,9 @@ async function askOnce(
         ...(card ? { boardCard: card, cardPointer: text } : {}),
         ...(plainKey ? { pingKey: plainKey } : {}),
         ...(errand && errandEntry ? { userErrand: errandEntry } : {}),
-        source: {
-          label: src.label,
-          quote: src.quote,
-          ...(src.found ? { found: true as const } : {}),
-          ...(src.line ? { line: true as const } : {}),
-        },
+        source,
         ...context,
+        ...(said && !context.userSource ? { userReference: said } : {}),
         ...(requestContext.shown ? { shown: requestContext.shown } : {}),
         // A tainted pointer is no work quote: the receiver reads it as tainted (D-094).
         ...(workSrc && !pointedTainted ? { userSourceWork: true as const } : {}),
@@ -2013,10 +2030,10 @@ function foundWork(rt: Runtime, from: string, to: string, root: UserRoot): Task 
   );
 }
 
-function addUpdate(item: ExchangeItem, text: string, now: number): void {
+function addUpdate(item: ExchangeItem, text: string, now: number, found?: string): void {
   if (!text.trim()) return;
   item.updates ??= [];
-  item.updates.push({ at: new Date(now).toISOString(), text });
+  item.updates.push({ at: new Date(now).toISOString(), text, ...(found ? { found } : {}) });
 }
 
 /** The request's message with its updates: the original text, never the last update alone. */
@@ -2024,7 +2041,7 @@ function withUpdates(item: ExchangeItem): string {
   const base = item.sentText ?? item.text;
   const ups = item.updates ?? [];
   if (!ups.length) return base;
-  return `${base}\n\nUpdates since (newest last):\n${ups.map((u) => `- ${u.at.slice(11, 16)} «${u.text}»`).join("\n")}`;
+  return `${base}\n\nUpdates since (newest last):\n${ups.map((u) => `- ${u.at.slice(11, 16)} «${u.text}»${u.found ? `\n${u.found}` : ""}`).join("\n")}`;
 }
 
 /**

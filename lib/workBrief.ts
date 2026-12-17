@@ -105,6 +105,9 @@ export async function boundWorkerBrief(
     heading: string;
     original: string;
     found?: string;
+    /** The asker's routing note and the previous reply: on the card too, when there is one. */
+    aside?: string;
+    onCard?: boolean;
     context: string;
     technical: string;
     staticBackground?: string;
@@ -112,7 +115,9 @@ export async function boundWorkerBrief(
   hostId: string | null,
 ) {
   const { heading, original, technical } = parts;
-  let { primary, context, lead = "", found = "" } = parts;
+  const aside = parts.aside ?? "";
+  let { primary, lead = "", found = "" } = parts;
+  let context = joinWorkBlocks(aside, parts.context);
   const staticBackground = parts.staticBackground ?? "";
   const over = (...blocks: string[]) => joinWorkBlocks(...blocks).length > WORK_BRIEF_LIMIT;
   if (!over(staticBackground, lead, primary, found, context, technical))
@@ -120,10 +125,20 @@ export async function boundWorkerBrief(
   context = joinWorkBlocks(staticBackground, context);
   // The browser VM is separate from the worker. A worker on a different host
   // cannot read our private files, so do not give it a dead pointer.
-  if (!hostId || hostId !== rt.primaryHostId)
+  if (!hostId || hostId !== rt.primaryHostId) {
+    // What the REQUEST comment holds whole can be read there.
+    if (parts.onCard && (aside || found)) {
+      context = joinWorkBlocks(
+        "The rest of this request (a result already found, the routing note, the previous reply) stands whole in the REQUEST comments of the card named here. Read them before working.",
+        parts.context,
+      );
+      if (!over(staticBackground, lead, primary, context, technical))
+        return { staticBackground, lead, primary, found: "", context };
+    }
     throw new Error(
       "Cannot deliver this work in full: its worker cannot read the private handoff file on the primary host.",
     );
+  }
   if (context)
     context = `Read the full reference context from this private file if needed. ${await rt.store.handoffText(slug, context, 0, ref)}`;
   if (over(lead, primary, found, context, technical) && found)

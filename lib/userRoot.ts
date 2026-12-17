@@ -29,6 +29,9 @@ export const rootCode = (root: UserRoot) => `${root.agent}#${root.entryId}`;
 /** A request with nothing to inherit is its own root: no message of the user is behind it. */
 const isRequestRoot = (root: UserRoot) => root.entryId.startsWith("x_");
 
+export const sameRoot = (a: UserRoot | undefined, b: UserRoot | undefined) =>
+  !!a && !!b && a.agent === b.agent && a.entryId === b.entryId;
+
 /** The root in the metrics log: a code, never a name; `x_` for a request's own. */
 export const rootMetric = (root: UserRoot) =>
   `${isRequestRoot(root) ? "x" : "m"}_${sha256(rootCode(root)).slice(0, 12)}`;

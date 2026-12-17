@@ -100,6 +100,12 @@ export function sourceBlock(source: ExchangeItem["source"] | undefined): string 
     : `Source, word for word — ${source.label}:\n${fence(source.quote, true)}`;
 }
 
+/** Every result that came with a request, at its start or with a later addition. */
+export const foundBlocks = (item: Pick<ExchangeItem, "source" | "updates">): string =>
+  [sourceBlock(item.source), ...(item.updates ?? []).map((u) => u.found ?? "")]
+    .filter(Boolean)
+    .join("\n\n");
+
 /** The asker's request with what it added later to the same open request. */
 export function assignmentText(item: Pick<ExchangeItem, "text" | "updates">): string {
   return [

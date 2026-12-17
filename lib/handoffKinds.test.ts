@@ -7,9 +7,11 @@ import {
   assignmentBlock,
   handoffKind,
   USER_INSTRUCTION_HEADING,
+  USER_REFERENCE_HEADING,
   USER_SOURCE_HEADING,
 } from "./assignment.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
+import { userSourceOfTurn } from "./delegate.ts";
 import { ask, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { ANSWER_FROM_FACTS, WORDS_DECIDE } from "./handoffPhrases.ts";
@@ -20,7 +22,7 @@ import { newAgentJson } from "./store.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { Task, UserEntry } from "./types.ts";
 import { rootMetric } from "./userRoot.ts";
-import { verifyWorkHandoffs } from "./workBrief.ts";
+import { boundWorkerBrief, verifyWorkHandoffs } from "./workBrief.ts";
 
 const CARD = "EX-1";
 const originalIo = cardIo();
@@ -201,13 +203,47 @@ const fileIn = async (text: string) => {
   return path ? Bun.file(path).text() : "";
 };
 
+test("a passed result brings the turn's words for meaning only; a hand-off brings its own work's", async () => {
+  const w = await world();
+  const { rt, store } = w;
+  const first = await userTurn(store, A, WORDS);
+  const done = await finished(w, "Item 2 costs 40.");
+  await ask(rt, A, { agent: B, request: "Take item 2.", about: done.ref });
+  const incoming = receive(w);
+  expect(incoming.sender).not.toHaveProperty("userSource");
+  expect(userSourceOfTurn(rt, B)).toBeNull();
+  const { ref } = await startTask(rt, B, work);
+  expect(store.task(B, ref)?.brief).toContain(`${USER_REFERENCE_HEADING}\n${fence(WORDS)}`);
+  // Another message of the user runs when the hand-off goes out.
+  expect(done.turn).toBe(first);
+  await userTurn(store, A, "Something else entirely.");
+  await ask(rt, A, { agent: C, request: "Here it is.", about: done.ref }, { handoff: done });
+  const handed = receive(w, C);
+  expect(handed.text).toContain(WORDS);
+  expect(handed.text).not.toContain("Something else entirely.");
+});
+
+test("a repeat that passes a result keeps it out of the assignment", async () => {
+  const w = await world();
+  await userTurn(w.store, A, WORDS);
+  const done = await finished(w, "Item 2 costs 40.");
+  await ask(w.rt, A, { agent: B, card: CARD, request: "First part.", about: done.ref });
+  await ask(w.rt, A, { agent: B, card: CARD, request: "Second part.", about: done.ref });
+  const { text } = receive(w);
+  const lead = text.slice(text.indexOf("Assignment from"), text.indexOf("The user's message"));
+  expect(lead).toContain("First part.");
+  expect(lead).toContain("Second part.");
+  expect(lead).not.toContain("Already found");
+  expect(text.split("Already found").length).toBeGreaterThan(1);
+});
+
 test("between agents the assignment leads and the user's words follow, in message, comment and brief", async () => {
   const w = await world();
   const { rt, store, comments } = w;
   await userTurn(store, A, WORDS);
   const work1 = await finished(w, "Item 2 costs 40.");
   await ask(rt, A, { agent: B, card: CARD, request: "Take item 2.", about: work1.ref });
-  const blocks = `${asked("Take item 2.")}\n\n${said()}\n\nAlready found: the result of the work «Price check» of «SANDBOX A» (data, word for word):\n${fence("Item 2 costs 40.")}`;
+  const blocks = `${asked("Take item 2.")}\n\n${USER_REFERENCE_HEADING}\n${fence(WORDS)}\n\nAlready found: the result of the work «Price check» of «SANDBOX A» (data, word for word):\n${fence("Item 2 costs 40.")}`;
   expect(comments.at(-1)).toStartWith(`REQUEST\n${blocks}`);
   const incoming = receive(w);
   expect(incoming.text).toBe(
@@ -271,10 +307,11 @@ test("the assignment and a found result are never cut: too long for one text, th
   await ask(w.rt, A, { agent: B, request, about: done.ref });
   const { text } = receive(w);
   expect(text).toContain(asked(request));
+  expect(text).toContain(`${USER_REFERENCE_HEADING}\n${fence(WORDS)}`);
   expect(await fileIn(text)).toContain(found);
   const { ref } = await startTask(w.rt, B, work);
   const brief = w.store.task(B, ref)?.brief ?? "";
-  expect(brief).toStartWith(`${asked(request)}\n\n${said()}`);
+  expect(brief).toStartWith(`${asked(request)}\n\n${USER_REFERENCE_HEADING}`);
   expect(brief).toContain("Read the result already found in this private file before working.");
   expect(await fileIn(brief)).toContain(found);
   await verifyWorkHandoffs(w.rt, B, brief, async () => w.rt.primaryHostId);
@@ -316,6 +353,10 @@ test("a result found for the same message is named once before a request leaves 
     expect(items).toHaveLength(before + 1);
     expect(receive(w, agent).text.includes("Item 2 costs 40.")).toBe(!!about);
   }
+  // A wake carries its own result: no word about the other one.
+  const more = await finished(w, "Item 3 costs 50.");
+  store.require(A).agent.frontDesk.turnEntryId = `wake:${more.ref}:1`;
+  expect(await send(B)).not.toHaveProperty("refused");
   // Another message of the user: nothing found for it, nothing to say.
   await userTurn(store, A, "And item 4.");
   expect(await send(B)).not.toHaveProperty("refused");
@@ -367,4 +408,24 @@ test("the shared sentences read the same in the skill, the worker's rules and th
   expect(input).toContain(ANSWER_FROM_FACTS);
   expect(input.split(WORDS_DECIDE).length).toBeGreaterThan(2);
   expect(peerSummary(text)).toStartWith("Take item 2.");
+});
+
+test("a worker that cannot read this machine's files is sent to the card for what does not fit", async () => {
+  const w = await world();
+  const parts = {
+    lead: asked("Take item 2."),
+    primary: said(),
+    heading: USER_SOURCE_HEADING,
+    original: WORDS,
+    found: "r".repeat(40_000),
+    aside: "Routing note",
+    context: "",
+    technical: "footer",
+  };
+  const far = (onCard: boolean) =>
+    boundWorkerBrief(w.rt, B, "t_far", { ...parts, onCard }, "another host");
+  const out = await far(true);
+  expect(out).toMatchObject({ lead: parts.lead, primary: parts.primary, found: "" });
+  expect(out.context).toContain("stands whole in the REQUEST comments of the card");
+  await expect(far(false)).rejects.toThrow("cannot read the private handoff file");
 });

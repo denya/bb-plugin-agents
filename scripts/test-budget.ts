@@ -187,10 +187,10 @@ import { testPlan } from "./test-area.ts";
 // window and the chat's own start, card work that goes on in its thread, and the English guard.
 // AGT-576: +2 for a whole report before a late provider error (lib/workerReportedEnd.test.ts).
 // AGT-578: +2 for a mail without Gmail's preview: a failed read, and a queue that waits and then wakes.
-// AGT-577 (D-144): +10 for a request between agents as the assignment (lib/handoffKinds.test.ts): the
+// AGT-577 (D-144): +13 for a request between agents as the assignment (lib/handoffKinds.test.ts): the
 // order of its blocks, letters, long replies and results, no words of the user, a result left
 // out, one root per message, the shared sentences; the owner's own hop unchanged; one for the stats.
-const TEST_CEILING = 2181;
+const TEST_CEILING = 2184;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
