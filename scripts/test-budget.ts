@@ -182,7 +182,10 @@ import { testPlan } from "./test-area.ts";
 // and the commands.
 // AGT-559 (D-137): +1 for deletes after a `cd` or in the thread's storage, and the ways around.
 // AGT-559: +1 for a command quoted in a note that is only written down.
-const TEST_CEILING = 2149;
+// AGT-574 (D-140 – D-142): +18 for the visible reply (every answer a message, the hand-off line, push on
+// the first and the closing one, a return under the answer that carries it), the reset by the
+// window and the chat's own start, card work that goes on in its thread, and the English guard.
+const TEST_CEILING = 2167;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
