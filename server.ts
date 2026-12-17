@@ -59,6 +59,7 @@ import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.
 import {
   ask,
   drainReturns,
+  dropHeldAsk,
   findAgent,
   requestStatus,
   requestTimers,
@@ -1114,6 +1115,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "true for an independent opinion or parallel work on a card this agent already worked on (without it such a start goes on in the earlier thread), and when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
         ),
+      after: z
+        .string()
+        .max(40)
+        .optional()
+        .describe(
+          "ref of your own work that this one must follow. It waits, takes no slot, and starts by itself with that work's result in its brief; if that work ends without a result, you are woken. Never hold a step back in your head instead",
+        ),
       why: z
         .string()
         .min(1)
@@ -1189,6 +1197,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "true for corrections or additions to the same answer, even after completion. Omit for a new question.",
         ),
       mode: z.enum(["steer", "queue"]).default("steer"),
+      startNow: z
+        .boolean()
+        .optional()
+        .describe("true: work that waits for other work (after) starts now, without that result"),
       authorised: z
         .array(z.string().max(300))
         .max(10)
@@ -1271,10 +1283,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   tool({
     name: "agents_task_stop",
     mutates: true,
-    description: "Stop running or queued work.",
+    description:
+      "Stop running, queued or waiting work. Also drops a request of yours that waits for other work (after) and has not been sent: pass its id as ref.",
     labels: ["Stopping work", "Stopped work"],
     parameters: z.object({ ref: z.string() }),
-    run: (slug, args) => stopTask(rt, slug, args.ref, { byUser: userCommandTurn(rt, slug) }),
+    run: async (slug, args) =>
+      (await dropHeldAsk(rt, slug, args.ref))
+        ? { state: "dropped, never sent" }
+        : stopTask(rt, slug, args.ref, { byUser: userCommandTurn(rt, slug) }),
   });
   tool({
     name: "agents_task_close",
@@ -1420,6 +1436,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe(
           "true with `why`: a part of its own, though another agent already works on this card for the same user message",
+        ),
+      after: z
+        .string()
+        .max(40)
+        .optional()
+        .describe(
+          "ref of your own work, or the id of your own request to another agent, that this one must follow. The plugin sends it by itself with that result when it is there; if there is none, the request comes back to you",
         ),
       why: z
         .string()

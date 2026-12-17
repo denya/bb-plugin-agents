@@ -5,6 +5,7 @@ import { showWorkCard } from "./workTitle.ts";
 
 import { resolve } from "node:path";
 import { z } from "zod";
+import { fileRef, isWaiting, resultOf, waitFor, waitsForLine } from "./after.ts";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
 import {
@@ -218,6 +219,8 @@ export function judgeBriefLine(where: Where): string {
 }
 
 export interface StartArgs {
+  /** AGT-577 (D-146): a work of this agent whose result this one waits for. */
+  after?: string | undefined;
   answerOf?: string;
   coversAnswer?: boolean;
   independentAnswer?: boolean;
@@ -1115,6 +1118,7 @@ async function continueOnCard(
 ): Promise<{ ref: string; state: string; note: string } | null> {
   if (
     declaredApart(args) ||
+    args.after ||
     !matterApplies(args.kind, !!routineBornWake(rt, slug) || routineLineage(rt, slug))
   )
     return null;
@@ -1252,8 +1256,10 @@ async function startTaskInner(
   // AGT-577 (D-145): work on this card for the same message of the user goes on already.
   // A matter's own running work is no second work: this start is a word to it.
   const matterRef = key ? findMatter(record.tasks.tasks, key)?.ref : undefined;
+  const wait = args.after ? await waitFor(rt, slug, args.after, false) : null;
+  if (wait && "refused" in wait) throw new Error(wait.refused);
   const besideNow = () => {
-    const beside = overlap(rt, slug, rootOfRun(rt, slug), boardCard).filter(
+    const beside = overlap(rt, slug, rootOfRun(rt, slug), boardCard, wait?.after.ref).filter(
       (r) => !(matterRef && r.slug === slug && r.task?.ref === matterRef),
     );
     if (beside[0] && !(declaredApart(args) && args.why?.trim())) {
@@ -1272,6 +1278,10 @@ async function startTaskInner(
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
+    if (known && wait && known.ref !== wait.after.ref)
+      throw new Error(
+        `Not started: the matter «${matterTitle}» goes on in its own work ${known.ref}, and \`after\` cannot hold a message to it. Leave out \`matter\`, or pass it on with agents_task_tell when «${wait.after.title}» has ended.`,
+      );
     // AGT-441: a matter start is a tell of that matter's work: the reply's case only.
     // A reply to work with no matter lets the start through (SPEC v1 A).
     const wrongCase = replyTargetRefusal(rt, slug, { matterKey: key });
@@ -1394,6 +1404,7 @@ async function startTaskInner(
     !args.model;
   if (
     tellCarries &&
+    !args.after &&
     !key &&
     !args.separate &&
     !exchangeOfTurn(rt, slug) &&
@@ -1579,6 +1590,14 @@ async function startTaskInner(
     closedAt: null,
   };
   if (args.keep) keepMatter(task, args.keep);
+  if (wait && "result" in wait.end)
+    task.brief = `${task.brief}\n\n${await resultOf(rt, slug, wait.after, wait.end.result, fileRef(rt, task))}`;
+  else if (wait) task.after = wait.after;
+  const waits = task.after
+    ? {
+        note: `${waitsForLine(task.after).replace("w", "W")}: it starts by itself when that ends, with the result in its brief. If that ends without one, you are woken.`,
+      }
+    : {};
   // Owner 02.12: one at a time is fine, ten in the queue is not. The same work
   // already waiting or running is not queued twice, and the queue is capped.
   const same = (b: string) => b.replace(/\.\/work-[\w-]+\//g, "");
@@ -1595,8 +1614,10 @@ async function startTaskInner(
   // AGT-376 (3): the user's own message is never turned away by the queue's length.
   if (
     !task.routine &&
+    !task.after &&
     !userTurn(rt, slug) &&
-    record.tasks.tasks.filter((t) => t.state === "queued" && !t.routine).length >= MAX_QUEUED
+    record.tasks.tasks.filter((t) => t.state === "queued" && !t.routine && !t.after).length >=
+      MAX_QUEUED
   )
     throw new Error(
       `${MAX_QUEUED} tasks already wait in this agent's queue: answer the user now, and start more work when one of them finishes.`,
@@ -1606,7 +1627,8 @@ async function startTaskInner(
   record.tasks.tasks.push(task);
   // AGT-308 (D-041): the user's own message starts its work at once, whatever the
   // limit; work an agent, a routine or a wake starts waits for a free slot.
-  if (!userTurn(rt, slug) && atLimit(rt, slug)) {
+  // Work that waits for another has not begun, whoever asked for it.
+  if (task.after || (!userTurn(rt, slug) && atLimit(rt, slug))) {
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
       kind: "task",
@@ -1617,7 +1639,7 @@ async function startTaskInner(
       model: task.modelLabel,
       eventKey: `${task.ref}:1:queued`,
     });
-    return { ref: task.ref, state: "queued" };
+    return { ref: task.ref, state: "queued", ...waits };
   }
   // spawnWorker writes the ticket, moves the task to starting and appends
   // the started card before the spawn.
@@ -1930,7 +1952,7 @@ async function stageWorkerContinuation(
 export async function tellFromDesk(
   rt: Runtime,
   slug: string,
-  args: Parameters<typeof tellTaskInner>[2],
+  { startNow, ...args }: Parameters<typeof tellTaskInner>[2] & { startNow?: boolean | undefined },
 ) {
   const refusal = turnAuthority(rt, slug, "agents_task_tell", args);
   if (refusal) throw new Error(refusal.text);
@@ -1941,6 +1963,11 @@ export async function tellFromDesk(
   const asUser = await tellAsUserAnswer(rt, slug, args);
   if (asUser) return asUser;
   const task = rt.store.task(slug, args.ref);
+  const waited = startNow && task && isWaiting(task) ? task.after : undefined;
+  if (startNow && !waited)
+    throw new Error("startNow is for work that waits for other work (after); that one does not.");
+  if (waited && !args.message.trim())
+    args = { ...args, message: `Start now, without the result of «${waited.title}».` };
   const related =
     args.sameAnswer && task && turnEntry(rt, slug)?.sender.kind === "user"
       ? answerLink(task)
@@ -1949,6 +1976,12 @@ export async function tellFromDesk(
   if (task && related && task.revision !== related.revision) {
     task.answer = { ...related, revision: task.revision };
     await rt.store.saveTasks(slug);
+  }
+  if (waited && task) {
+    delete task.after;
+    await rt.store.saveTasks(slug);
+    await rt.drain(slug);
+    return { ...result, state: task.state };
   }
   return result;
 }
@@ -1997,7 +2030,9 @@ function incomingCardReview(rt: Runtime, slug: string, task: Task) {
   if (entry.sender.slug !== x.asker || x.asker === slug || item.to !== slug)
     throw new Error("This card request does not address this agent.");
   if (item.boardCard !== cardOfTask(rt, slug, task))
-    throw new Error("This request is for a different card. Start work for the requested card.");
+    throw new Error(
+      `This request is for a different card. Start work for the requested card; add after: "${task.ref}" if it must follow «${task.title}».`,
+    );
   if (task.exchange && task.exchange.asker !== x.asker)
     throw new Error("Another agent requested this work. Start a separate review.");
   return { entry, x, item };
@@ -3257,6 +3292,8 @@ export async function stopTask(
       model: task.modelLabel,
       eventKey: `${task.ref}:${task.revision}:stopped-queued`,
     });
+    // What waits for this one hears of its end.
+    await rt.drain(slug);
     return { state: "stopped" };
   }
   if (!task.threadId || !isLive(task)) return { state: task.state };

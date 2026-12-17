@@ -1,5 +1,6 @@
 // History, state, correlation and wake blocks for front-desk input.
 
+import { waitsForLine } from "./after.ts";
 import { ownBrief, plainWork, RECENT_MAX } from "./followup.ts";
 import { chatNum, sha256 } from "./ids.ts";
 import { isOpenMatter } from "./matters.ts";
@@ -102,7 +103,8 @@ function waitsOn(task: Task): string {
         : ` · waiting in the user's thread «${one(task.route.title)}»`;
     return ` · in the user's thread «${one(task.route.title)}»`;
   }
-  if (task.state === "queued") return " · waiting for a free slot";
+  if (task.state === "queued")
+    return task.after ? ` · ${waitsForLine(task.after)}` : " · waiting for a free slot";
   return "";
 }
 
@@ -197,7 +199,7 @@ export function tableHash(tasks: readonly Task[], now?: number): string {
   const open = openTasks(tasks)
     .map(
       (t) =>
-        `${t.ref}:${t.state}:${t.needsYou?.type ?? ""}:${t.needsYou?.askedOf ?? ""}:${t.revision}`,
+        `${t.ref}:${t.state}:${t.needsYou?.type ?? ""}:${t.needsYou?.askedOf ?? ""}:${t.revision}${t.after ? ":after" : ""}`,
     )
     .join("|");
   // Recent refs and matters: the block comes again when the set changes.

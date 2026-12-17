@@ -1746,7 +1746,7 @@ function RunningRow({
   const queued = stack ? stack.queuedTotal : i.queued;
   const queuedText = stack ? stackQueuedLabel(stack) : queuedLabel(i.queued);
   const time = i.state !== "queued" && i.startedAt ? elapsed(i.startedAt, now) : "";
-  const phaseBadge = runningPhaseBadge(i.state, activity?.phase);
+  const phaseBadge = runningPhaseBadge(i.state, activity?.phase, !!i.waitsFor);
   // The collapsed stack's line stands for several works: no single note or Stop on it.
   const note = stack ? null : i.note;
   const body = (

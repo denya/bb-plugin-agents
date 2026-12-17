@@ -1,6 +1,7 @@
 // AGT-577 (D-145): who works on the same message of the user, read from the agents'
 // own records by the root they carry (lib/userRoot.ts). No state of its own. The
 // lines are information for other agents and workers; they approve nothing.
+import { isWaiting } from "./after.ts";
 import { outsideCircle } from "./circles.ts";
 import { cardOfTask, exchangeOfTurn, turnEntry } from "./exchange.ts";
 import { isLive } from "./requestLife.ts";
@@ -74,7 +75,7 @@ export function ledger(rt: Runtime, viewer: string, root: UserRoot | undefined):
         slug,
         agent: name(slug),
         title: outsideCircle(rt, viewer, slug) ? "" : t.title,
-        state: STATE[t.state],
+        state: isWaiting(t) ? "queued after other work" : STATE[t.state],
         live: ALIVE.includes(t.state),
         ...(card ? { card } : {}),
         ...(asker ? { asker: name(asker.asker) } : {}),
@@ -91,7 +92,11 @@ export function ledger(rt: Runtime, viewer: string, root: UserRoot | undefined):
         slug: i.to,
         agent: name(i.to),
         title: "",
-        state: live ? "asked, no work yet" : (i.resolution ?? "closed"),
+        state: !live
+          ? (i.resolution ?? "closed")
+          : i.deferred?.after
+            ? "not sent yet, waits for other work"
+            : "asked, no work yet",
         live,
         ...(i.boardCard ? { card: i.boardCard } : {}),
         asker: name(rec.agent.slug),
@@ -161,13 +166,15 @@ export function alsoOnThis(
  * Work that goes on for the same message on the same card. Not counted: what this
  * very turn started (an ensemble, parts of one job), the asker's own work when this
  * turn answers its request (it asked knowing of it), and a request its asker declared
- * separate: that word was given once and holds for the work done for it.
+ * separate: that word was given once and holds for the work done for it. Nor the work
+ * that the new one is to start after (`after`).
  */
 export function overlap(
   rt: Runtime,
   slug: string,
   root: UserRoot | undefined,
   card: string | undefined | null,
+  after?: string,
 ): LedgerRow[] {
   if (!root || !card) return [];
   const x = exchangeOfTurn(rt, slug);
@@ -175,6 +182,7 @@ export function overlap(
   return ledger(rt, slug, root).filter(
     (r) =>
       !!r.task &&
+      !(after && (r.slug === slug ? r.task.ref : r.task.exchange?.id) === after) &&
       IN_HAND.includes(r.task.state) &&
       r.card === card &&
       !ofThisTurn(rt, slug, r) &&
@@ -216,6 +224,11 @@ export function overlapRefusal(
     return `${said} To go on anyway, say in \`why\`, in one line, what this separate work is for.`;
   const entry = turnEntry(rt, slug);
   const peer = entry?.sender.kind === "agent" && !entry.sender.returnOf ? entry.sender.slug : null;
+  // Its own work; for a request, also its own request that this work serves.
+  const own = row.slug === slug ? row.task?.ref : undefined;
+  const afterRef =
+    own ??
+    (opts.verb === "ask" && row.task?.exchange?.asker === slug ? row.task.exchange.id : undefined);
   const ways = [
     opts.mayTell && row.task
       ? `pass an addition to that work with agents_task_tell (ref "${row.task.ref}")`
@@ -226,6 +239,9 @@ export function overlapRefusal(
       : "",
     peer
       ? `tell «${rt.store.get(peer)?.agent.name ?? peer}» in your answer that «${clean(row.agent, 60)}» already does it`
+      : "",
+    afterRef
+      ? `${opts.verb === "start" ? "start" : "ask for"} this when that work ends, with its result: the same call with after: "${afterRef}"`
       : "",
     `${opts.verb} anyway with separate: true and \`why\`, one line on what the separate work is for`,
   ].filter(Boolean);

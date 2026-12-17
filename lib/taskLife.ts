@@ -137,6 +137,7 @@ export function reviveForFollowup(task: Task, now = Date.now()): Effects {
 export function requeue(task: Task): Effects {
   task.revision += 1;
   task.state = "queued";
+  delete task.after;
   task.result = null;
   return { ...none, drain: true };
 }

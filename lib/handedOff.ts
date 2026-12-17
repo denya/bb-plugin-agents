@@ -5,6 +5,7 @@
  * its own history was stale. The state block carries this agent's recent
  * requests with the receiver's live state, so status comes from these lines.
  */
+import { waitsForLine } from "./after.ts";
 import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
 import type { ExchangeItem } from "./types.ts";
@@ -38,7 +39,9 @@ function line(rt: Runtime, item: ExchangeItem): string {
   const name = rec?.agent.name ?? item.to;
   const asked = item.askedAt;
   const parts: string[] = [];
-  if (rec) {
+  const after = isLive(item) ? item.deferred?.after : undefined;
+  if (after) parts.push(`${waitsForLine(after)}, not sent yet (id ${item.id})`);
+  else if (rec) {
     // The receiver's work since the ask: linked to it, or started from its own chat.
     const work = rec.tasks.tasks
       .filter((t) => t.exchange?.id === item.id || t.createdAt >= asked)

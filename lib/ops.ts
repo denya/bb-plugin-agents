@@ -1110,6 +1110,8 @@ export interface TaskView {
   boardCard?: string;
   /** AGT-370: follow-ups waiting in BB's queue behind the running turn. */
   queued?: { count: number; since: string; text: string } | null;
+  /** AGT-577: the title of the work this queued one starts after. */
+  waitsFor?: string;
   /** A routed message into the user's thread. */
   routed: {
     threadId: string;
@@ -1156,6 +1158,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
         ? (t.recoveryNote ?? null)
         : null,
     queued: OPEN_STATES.includes(t.state) ? (t.queuedTells ?? null) : null,
+    ...(t.state === "queued" && t.after ? { waitsFor: t.after.title } : {}),
     whereLabel: whereLabel(t, (id) => rt.projectName(id)),
     createdAt: t.createdAt,
     startedAt: t.startedAt,

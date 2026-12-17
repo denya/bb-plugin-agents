@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { type After, endOf, isHeldAsk, resultOf, waitFor, waitsForLine } from "./after.ts";
 import { isTainted } from "./ask.ts";
 import {
   assignmentBlock,
@@ -183,6 +184,7 @@ const WHY: Record<ReturnReason, string> = {
   "work-expired":
     "its work has run 24 h; the request is closed, the work goes on and a late result still comes",
   undeliverable: "it could not be delivered",
+  "after-ended": "was not asked: what the request waited for ended without a result",
 };
 
 /** The four ways out of a returned request (spec §4). */
@@ -213,6 +215,23 @@ async function returnToOwner(
   const who = nameOfSlug(rt, item.to);
   const tried = item.visited.filter((s) => s !== owner).map((s) => nameOfSlug(rt, s));
   const detail = opts.detail ? ` (${short(opts.detail, 300)})` : "";
+  const waited = reason === "after-ended" ? item.deferred?.after : undefined;
+  if (waited) {
+    // It never went out: the whole of it comes back, so that nothing has to be recalled.
+    await queueReturn(rt, owner, {
+      asker: owner,
+      from: item.to,
+      exchange: item.id,
+      kind: "returned",
+      text: `«${waited.title}» ended without a result (${waited.ended ?? "ended"}). Your request to «${who}» waited for it, was not sent and is closed now: send it again without \`after\`, change it, or leave it. Your request:\n${fence(assignmentText(item), true)}`,
+      title: null,
+      key: `${item.id}:returned`,
+      reason,
+      ...(item.origin ? { origin: item.origin } : {}),
+      ...(item.tainted ? { tainted: true } : {}),
+    });
+    return;
+  }
   const text = `Not done: «${short(item.text)}». «${who}» ${WHY[reason]}${detail}. Tried: ${tried.join(", ")}.${opts.pointer ? ` «${nameOfSlug(rt, opts.pointer)}» can do it.` : ""}`;
   if (opts.wake === false) {
     if (reason === "undeliverable") return; // the failed send already has a fault line
@@ -925,6 +944,8 @@ export interface AskArgs {
   /** AGT-577: a part of its own beside work that goes on for the same card; `why` in one line. */
   separate?: boolean | undefined;
   why?: string | undefined;
+  /** AGT-577 (D-146): the asker's own work or request whose result this one waits for. */
+  after?: string | undefined;
   /** AGT-295 §3.11: an urgent bug; steers the receiver's work only from its delegate. */
   urgent?: boolean | undefined;
 }
@@ -1472,6 +1493,11 @@ async function askOnce(
         delegatesOf(rt, to).includes(from) || delegatesOf(rt, from).includes(to)
           ? ASK_STEPS_MAX_DELEGATE
           : ASK_STEPS_MAX;
+      const wait = args.after ? await waitFor(rt, from, args.after, true) : null;
+      if (wait && "refused" in wait) {
+        refusal = null;
+        return wait;
+      }
       refusal = "blocked";
       const src = w
         ? {
@@ -1655,7 +1681,7 @@ async function askOnce(
       // A request that carries a result (named, the wake's own, a hand-off's) has told of it.
       const carried = source.found && (opts.handoff?.ref ?? args.about ?? wakeTask(rt, from)?.ref);
       if (carried && root) foundTold(rt).add(`${rootCode(root)}>${to}:${carried}`);
-      else if (!w && !opts.handoff && !opts.direct && !back && root) {
+      else if (!w && !opts.handoff && !opts.direct && !back && root && !wait) {
         const found = foundWork(rt, from, to, root);
         const key = found && `${rootCode(root)}>${to}:${found.ref}`;
         if (found && key && !foundTold(rt).has(key)) {
@@ -1682,7 +1708,8 @@ async function askOnce(
         (i.routedFor ?? null) === routedFor;
       // AGT-295 §3.3: an open request on the same card from this agent to that
       // one takes the ask: no new request, message or work (before any cap).
-      if (card) {
+      // One that waits for other work is a request of its own, never an addition to an open one.
+      if (card && !wait) {
         const open = rt.store
           .require(from)
           .exchanges.items.find(
@@ -1697,7 +1724,9 @@ async function askOnce(
       // agent that works on it itself takes the request as an addition. A worker's own
       // ask, a hand-off and a returned request are not new work of this desk.
       const busy =
-        !w && !opts.handoff && !opts.direct && !back ? overlap(rt, from, root, card) : [];
+        !w && !opts.handoff && !opts.direct && !back
+          ? overlap(rt, from, root, card, wait?.after.ref)
+          : [];
       const beside = busy.some((r) => r.slug === to || r.slug === routedFor) ? [] : busy;
       if (beside[0] && !(args.separate && args.why?.trim())) {
         refusal = null;
@@ -1718,7 +1747,7 @@ async function askOnce(
         opts.handoff?.ref ??
         args.about ??
         (opts.direct ? null : (exchangeOfTurn(rt, from)?.id ?? turnEntry(rt, from)?.id ?? null));
-      const plainKey = !card && origin ? `${from}>${to}@${origin}` : null;
+      const plainKey = !card && origin && !wait ? `${from}>${to}@${origin}` : null;
       if (plainKey) {
         const open = rt.store
           .require(from)
@@ -1736,12 +1765,14 @@ async function askOnce(
       let capLine = "";
       const mergeOrDefer = (line: string, until: number, owner?: string) => {
         capLine = line;
-        const open = rt.store
-          .require(from)
-          .exchanges.items.filter(
-            (i) => i.to === to && isLive(i) && sameSource(i) && (i.boardCard ?? null) === card,
-          )
-          .at(-1);
+        const open = wait
+          ? undefined
+          : rt.store
+              .require(from)
+              .exchanges.items.filter(
+                (i) => i.to === to && isLive(i) && sameSource(i) && (i.boardCard ?? null) === card,
+              )
+              .at(-1);
         if (open) return open;
         capHit = { line, until, ...(owner ? { owner } : {}) };
         return null;
@@ -1862,13 +1893,14 @@ async function askOnce(
         ...(args.urgent ? { urgent: true as const } : {}),
       };
       if (!card) item.sentText = text;
-      if (hit) {
+      if (hit || wait) {
         item.deferred = {
-          until: hit.until,
+          until: hit?.until ?? now,
           dueSpan: item.due - now,
           send: firstDelivery(from, item, pending),
+          ...(wait ? { after: wait.after } : {}),
         };
-        item.askedAt = new Date(hit.until).toISOString();
+        if (hit) item.askedAt = new Date(hit.until).toISOString();
       } else item.pendingDelivery = pending;
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -1916,6 +1948,19 @@ async function askOnce(
   });
   const send = firstDelivery(from, item, pending);
   const hold = step1.defer;
+  const after = item.deferred?.after;
+  if (after) {
+    // What it names may have its result already: then it goes out now.
+    await releaseAsks(rt, opts.now);
+    const now = rt.store.get(from)?.exchanges.items.find((i) => i.id === item.id);
+    if (now && !now.deferred) return { state: "sent", ...ref(item.id) };
+    if (now?.deferred?.after)
+      return {
+        state: "deferred",
+        ...ref(item.id),
+        note: `Not sent yet: ${waitsForLine(after)}. It goes to «${nameOfSlug(rt, item.to)}» by itself when that ends, with the result; if that ends without one, it comes back to you. Go on; do not wait. To drop it: agents_task_stop with ref "${item.id}".`,
+      };
+  }
   if (hold) {
     return {
       state: "deferred",
@@ -2166,7 +2211,8 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
     await rt.store.run(owner, async () => {
       for (const i of rt.store.require(owner).exchanges.items) {
         const d = i.deferred;
-        if (!d || !isLive(i)) continue;
+        // One that waits for other work has no time of its own (releaseAsks).
+        if (!d || !isLive(i) || d.after) continue;
         if (now - d.until > DAY) {
           i.deferred = undefined;
           i.state = "resolved";
@@ -2208,6 +2254,91 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
       .catch((e: unknown) => rt.bb.log.warn(`deferred ${item.id} from ${owner}: ${String(e)}`));
 }
 
+/**
+ * AGT-577 (D-146): a request that waited gets the result and goes out; one whose wait
+ * ended with nothing comes back to its asker. Outside the queues: it takes the asker's.
+ */
+export async function releaseAsks(rt: Runtime, now = Date.now()): Promise<void> {
+  for (const owner of rt.store.slugs()) {
+    const rec = rt.store.get(owner);
+    if (!rec || rec.agent.archivedAt || !rec.exchanges.items.some(isHeldAsk)) continue;
+    await rt.store
+      .run(owner, async () => {
+        for (const i of [...rt.store.require(owner).exchanges.items].filter(isHeldAsk)) {
+          const d = i.deferred as NonNullable<ExchangeItem["deferred"]>;
+          const after = d.after as After;
+          const end = await endOf(rt, owner, after.ref);
+          if ("going" in end) continue;
+          if ("ended" in end) {
+            after.ended = end.ended;
+            await applyEvent(rt, owner, i.id, { type: "after-ended" }, { now });
+            continue;
+          }
+          await carryResult(rt, owner, i, after, end, now);
+          delete d.after;
+          d.until = Math.max(d.until, now);
+          await rt.store.saveExchanges(owner);
+        }
+      })
+      .catch((e: unknown) => rt.bb.log.warn(`waiting requests of ${owner}: ${String(e)}`));
+  }
+  await sendDeferred(rt, now);
+}
+
+/** Puts the result into the unsent message and on the request, for the receiver's worker. */
+async function carryResult(
+  rt: Runtime,
+  owner: string,
+  item: ExchangeItem,
+  after: After,
+  end: { result: string; tainted?: true },
+  now: number,
+): Promise<void> {
+  const send = item.deferred?.send as Parameters<Runtime["chatSend"]>[1] | null;
+  const found = await resultOf(rt, owner, after, end.result, null);
+  const before = item.updates;
+  addUpdate(item, `«${after.title}» has ended; its result came with this request.`, now, found);
+  // A result from a turn that read other text takes the approval off what carries it.
+  if (end.tainted && !item.tainted) {
+    item.tainted = true;
+    if (send?.sender?.kind === "agent") send.sender.exchange.tainted = true;
+    if (item.sentText)
+      item.sentText = item.sentText.replace(USER_SOURCE_HEADING, USER_REFERENCE_HEADING);
+  }
+  if (!send) return;
+  const text = (block: string) =>
+    item.boardCard
+      ? `${item.cardPointer ?? send.text}\n\n${block}`
+      : withUpdates({
+          ...item,
+          updates: [
+            ...(before ?? []),
+            {
+              at: new Date(now).toISOString(),
+              text: item.updates?.at(-1)?.text ?? "",
+              found: block,
+            },
+          ],
+        });
+  const whole = text(found);
+  send.text =
+    whole.length <= DESK_TEXT_MAX
+      ? whole
+      : await rt.store.handoffText(
+          owner,
+          text(await resultOf(rt, owner, after, end.result, "exchanges")),
+        );
+  if (item.boardCard) item.cardPointer = send.text;
+}
+
+/** agents_task_stop on a request that has not gone out. Inside the asker's queue. */
+export async function dropHeldAsk(rt: Runtime, slug: string, id: string): Promise<boolean> {
+  const item = rt.store.require(slug).exchanges.items.find((i) => i.id === id && isHeldAsk(i));
+  if (!item) return false;
+  await applyEvent(rt, slug, id, { type: "withdraw" });
+  return true;
+}
+
 // ----- returns -------------------------------------------------------------------
 //
 // A return is written to the receiver's exchanges.json (its outbox) inside the
@@ -2223,6 +2354,7 @@ let drainingSince = 0;
 const DRAIN_STALE_MS = 60_000;
 
 /** How a drain is started after the receiver's step: a separate macrotask. */
+export const soon = (run: () => void) => scheduleDrain(run);
 let scheduleDrain = (run: () => void) => {
   setTimeout(run, 0);
 };
@@ -2279,6 +2411,8 @@ export function drainReturns(rt: Runtime): Promise<void> {
     } finally {
       if (draining === self.p) draining = null;
     }
+    // AGT-577: a request that just ended may be what another one waits for.
+    await releaseAsks(rt);
   })();
   self.p = mine;
   draining = mine;
@@ -2654,6 +2788,13 @@ export function requestStatus(rt: Runtime, owner: string, id: string, taskRef?: 
       status: item.resolution ?? "resolved",
       since: item.resolvedAt ? new Date(item.resolvedAt).toISOString() : base.since,
       reason: item.reason ?? null,
+    };
+  if (item.deferred?.after)
+    return {
+      ...base,
+      status: "waiting",
+      reason: "after",
+      waitsFor: item.deferred.after.title,
     };
   if (item.deferred)
     return {
@@ -3327,7 +3468,7 @@ async function retryCardUpdates(rt: Runtime, now: number): Promise<void> {
 export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void> {
   await flushIdleInboxes(rt);
   rt.armDigestNudge();
-  await sendDeferred(rt, now);
+  await releaseAsks(rt, now);
   await retryPendingDeliveries(rt, now);
   await retryCardUpdates(rt, now);
   const nudges: { owner: string; item: ExchangeItem }[] = [];

@@ -13,6 +13,8 @@ export interface RunningItem {
   state: TaskView["state"];
   queued: number;
   queuedText: string | null;
+  /** AGT-577: the work this one starts after. */
+  waitsFor?: string;
   /** B-146/B-147: why it was restarted or moved to another model (AGT-556: shown in the tray). */
   note: string | null;
 }
@@ -33,7 +35,8 @@ export function runningItems(tasks: readonly TaskView[] | undefined): RunningIte
       state: t.state,
       queued: t.queued?.count ?? 0,
       queuedText: t.queued?.text ?? null,
-      note: t.recoveryNote ?? null,
+      note: t.recoveryNote ?? (t.waitsFor ? `Starts after «${t.waitsFor}»` : null),
+      ...(t.waitsFor ? { waitsFor: t.waitsFor } : {}),
     }));
 }
 
@@ -102,8 +105,10 @@ export function workStateWord(
 export function runningPhaseBadge(
   state: TaskView["state"] | undefined,
   phase: Parameters<typeof workStateWord>[1],
+  waits = false,
 ): { label: string; warn: boolean } | null {
-  if (state === "queued") return { label: "waiting for a slot", warn: false };
+  if (state === "queued")
+    return { label: waits ? "waiting for other work" : "waiting for a slot", warn: false };
   if (phase === "quiet" || phase === "retrying") return { label: phase, warn: true };
   if (phase === "checking") return { label: "checking", warn: false };
   return null;

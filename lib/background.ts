@@ -89,9 +89,11 @@ export function workerItem(t: TaskView, slots: { used: number; max: number }): W
       ? t.routed.waiting === "held"
         ? `Waits for our previous message in «${t.routed.title}»`
         : `Waits for «${t.routed.title}» to finish its turn`
-      : slots.used >= slots.max
-        ? `Waits for a free slot · ${slots.used} of ${slots.max} busy`
-        : "Waits to start";
+      : t.waitsFor
+        ? `Waits for «${t.waitsFor}»`
+        : slots.used >= slots.max
+          ? `Waits for a free slot · ${slots.used} of ${slots.max} busy`
+          : "Waits to start";
     return { ...base, group: "queued", detail, question: null, since: t.createdAt };
   }
   return null;

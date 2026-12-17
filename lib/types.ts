@@ -1,5 +1,6 @@
 // Shared data shapes for the plain-file store.
 
+import type { After } from "./after.ts";
 import type { ApprovalDetail } from "./approvalFormat.ts";
 import type { Grant } from "./grants.ts";
 import type { RequestCore, ReturnReason } from "./requestLife.ts";
@@ -554,6 +555,8 @@ export interface Task {
   userRoot?: UserRoot;
   /** AGT-577: started, with a reason, beside running work on its card for the same message. */
   overlap?: true;
+  /** AGT-577 (D-146): queued until this one ends with a result (lib/after.ts). */
+  after?: After;
   /** User entry behind the latest delivered instruction; null clears the opening quote. */
   tellTurn?: string | null;
   answer?: import("./oneAnswer.ts").AnswerLink;
@@ -1391,7 +1394,7 @@ export interface ExchangeItem extends RequestCore {
    * AGT-295 §3.7: over a volume cap the request waits here and goes out by
    * itself at `until` (requestTimers); after 24 h it is returned (cap).
    */
-  deferred?: { until: number; dueSpan: number; send: unknown };
+  deferred?: { until: number; dueSpan: number; send: unknown; after?: After };
   /** The latest REQUEST pointer and card updates waiting to reach the receiver. */
   cardPointer?: string;
   pendingCardUpdates?: { n: number; pointer: string; until: number }[];

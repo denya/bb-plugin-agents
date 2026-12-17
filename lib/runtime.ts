@@ -11,6 +11,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRuntime.ts";
+import { isHeldAsk, releaseWorks, stuckWakeLine, tellStuck } from "./after.ts";
 import { skillsBlock } from "./agentSkills.ts";
 import {
   approvalSummary,
@@ -84,11 +85,13 @@ import {
   queueReturn,
   quotesUser,
   ROUTINE_CODE_BAN,
+  releaseAsks,
   returnFor,
   returnForEnded,
   returnsTo,
   routineOrigin,
   routineRootOf,
+  soon,
   technicalOrigin,
   workMetricOrigin,
 } from "./exchange.ts";
@@ -651,7 +654,7 @@ export function nextToStart(
     .filter(
       (t) =>
         !deferredHeld.has(t.ref) &&
-        (t.state === "queued" || heldFor(t)) &&
+        ((t.state === "queued" && !t.after) || heldFor(t)) &&
         !t.route &&
         !(t.computer && browserBusy) &&
         !(probesStopped && t.routine?.probe),
@@ -1424,6 +1427,9 @@ export class Runtime {
         "When you pass this request to another of the user's agents (agents_ask), write one line to the user in the same turn: who has it and what they do. It is shown at once; their answer comes back to you and you tell the user then.",
         "Always pass confirmedResult on agents_task_start and agents_task_tell: copy verified findings verbatim, or pass null when there are none. Do not repeat them. Plain dispatch prose is discarded. The plugin shows them separately and supplies the actual worker status. Never write a promise, start, retry or progress update yourself. Use [[silent]] if there is only status. Prefix the substantive part of the task answer with [[answer]] and an independent reply or question with [[reply]]. DETAILS never carries progress.",
       );
+    const waits = opts.wakeRef && this.store.task(slug, opts.wakeRef);
+    const stuck = waits ? stuckWakeLine(waits) : null;
+    if (stuck) extra.push(stuck);
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
       const asks = record.tasks.tasks.filter(
@@ -4436,7 +4442,7 @@ export class Runtime {
   private pauseBrowser(slug: string, task: Task): void {
     const tasks = this.store.get(slug)?.tasks.tasks ?? [];
     if (browserHolder(tasks, task)) return;
-    if (tasks.some((t) => t !== task && t.computer && t.state === "queued")) return;
+    if (tasks.some((t) => t !== task && t.computer && t.state === "queued" && !t.after)) return;
     this.browserPause = pausePlace(this.sdk, slug)
       .then(async (r) => {
         if (r?.paused)
@@ -7031,6 +7037,16 @@ export class Runtime {
     const record = this.store.require(slug);
     // An archived agent starts no new work (its front desk may be gone).
     if (record.agent.archivedAt) return;
+    // AGT-577: work that waited for a result joins the queue; an end without one is told
+    // in a later step, when nothing can take it back any more.
+    if ((await releaseWorks(this, slug)).length)
+      soon(
+        () =>
+          void this.store
+            .run(slug, () => tellStuck(this, slug))
+            .catch((e: unknown) => this.bb.log.warn(`waiting work of ${slug}: ${errMessage(e)}`)),
+      );
+    if (record.exchanges.items.some(isHeldAsk)) soon(() => void releaseAsks(this));
     const deferredHeld = new Set<string>();
     for (;;) {
       const max = this.maxWorkersFor(slug);

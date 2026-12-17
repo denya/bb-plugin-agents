@@ -30,10 +30,16 @@ export type ReturnReason =
   | "no-reply"
   | "work-failed"
   | "work-expired"
-  | "undeliverable";
+  | "undeliverable"
+  | "after-ended";
 
 /** Reasons after which the asker may ask the same agent once more. */
-export const RETRY_REASONS: readonly ReturnReason[] = ["work-failed", "no-reply", "undeliverable"];
+export const RETRY_REASONS: readonly ReturnReason[] = [
+  "work-failed",
+  "no-reply",
+  "undeliverable",
+  "after-ended",
+];
 
 /** The fields of a request this module reads and writes (ExchangeItem has them all). */
 export interface RequestCore {
@@ -70,6 +76,8 @@ export type RequestEvent =
   | { type: "expire"; workFinished?: true }
   /** Row 8: the request could not be delivered. */
   | { type: "undeliverable" }
+  /** What this unsent request waited for ended without a result. */
+  | { type: "after-ended" }
   /** Rows 9–11: a result of the work; `final` when the work ended, `failed` when it ended with none. */
   | { type: "result"; final: boolean; failed: boolean; others?: boolean }
   /** Row 14: the asker is archived or gone. */
@@ -118,7 +126,10 @@ export function opened(
 
 /** B-141: a request whose leg never arrived or whose work failed does not count toward the pair cap. */
 export const countsForPair = (i: Pick<RequestCore, "resolution" | "reason">): boolean =>
-  !(i.resolution === "returned" && (i.reason === "undeliverable" || i.reason === "work-failed"));
+  !(
+    i.resolution === "returned" &&
+    ["undeliverable", "work-failed", "after-ended"].includes(i.reason ?? "")
+  );
 
 function resolve(
   item: RequestCore,
@@ -205,6 +216,11 @@ export function step(
           return resolve(item, "returned", "undeliverable", now, key, [
             { kind: "fault", key },
             { kind: "return", key, reason: "undeliverable" },
+          ]);
+        case "after-ended":
+          if (!sent) return illegal();
+          return resolve(item, "returned", "after-ended", now, key, [
+            { kind: "return", key, reason: "after-ended" },
           ]);
         case "result": {
           // A result with no receipt before it: the work started all the same.
