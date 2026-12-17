@@ -51,6 +51,7 @@ import {
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
 import { correspondence } from "./language.ts";
+import { alsoOnThis, overlap, overlapRefusal } from "./ledger.ts";
 import { type MetricOrigin, pairCode } from "./metrics.ts";
 import { ownerContinuationScope, ownerContinuationTarget } from "./ownerContinuation.ts";
 import { LATE_PREFIX } from "./peerLine.ts";
@@ -921,6 +922,9 @@ export interface AskArgs {
   userWords?: string | undefined;
   /** AGT-295: the BB Tasks card this ask is about (`AGT-295`). */
   card?: string | undefined;
+  /** AGT-577: a part of its own beside work that goes on for the same card; `why` in one line. */
+  separate?: boolean | undefined;
+  why?: string | undefined;
   /** AGT-295 §3.11: an urgent bug; steers the receiver's work only from its delegate. */
   urgent?: boolean | undefined;
 }
@@ -1252,6 +1256,19 @@ export async function ask(
   // `worker`: a worker's own ask (`bb agents ask`); its returns go to that work.
   opts: AskOpts = {},
 ): Promise<AskResult> {
+  const res = await askRouted(rt, from, args, opts);
+  if ("refused" in res || opts.worker || opts.handoff || opts.direct) return res;
+  // AGT-577: the answer names what else goes on for the same message.
+  const also = alsoOnThis(rt, from, rootOfRun(rt, from));
+  return also ? { ...res, note: [res.note, also].filter(Boolean).join(" ") } : res;
+}
+
+async function askRouted(
+  rt: Runtime,
+  from: string,
+  args: AskArgs,
+  opts: AskOpts,
+): Promise<AskResult> {
   const route = args.notMine || !args.agent?.trim() ? null : circleRoute(rt, from, args.agent);
   if (!route) return askOnce(rt, from, args, opts, null);
   const member = nameOfSlug(rt, route.member);
@@ -1314,6 +1331,7 @@ async function askOnce(
           pending: NonNullable<ExchangeItem["pendingDelivery"]>;
           sent: Pick<ExchangeRef, "origin" | "tainted">;
           defer: { line: string; until: number; owner?: string } | null;
+          beside: boolean;
         }
     > => {
       const me = rt.store.require(from).agent;
@@ -1668,6 +1686,24 @@ async function askOnce(
           return { merged: open, n: open.pings ?? 0, pointer: pointer as string };
         }
       }
+      // AGT-577 (D-145): another agent's work on this card for the same message. An
+      // agent that works on it itself takes the request as an addition. A worker's own
+      // ask, a hand-off and a returned request are not new work of this desk.
+      const busy =
+        !w && !opts.handoff && !opts.direct && !back ? overlap(rt, from, root, card) : [];
+      const beside = busy.some((r) => r.slug === to) ? [] : busy;
+      if (beside[0] && !(args.separate && args.why?.trim())) {
+        refusal = null;
+        rt.metric(from, { kind: "refusal", check: "ledger", reason: "card" });
+        return {
+          refused: overlapRefusal(rt, from, beside[0], {
+            apart: !!args.separate,
+            mayTell:
+              beside[0].slug === from && tellRoute(rt, from, beside[0].task, {}) === "direct",
+            verb: "ask",
+          }),
+        };
+      }
       // AGT-295 §3.6: without a card, one request per (asker → receiver, origin):
       // a repeat is an update of the open one, never a second request.
       const origin =
@@ -1837,7 +1873,7 @@ async function askOnce(
         exchange: item.id,
         eventKey: `${item.id}:out`,
       });
-      return { item, text, pending, sent, defer: hit };
+      return { item, text, pending, sent, defer: hit, beside: beside.length > 0 };
     },
   );
   if ("refused" in step1) {
@@ -1868,6 +1904,7 @@ async function askOnce(
     ev: "open",
     ...(sent.origin ? { origin: sent.origin } : {}),
     ...(item.userRoot ? { root: rootMetric(item.userRoot) } : {}),
+    ...(step1.beside ? { overlap: true as const } : {}),
   });
   const send = firstDelivery(from, item, pending);
   const hold = step1.defer;

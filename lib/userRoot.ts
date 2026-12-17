@@ -3,7 +3,7 @@
 // on the same message and feeds the stats; it is never evidence of consent.
 import { sha256, wakeRefOf } from "./ids.ts";
 import type { Runtime } from "./runtime.ts";
-import type { UserRoot } from "./types.ts";
+import type { ExchangeRef, UserRoot } from "./types.ts";
 
 /**
  * The root the running turn of `slug` inherits: the user's entry it answers, else
@@ -18,10 +18,12 @@ export function rootOfRun(rt: Runtime, slug: string): UserRoot | undefined {
   const entry = rt.store.entry(slug, id);
   if (entry?.kind !== "user") return undefined;
   if (entry.sender.kind === "user") return { agent: slug, entryId: entry.id };
-  if (entry.sender.kind !== "agent") return undefined;
-  const x = entry.sender.exchange;
-  return rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.userRoot;
+  return entry.sender.kind === "agent" ? rootOfExchange(rt, entry.sender.exchange) : undefined;
 }
+
+/** The root of the request a message between agents belongs to. */
+export const rootOfExchange = (rt: Runtime, x: Pick<ExchangeRef, "id" | "asker">) =>
+  rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.userRoot;
 
 /** The root as one key. */
 export const rootCode = (root: UserRoot) => `${root.agent}#${root.entryId}`;

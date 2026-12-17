@@ -67,6 +67,7 @@ import {
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
+import { tellRoute } from "./foreignEdit.ts";
 import type { Grant } from "./grants.ts";
 import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
@@ -79,6 +80,7 @@ import {
   replyCheck,
   replyLanguage,
 } from "./language.ts";
+import { alsoOnThis, declaredApart, ledgerLines, overlap, overlapRefusal } from "./ledger.ts";
 import {
   findMatter,
   hideMatterThread,
@@ -628,6 +630,16 @@ function rootField(rt: Runtime, slug: string): Pick<Task, "userRoot"> {
   return root ? { userRoot: root } : {};
 }
 
+/** AGT-577: who else works on the same message, for a worker's brief. */
+function otherWork(rt: Runtime, slug: string, own?: string): string {
+  const x = exchangeOfTurn(rt, slug)?.id;
+  return ledgerLines(
+    rt,
+    rootOfRun(rt, slug),
+    (r) => (r.slug === slug && !!own && r.task?.ref === own) || (!!x && r.item?.id === x),
+  ).join("\n");
+}
+
 /** Each use of a finished work belongs to its own message, like its turn. */
 function newRoot(rt: Runtime, slug: string, task: Task): void {
   delete task.userRoot;
@@ -1048,6 +1060,17 @@ export async function startTask(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
+  const out = await startKept(rt, slug, args);
+  // AGT-577: the answer names what else goes on for the same message.
+  const also = alsoOnThis(rt, slug, rootOfRun(rt, slug), out.ref);
+  return also ? { ...out, note: [out.note, also].filter(Boolean).join(" ") } : out;
+}
+
+async function startKept(
+  rt: Runtime,
+  slug: string,
+  args: StartArgs,
+): Promise<{ ref: string; state: string; note?: string }> {
   if (!args.keep?.trim()) return startTaskInner(rt, slug, args);
   const tasks = rt.store.require(slug).tasks.tasks;
   const title = args.matter?.trim() || args.title;
@@ -1087,14 +1110,7 @@ async function continueOnCard(
   card: string,
 ): Promise<{ ref: string; state: string; note: string } | null> {
   if (
-    args.separate ||
-    args.verify ||
-    args.avoid?.length ||
-    args.strictModel ||
-    args.section ||
-    args.answerOf ||
-    args.coversAnswer ||
-    args.independentAnswer ||
+    declaredApart(args) ||
     !matterApplies(args.kind, !!routineBornWake(rt, slug) || routineLineage(rt, slug))
   )
     return null;
@@ -1229,6 +1245,22 @@ async function startTaskInner(
       ? scrub(args.matter.trim()).slice(0, 120)
       : null;
   const key = matterTitle ? matterKey(matterTitle) || null : null;
+  // AGT-577 (D-145): work on this card for the same message of the user goes on already.
+  // A matter's own running work is no second work: this start is a word to it.
+  const matterRef = key ? findMatter(record.tasks.tasks, key)?.ref : undefined;
+  const beside = overlap(rt, slug, rootOfRun(rt, slug), boardCard).filter(
+    (r) => !(matterRef && r.slug === slug && r.task?.ref === matterRef),
+  );
+  if (beside[0] && !(declaredApart(args) && args.why?.trim())) {
+    rt.metric(slug, { kind: "refusal", check: "ledger", reason: "card" });
+    throw new Error(
+      overlapRefusal(rt, slug, beside[0], {
+        apart: declaredApart(args),
+        mayTell: beside[0].slug === slug && tellRoute(rt, slug, beside[0].task, {}) === "direct",
+        verb: "start",
+      }),
+    );
+  }
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
@@ -1434,6 +1466,7 @@ async function startTaskInner(
         ? delegateBriefLine(askerName, routed)
         : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)
       : "",
+    otherWork(rt, slug),
   );
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
@@ -1490,6 +1523,7 @@ async function startTaskInner(
     ...startMark(rt, slug),
     turn: record.agent.frontDesk.turnEntryId ?? null,
     ...rootField(rt, slug),
+    ...(beside.length ? { overlap: true as const } : {}),
     ...(!exchange &&
     !args.chain &&
     (turnEntry(rt, slug)?.sender.kind === "user" ||
@@ -4053,15 +4087,18 @@ async function startSuccessor(
     note: args.brief.trim(),
     reply,
     card: boardCard ?? cardOfTask(rt, slug, task),
-    technical: await briefFooter(
-      rt,
-      slug,
-      { ...args, where },
-      place,
-      task.matter.title,
-      ctx.userSource?.text ?? args.brief,
-      reply,
-      workDir,
+    technical: joinWorkBlocks(
+      await briefFooter(
+        rt,
+        slug,
+        { ...args, where },
+        place,
+        task.matter.title,
+        ctx.userSource?.text ?? args.brief,
+        reply,
+        workDir,
+      ),
+      otherWork(rt, slug, task.ref),
     ),
     staticBackground: await workerBackground(rt, slug),
     background: `Earlier work (reference):\n${fence(earlier, true)}`,

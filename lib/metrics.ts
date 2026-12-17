@@ -20,7 +20,14 @@ type TokenCounts = TurnUsage | { usage: "none" };
 type TokenMetric = { cost?: { currency: string; amount: number } };
 
 export type MetricEvent =
-  | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean; root?: string; task?: string }
+  | {
+      kind: "start";
+      role: "worker" | "front-desk";
+      matter?: boolean;
+      root?: string;
+      task?: string;
+      overlap?: true;
+    }
   | { kind: "reuse"; matter: boolean; card?: boolean; root?: string; task?: string }
   | { kind: "context"; usedTokens: number; window: number }
   | { kind: "silent"; wake: boolean }
@@ -38,7 +45,7 @@ export type MetricEvent =
   | {
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
-      check: "send" | "approval" | "followup" | "handoff" | "tool";
+      check: "send" | "approval" | "followup" | "handoff" | "tool" | "ledger";
       reason:
         | "fail"
         | "outage"
@@ -46,6 +53,8 @@ export type MetricEvent =
         /** AGT-103: the turn, the thread or its owner changed while a check ran. */
         | "moved"
         | "match"
+        /** AGT-577: work on the same card for the same message goes on already. */
+        | "card"
         | RefusalCode
         | "refused"
         | "undeliverable"
@@ -74,6 +83,8 @@ export type MetricEvent =
       pair?: string;
       /** AGT-577, ev "open": the message of the user it comes from, as a code (rootMetric). */
       root?: string;
+      /** AGT-577, ev "open": sent though work on its card went on, with a reason. */
+      overlap?: true;
     }
   /** B-034: a finished front-desk turn and its reported tokens. */
   | ({
@@ -287,6 +298,8 @@ export interface Stats {
    * counts starts and requests with no such message (older records, routines).
    */
   perMessage: { counts: number[]; rootless: number };
+  /** AGT-577: works and requests that went on beside running work on their card. */
+  overlaps: number;
 }
 
 export interface RequestStats {
@@ -407,6 +420,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       ms: [],
     },
     perMessage: { counts: [], rootless: 0 },
+    overlaps: 0,
   };
   let ctxSum = 0;
   const led = new Map<string, number>();
@@ -416,7 +430,9 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     else led.set(root, (led.get(root) ?? 0) + 1);
   };
   // A work started again (another model, a lost thread) or told more is the same work.
-  const countWork = (l: { slug: string; root?: string; task?: string }) => {
+  const countWork = (l: { slug: string; root?: string; task?: string; overlap?: true }) => {
+    const first = !l.task || !seenWorks.has(`${l.root}>${l.slug}/${l.task}`);
+    if (l.overlap && first) s.overlaps += 1;
     const work = l.task ? `${l.root}>${l.slug}/${l.task}` : "";
     if (!work || !seenWorks.has(work)) countRoot(l.root);
     if (work) seenWorks.add(work);
@@ -480,6 +496,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         if (l.ev === "open") {
           q.opened += 1;
           countRoot(l.root);
+          if (l.overlap) s.overlaps += 1;
         } else if (l.ev === "refused") {
           const k = l.reason ?? "?";
           q.refused[k] = (q.refused[k] ?? 0) + 1;
@@ -583,6 +600,7 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
         ]
       : []),
     ...perMessageLine(s.perMessage),
+    ...overlapLine(s),
     ...requestLines(s.requests, names),
     ...(Object.keys(s.probes).length ? ["Probe routines:", ...probeLines(s, names)] : []),
   ].join("\n");
@@ -593,6 +611,16 @@ const pct = (sorted: number[], p: number) =>
     ? (sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * p) / 100))] ?? 0)
     : 0;
 const mins = (ms: number) => `${Math.round(ms / 60_000)} min`;
+
+/** AGT-577: how often running work on the same card was named, and gone beside anyway. */
+function overlapLine(s: Stats): string[] {
+  const named = s.refusals["ledger:card"] ?? 0;
+  return named || s.overlaps
+    ? [
+        `Same message, same card: running work named in ${named} refusals; started or asked beside it with a reason: ${s.overlaps}.`,
+      ]
+    : [];
+}
 
 /** AGT-577: how much work one message of the user leads to; nothing recorded → no line. */
 function perMessageLine({ counts, rootless }: Stats["perMessage"]): string[] {

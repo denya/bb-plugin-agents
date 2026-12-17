@@ -110,6 +110,7 @@ import {
   expectedLanguage,
   wrongScript,
 } from "./language.ts";
+import { ledgerLines } from "./ledger.ts";
 import {
   bookLimit,
   classifyFailure,
@@ -263,7 +264,7 @@ import type {
   WorkerModel,
 } from "./types.ts";
 import { notesLimitOf, OPEN_STATES } from "./types.ts";
-import { rootMetric } from "./userRoot.ts";
+import { rootMetric, rootOfExchange } from "./userRoot.ts";
 import { verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 import { repeatsCard, substantiveReply, tableRows, wakeRepeat } from "./wakeDup.ts";
@@ -1575,6 +1576,20 @@ export class Runtime {
     }
     // AGT-207: handed-off work with the receiver's live state.
     extra.push(...handedOffLines(this, slug));
+    // AGT-577: everyone's work on the same message of the user, for information only.
+    const x = opts.sender.kind === "agent" ? opts.sender.exchange : null;
+    const root = opts.wakeRef
+      ? this.store.task(slug, opts.wakeRef)?.userRoot
+      : x
+        ? rootOfExchange(this, x)
+        : undefined;
+    extra.push(
+      ...ledgerLines(
+        this,
+        root,
+        (r) => (r.slug === slug && r.task?.ref === opts.wakeRef) || (!!x && r.item?.id === x.id),
+      ),
+    );
     return buildFrontDeskInput({
       extraLines: extra,
       otherAgents: this.otherAgentsLine(slug, askable),
@@ -7232,6 +7247,7 @@ export class Runtime {
         matter: !!task.matter,
         ...(task.userRoot ? { root: rootMetric(task.userRoot) } : {}),
         task: task.ref,
+        ...(task.overlap ? { overlap: true as const } : {}),
       });
       return null;
     } catch (err) {

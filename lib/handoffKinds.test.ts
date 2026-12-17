@@ -12,83 +12,28 @@ import {
 } from "./assignment.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { userSourceOfTurn } from "./delegate.ts";
-import { ask, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime, userTurn } from "./fakes.ts";
+import { ask } from "./exchange.ts";
+import { userTurn } from "./fakes.ts";
 import { ANSWER_FROM_FACTS, WORDS_DECIDE } from "./handoffPhrases.ts";
+import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import type { MetricEvent } from "./metrics.ts";
 import { peerSummary } from "./peerLine.ts";
 import { fence, WORKER_RULES } from "./seed.ts";
-import { newAgentJson } from "./store.ts";
 import { startTask, tellTask } from "./tasks.ts";
-import type { Task, UserEntry } from "./types.ts";
+import type { Task } from "./types.ts";
 import { rootMetric } from "./userRoot.ts";
 import { boundWorkerBrief, verifyWorkHandoffs } from "./workBrief.ts";
 
-const CARD = "EX-1";
 const originalIo = cardIo();
 afterEach(() => setCardIo(originalIo));
 
-type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
-const A = "sandbox-a";
-const B = "sandbox-b";
-const C = "sandbox-c";
-
-/** Agents A, B and C, a fake board, no worker slots, chatSend reduced to an append. */
-async function world() {
-  const { rt, store } = await fakeRuntime(
-    {},
-    {
-      providers: {
-        list: async () => [],
-        models: async () => ({
-          models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
-          modelLoadError: null,
-        }),
-      },
-    },
-  );
-  rt.settings.maxWorkers = 0;
-  for (const slug of [A, B, C])
-    await store.create(
-      newAgentJson({ slug, name: slug.replace("sandbox-", "Sandbox ").toUpperCase() }),
-      "",
-    );
-  setReturnScheduler(() => undefined);
-  const comments: string[] = [];
-  setCardIo({
-    known: async () => true,
-    comment: async (_key, body) => {
-      comments.push(body);
-      return { ok: true, detail: "", id: `comment-${comments.length}` };
-    },
-  });
-  rt.chatSend = (async (slug: string, input: Parameters<Rt["chatSend"]>[1]) =>
-    store.append(slug, {
-      kind: "user",
-      text: input.text,
-      clientKey: input.clientKey,
-      sender: input.sender,
-      replyTo: null,
-      attachments: [],
-      delivery: "sent",
-      queuedMessageId: null,
-      messageSequence: 1,
-      intentSeq: null,
-      stateRange: null,
-      historyFor: null,
-      tasksHash: null,
-    })) as unknown as Rt["chatSend"];
-  return { rt, store, comments };
-}
-
-const work = { title: "Example", brief: "", kind: "other", where: { mode: "scratch" } } as const;
 const plain = (text: string) =>
   text.replace(/work-[\w-]+/g, "work-X").replace(/\(\d{4}-\d\d-\d\d \d\d:\d\d UTC\)/g, "(TIME)");
 /** The brief up to its technical footer. */
 const top = (text: string) => plain(text).split("\n---\n")[0];
 
 test("the user's own agent gives its worker the same texts as before (D-106)", async () => {
-  const { rt, store, comments } = await world();
+  const { rt, store, comments } = await handoffWorld();
   await store.append(A, { kind: "agent", text: `Earlier table ${"x".repeat(60)}` });
   await userTurn(store, A, "Do items 2 and 3.");
   const bare = await startTask(rt, A, { ...work, brief: "Take item 2." });
@@ -177,14 +122,7 @@ const WORDS = "Do items 2 and 3, nothing public.";
 const asked = (request: string, opts = { words: true, letter: false }) =>
   assignmentBlock("SANDBOX A", request, opts);
 const said = (words = WORDS) => `${USER_SOURCE_HEADING}\n${fence(words, true)}`;
-type World = Awaited<ReturnType<typeof world>>;
-
-/** The asked agent's turn on the newest request it got. */
-function receive({ store }: World, slug = B): UserEntry {
-  const entry = store.view(slug).at(-1) as UserEntry;
-  store.require(slug).agent.frontDesk.turnEntryId = entry.id;
-  return entry;
-}
+type World = Awaited<ReturnType<typeof handoffWorld>>;
 
 /** A finished work of A, started in its running turn. */
 async function finished({ rt, store }: World, text: string): Promise<Task> {
@@ -204,7 +142,7 @@ const fileIn = async (text: string) => {
 };
 
 test("a passed result brings the turn's words for meaning only; a hand-off brings its own work's", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const { rt, store } = w;
   const first = await userTurn(store, A, WORDS);
   const done = await finished(w, "Item 2 costs 40.");
@@ -224,7 +162,7 @@ test("a passed result brings the turn's words for meaning only; a hand-off bring
 });
 
 test("a repeat that passes a result keeps it out of the assignment", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   await userTurn(w.store, A, WORDS);
   const done = await finished(w, "Item 2 costs 40.");
   await ask(w.rt, A, { agent: B, card: CARD, request: "First part.", about: done.ref });
@@ -238,7 +176,7 @@ test("a repeat that passes a result keeps it out of the assignment", async () =>
 });
 
 test("between agents the assignment leads and the user's words follow, in message, comment and brief", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const { rt, store, comments } = w;
   await userTurn(store, A, WORDS);
   const work1 = await finished(w, "Item 2 costs 40.");
@@ -266,7 +204,7 @@ test("a letter keeps the assignment; a word found only in the previous reply doe
     ["Table.", "Draft a reply to this letter. Hola, puedes venir?"],
     ["Here is the draft of the letter.", "Yes: the second one."],
   ] as const) {
-    const w = await world();
+    const w = await handoffWorld();
     await w.store.append(A, { kind: "agent", text: shown });
     await userTurn(w.store, A, words);
     await ask(w.rt, A, { agent: B, card: CARD, request: "Take item 2." });
@@ -283,7 +221,7 @@ test("a letter keeps the assignment; a word found only in the previous reply doe
 });
 
 test("a long previous reply keeps its last 2,000 characters and a file with the whole", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const shown = `START ${"a b ".repeat(5_000)}Which one: X or Y?`;
   await w.store.append(A, { kind: "agent", text: shown });
   await userTurn(w.store, A, WORDS);
@@ -299,7 +237,7 @@ test("a long previous reply keeps its last 2,000 characters and a file with the 
 });
 
 test("the assignment and a found result are never cut: too long for one text, they stand whole in a file", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   await userTurn(w.store, A, WORDS);
   const found = `FIRST ${"r".repeat(40_000)} LAST`;
   const done = await finished(w, found);
@@ -318,7 +256,7 @@ test("the assignment and a found result are never cut: too long for one text, th
 });
 
 test("a request with no words of the user says so and carries none", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const id = await userTurn(w.store, A, "Text from a command.");
   await w.store.patch(A, id, { sender: { kind: "cli" } });
   await ask(w.rt, A, { agent: B, card: CARD, request: "Take item 2." });
@@ -333,7 +271,7 @@ test("a request with no words of the user says so and carries none", async () =>
 });
 
 test("a result found for the same message is named once before a request leaves it out", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const { rt, store } = w;
   await userTurn(store, A, WORDS);
   const done = await finished(w, "Item 2 costs 40.");
@@ -363,7 +301,7 @@ test("a result found for the same message is named once before a request leaves 
 });
 
 test("one message of the user is the root of every request and work it leads to", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const { rt, store } = w;
   const events: MetricEvent[] = [];
   rt.metric = (_slug, e) => void events.push(e);
@@ -394,7 +332,7 @@ test("the shared sentences read the same in the skill, the worker's rules and th
   expect(skill).toContain(ANSWER_FROM_FACTS);
   expect(skill).toContain(WORDS_DECIDE);
   expect(WORKER_RULES).toContain(WORDS_DECIDE);
-  const w = await world();
+  const w = await handoffWorld();
   await userTurn(w.store, A, WORDS);
   await ask(w.rt, A, { agent: B, request: "Take item 2." });
   const { text, sender } = receive(w);
@@ -411,7 +349,7 @@ test("the shared sentences read the same in the skill, the worker's rules and th
 });
 
 test("a worker that cannot read this machine's files is sent to the card for what does not fit", async () => {
-  const w = await world();
+  const w = await handoffWorld();
   const parts = {
     lead: asked("Take item 2."),
     primary: said(),

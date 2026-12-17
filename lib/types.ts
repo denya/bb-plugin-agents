@@ -552,6 +552,8 @@ export interface Task {
   turn?: string | null;
   /** AGT-577: the user's message this work comes from, if any (lib/userRoot.ts). */
   userRoot?: UserRoot;
+  /** AGT-577: started, with a reason, beside running work on its card for the same message. */
+  overlap?: true;
   /** User entry behind the latest delivered instruction; null clears the opening quote. */
   tellTurn?: string | null;
   answer?: import("./oneAnswer.ts").AnswerLink;

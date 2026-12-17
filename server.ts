@@ -1120,7 +1120,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(200)
         .optional()
         .describe(
-          "One line on what this work serves, in the user's terms, e.g. «so the user can file a permit renewal before the 15th». The worker's brief shows it next to whose behalf the work runs on",
+          "One line on what this work serves, in the user's terms, e.g. «so the user can file a permit renewal before the 15th». Required when work on the same card for the same user message already goes on. The worker's brief shows it next to whose behalf the work runs on",
         ),
       matter: z
         .string()
@@ -1415,6 +1415,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "An urgent bug: may interrupt the other agent's running work, but only if you are its named delegate",
         ),
+      separate: z
+        .boolean()
+        .optional()
+        .describe(
+          "true with `why`: a part of its own, though another agent already works on this card for the same user message",
+        ),
+      why: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("With separate: one line on what the separate work is for"),
       userWords: z
         .string()
         .max(300)
