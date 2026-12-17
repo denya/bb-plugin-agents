@@ -99,6 +99,7 @@ import { plainLine } from "./plainLine.ts";
 import { loadProbes } from "./probes.ts";
 import { tellAsUserAnswer } from "./questionRoute.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
+import { fixedLimit } from "./reset.ts";
 import { isRoutedOpen, occurs, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
 import {
@@ -1000,6 +1001,113 @@ export async function startTask(
   return note ? { ...out, note: [out.note, note].filter(Boolean).join(" ") } : out;
 }
 
+/**
+ * AGT-574: the next work on a card goes on in this agent's newest finished
+ * thread for that card when nothing differs (place, kind, browser, model,
+ * asker), so its context is not read again. No matter is made and the thread
+ * stays hidden. Null: start a new thread, as for anything independent.
+ */
+async function continueOnCard(
+  rt: Runtime,
+  slug: string,
+  args: StartArgs,
+  ctx: HandoffContext,
+  card: string,
+): Promise<{ ref: string; state: string; note: string } | null> {
+  if (
+    args.separate ||
+    args.verify ||
+    args.avoid?.length ||
+    args.strictModel ||
+    args.section ||
+    args.answerOf ||
+    args.coversAnswer ||
+    args.independentAnswer ||
+    !matterApplies(args.kind, !!routineBornWake(rt, slug) || routineLineage(rt, slug))
+  )
+    return null;
+  const record = rt.store.require(slug);
+  const known = record.tasks.tasks
+    .filter((t) => cardOfTask(rt, slug, t) === card)
+    .reduce<Task | null>((a, t) => (a && a.createdAt > t.createdAt ? a : t), null);
+  const turn = record.agent.frontDesk.turnEntryId;
+  if (
+    !known?.threadId ||
+    !["done", "review", "failed"].includes(known.state) ||
+    known.kind !== args.kind ||
+    known.route ||
+    known.routine ||
+    known.fromRoutine ||
+    known.handoff ||
+    known.verify ||
+    known.chain ||
+    known.matter?.closedAt ||
+    known.pendingTell ||
+    known.reviewQueue?.length ||
+    !!known.computer !== !!args.computer ||
+    JSON.stringify(known.where) !== JSON.stringify(args.where) ||
+    known.exchange?.asker !== exchangeOfTurn(rt, slug)?.asker ||
+    (args.provider && args.provider !== known.provider) ||
+    (args.model && args.model !== known.model) ||
+    (turn && (known.turn === turn || known.tellTurn === turn))
+  )
+    return null;
+  // Another agent's request: for this very card, still open, and not the one that work answered.
+  const entry = turnEntry(rt, slug);
+  if (entry?.sender.kind === "agent" && !entry.sender.returnOf) {
+    const x = entry.sender.exchange;
+    const item = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id);
+    if (
+      known.exchange?.id === x.id ||
+      (item?.boardCard && item.boardCard !== card) ||
+      item?.resolvedAt !== undefined
+    )
+      return null;
+  }
+  const why = await successorReason(rt, known, args, {}, slug);
+  if (why && why !== "full") return null;
+  // The agent's workers run on another model by now: that thread has no cache to keep.
+  const next = await workerChoice(rt, slug, known).catch(() => null);
+  if (next?.provider !== known.provider || next.model !== known.model) return null;
+  try {
+    const out = await tellTask(rt, slug, {
+      ref: known.ref,
+      message: args.brief,
+      mode: "queue",
+      authorised: args.authorised,
+      attachments: args.attachments,
+      sources: args.sources,
+      wake: args.wake,
+      ...(args.chain ? { chain: true } : {}),
+      ...(args.computer ? { computer: true } : {}),
+      ...(why === "full" ? { compactFirst: true } : {}),
+      ...(args.reasoning ? { modelOverride: { reasoning: args.reasoning } } : {}),
+      matterUse: true,
+      cardUse: true,
+      context: ctx,
+      card,
+    });
+    return {
+      ref: known.ref,
+      state: out.state,
+      note: [
+        `Went on in the earlier work on ${card} (${known.ref}); pass separate: true for an independent opinion or parallel work.`,
+        out.note,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+  } catch (err) {
+    // BB refused the thread (no compaction, its workspace is gone): nothing was sent.
+    if (!(err instanceof CompactFailed) && !rejectedFollowup(err)) throw err;
+    await rt.store.appendLog(
+      slug,
+      `«${known.title}»: thread ${known.threadId} did not take the next work on ${card}: ${errMessage(err).slice(0, 200)}; new thread`,
+    );
+    return null;
+  }
+}
+
 async function startTaskInner(
   rt: Runtime,
   slug: string,
@@ -1158,6 +1266,10 @@ async function startTaskInner(
           .join(" "),
       };
     }
+  }
+  if (!key && boardCard) {
+    const went = await continueOnCard(rt, slug, args, ctx, boardCard);
+    if (went) return went;
   }
   // A follow-up on recent work goes to that work (agents_task_tell), not to a new worker.
   // Not in a turn for another agent or a routine: those may only change their own work.
@@ -1796,6 +1908,8 @@ async function tellTaskInner(
      * use's own; nothing granted for an earlier use carries over.
      */
     matterUse?: boolean | undefined;
+    /** AGT-574: the next work on the same card, with no matter (continueOnCard). */
+    cardUse?: boolean | undefined;
     /** AGT-557: why this work's thread stands in the user's BB list. */
     keep?: string | undefined;
     context?: HandoffContext | undefined;
@@ -2303,7 +2417,11 @@ async function tellTaskInner(
   grant();
   rememberTellTurn(task, delivery, tellTurn, priorTell);
   setChain();
-  rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
+  rt.metric(slug, {
+    kind: "reuse",
+    matter: !!task.matter || promote,
+    ...(args.cardUse ? { card: true } : {}),
+  });
   // AGT-557: its record and context stay; a second message shows nothing in BB's list.
   if (promote) promoteToMatter(task);
   rememberFollowup(task, followup);
@@ -3795,7 +3913,8 @@ export async function successorReason(
   if (typeof window === "number" && window > 0) size.window = window;
   // «Full» (compacted in place, AGT-339) against the worker's own window.
   if (typeof used === "number" && size.window) return used / size.window >= 0.8 ? "full" : null;
-  if (typeof used === "number") return used >= rt.settings.resetAtTokens ? "full" : null;
+  if (typeof used === "number")
+    return used >= fixedLimit(rt.settings.resetAtTokens) ? "full" : null;
   // BB gives no token count for this thread: a long-used one counts as full.
   return known.revision >= 12 ? "full" : null;
 }

@@ -286,8 +286,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     resetAtTokens: {
       type: "number",
       label: "Reset the front desk's context at (tokens)",
-      default: 128000,
-      experimental_schema: z.number().int().min(16_000).max(2_000_000),
+      description:
+        "0: automatic, at 35% of the model's window. Never before the chat has doubled its starting size.",
+      default: 0,
+      experimental_schema: z
+        .number()
+        .int()
+        .min(0)
+        .max(2_000_000)
+        .refine((n) => n === 0 || n >= 16_000, "0 (automatic) or at least 16000"),
     },
     chatTailEntries: {
       type: "number",
@@ -1105,7 +1112,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe(
-          "true when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
+          "true for an independent opinion or parallel work on a card this agent already worked on (without it such a start goes on in the earlier thread), and when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
         ),
       why: z
         .string()

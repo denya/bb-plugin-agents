@@ -21,7 +21,7 @@ type TokenMetric = { cost?: { currency: string; amount: number } };
 
 export type MetricEvent =
   | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean }
-  | { kind: "reuse"; matter: boolean }
+  | { kind: "reuse"; matter: boolean; card?: boolean }
   | { kind: "context"; usedTokens: number; window: number }
   | { kind: "silent"; wake: boolean }
   /** AGT-448: a wake reply that only retold a full result card, not published. */

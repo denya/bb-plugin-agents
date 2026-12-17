@@ -59,7 +59,7 @@ request, and a super delegate's request, count as the user's message here too
 | `workerPermissionMode` | `auto` |
 | `maxWorkers` | `1` |
 | `maxWorkersByAgent` | empty — per-agent overrides of `maxWorkers`: `slug=n`, comma-separated, n 1–10 (e.g. `lead=2,coder=3`) |
-| `resetAtTokens` | `128000` — the front desk starts a fresh context at this size |
+| `resetAtTokens` | `0` — the front desk starts a fresh context at 35% of the model's window; a number (16000 or more) replaces the 35%. Never before the chat has doubled its starting size |
 | `chatTailEntries` | `12` — recent messages given to a fresh context |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |

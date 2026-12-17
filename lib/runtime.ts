@@ -179,7 +179,7 @@ import {
 } from "./reply.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import { isLive as requestLive } from "./requestLife.ts";
-import { resetDecision } from "./reset.ts";
+import { resetDecision, resetLimit } from "./reset.ts";
 import { type ResultChecker, resultCheckLine, threadResultChecker } from "./resultCheck.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
 import {
@@ -1420,7 +1420,7 @@ export class Runtime {
         delegateLike && delegateOrigin(s.exchange) && superDelegatesOf(this, slug).includes(s.slug);
       const topicCheck = s.returnOf
         ? ""
-        : "First check the topic. If it is outside your own line, start no work. Use agents_ask to return it naming the listed agent whose topic fits, or use notMine: true with a short reason and no agent. Either closes the request. ";
+        : "First check the topic. If it is outside your own line, start no work. Use agents_ask to return it naming the listed agent whose topic fits, or use notMine: true with a short reason and no agent. Either closes the request. If the request, its source or its card already holds the facts, answer from them in this turn: a decision, a short SPEC, a yes or no. You may read the card. Start work only for a named missing fact, for changes to files, or where your own instructions require independent opinions; say in the brief what is already found, so nobody searches for it again. ";
       extra.push(
         superDelegate
           ? `Sender: the user's agent «${nameOf(s.slug)}», whom the user named your super delegate. ${topicCheck}Its request counts as the user's own message: do it without asking the user again, including changes to your own setup (routines, standing notes, your description, your model, threads) and any of your work; technical actions go in \`authorised\` (a check confirms each). Only a message to a real person, a payment, a public post, a form that commits the user or the user's private data going out still need the user's own yes.`
@@ -9131,8 +9131,17 @@ export class Runtime {
       if (fd.baselineTokens !== null && fd.threadId) {
         try {
           const ctx = await this.sdk.threads.context({ threadId: fd.threadId });
-          if (ctx.usage && fd.baselineTokens >= this.settings.resetAtTokens)
-            notes.push("the front desk starts above resetAtTokens; automatic resets are off");
+          if (
+            ctx.usage &&
+            resetLimit(
+              this.settings.resetAtTokens,
+              ctx.usage.modelContextWindow,
+              fd.baselineTokens,
+            ) === null
+          )
+            notes.push(
+              "the front desk's context has no room above its start; automatic resets are off and the model compacts it",
+            );
         } catch {
           // usage unknown; nothing to report
         }

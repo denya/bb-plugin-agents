@@ -22,7 +22,7 @@ export const testSettings: Settings = {
   workerPermissionMode: "auto",
   maxWorkers: 2,
   maxWorkersByAgent: "",
-  resetAtTokens: 128000,
+  resetAtTokens: 0,
   chatTailEntries: 12,
   notifyResults: false,
   notifyNeedsYou: false,

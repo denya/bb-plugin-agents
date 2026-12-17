@@ -315,7 +315,11 @@ export interface CardIo {
 let io: CardIo = {
   preview: readCardPreview,
   known: (k) => cardKnown(k),
-  comment: (k, b, a) => commentOnCard(k, b, a),
+  // Under `bun test` a test that sets no fake never writes to a real card.
+  comment: (k, b, a) =>
+    process.env.NODE_ENV === "test"
+      ? Promise.resolve({ ok: false, detail: "no real cards under test" })
+      : commentOnCard(k, b, a),
   comments: (k) => cardComments(k),
 };
 const defaultIo = io;

@@ -60,8 +60,9 @@ stays fast and cheap however long the topic lives.
    publishes; the rest of this rule is the front desk's instruction.
 5. **Small, rebuilt context.** The front desk's prompt (the seed) holds the
    agent's instructions, notes, working state and bindings, and never exceeds
-   32,000 characters. When the thread reaches `resetAtTokens` it starts fresh
-   with the seed and the last `chatTailEntries` messages.
+   32,000 characters. When the thread reaches 35% of the model's window (or
+   `resetAtTokens`, when set), and never before it has doubled its starting
+   size, it starts fresh with the seed and the last `chatTailEntries` messages.
 6. **Briefs a stranger could follow.** A worker sees only its brief: goal, done
    test, facts, paths, limits, the user's standing preferences that apply, and
    the outside actions the user authorised. Results come back in a fixed

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { fileLinks } from "./files.ts";
 import { chatNum, slugify } from "./ids.ts";
 import { pushBody } from "./push.ts";
-import { resetDecision } from "./reset.ts";
+import { fixedLimit, resetDecision, resetLimit } from "./reset.ts";
 import { Roles } from "./roles.ts";
 import { PUBLIC_ID_PATTERN, plainTaskMentions, scrub } from "./scrub.ts";
 import { buildSeed } from "./seed.ts";
@@ -198,32 +198,42 @@ describe("resetDecision", () => {
       baselineTokens: 60000,
     });
   });
-  test("clears at the absolute threshold after the turn minimum", () => {
-    expect(
-      resetDecision({ ...base, usage: u(130000), baselineTokens: 60000, turnsSinceReset: 3 })
-        .action,
-    ).toBe("none");
-    expect(
-      resetDecision({ ...base, usage: u(127999), baselineTokens: 60000, turnsSinceReset: 9 })
-        .action,
-    ).toBe("none");
-    expect(
-      resetDecision({ ...base, usage: u(128000), baselineTokens: 60000, turnsSinceReset: 4 })
-        .action,
-    ).toBe("clear");
-    expect(
+  test("AGT-574: resets at 35% of the window, never before twice the start, off above 80%", () => {
+    const at = (window: number, baselineTokens: number, usedTokens: number, resetAtTokens = 0) =>
       resetDecision({
-        ...base,
-        resetAtTokens: 256000,
-        usage: u(200000),
-        baselineTokens: 60000,
-        turnsSinceReset: 9,
-      }).action,
-    ).toBe("none");
+        manual: false,
+        resetAtTokens,
+        usage: { usedTokens, modelContextWindow: window },
+        baselineTokens,
+        turnsSinceReset: 4,
+      }).action;
+    for (const [window, start, limit, setting] of [
+      [1_000_000, 123_000, 350_000, 0],
+      [1_000_000, 132_000, 350_000, 0],
+      [828_000, 49_000, 289_800, 0],
+      [200_000, 45_000, 90_000, 0],
+      // A setting replaces the 35%, not the room above the start.
+      [1_000_000, 123_000, 246_000, 128_000],
+      [1_000_000, 60_000, 128_000, 128_000],
+      // BB tells no window.
+      [0, 45_000, 128_000, 0],
+      [0, 123_000, 246_000, 0],
+    ] as const) {
+      expect([window, start, at(window, start, limit - 1, setting)]).toEqual([
+        window,
+        start,
+        "none",
+      ]);
+      expect([window, start, at(window, start, limit, setting)]).toEqual([window, start, "clear"]);
+    }
+    // No room above the start: the model compacts its own context.
+    expect(at(200_000, 123_000, 199_000)).toBe("none");
+    expect(resetLimit(0, 200_000, 123_000)).toBeNull();
+    expect(fixedLimit(0)).toBe(128_000);
   });
-  test("a session that starts above the threshold is not reset over and over", () => {
+  test("no reset sooner than four turns after the previous one", () => {
     expect(
-      resetDecision({ ...base, usage: u(140000), baselineTokens: 130000, turnsSinceReset: 9 })
+      resetDecision({ ...base, usage: u(900_000), baselineTokens: 60_000, turnsSinceReset: 3 })
         .action,
     ).toBe("none");
   });
