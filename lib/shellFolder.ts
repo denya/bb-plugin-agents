@@ -114,16 +114,21 @@ export function inRoot(name: string, rest: string): boolean {
  * Names of the links this command makes itself; null when one is made and its name is not
  * known. A link made earlier is not visible here.
  */
-export function linksIn(command: string): ReadonlySet<string> | null {
+export function linksIn(
+  command: string,
+  values: (name: string) => string[] | null,
+): ReadonlySet<string> | null {
   const names = new Set<string>();
   if (/\bsymlink(Sync|_to)?\s*\(/.test(command)) return null;
   for (const m of command.matchAll(/(?:^|[^\w.-])ln\s+([^;&|\n)]*)/g)) {
     const words = (m[1] as string).split(/\s+/).map((w) => w.replace(/["'\\]/g, ""));
     if (!words.some((w) => /^(-[a-zA-Z]*s|--symbolic)/.test(w))) continue;
     for (const w of words.filter((x) => x && !x.startsWith("-"))) {
-      const name = w.replace(/(\/|\/\.)+$/, "").replace(/^.*\//, "");
-      if (!/^[\w@%+:,=.-]+$/.test(name)) return null;
-      names.add(name);
+      const end = (p: string) => p.replace(/(\/|\/\.)+$/, "").replace(/^.*\//, "");
+      const v = /^\$\{?(\w+)\}?$/.exec(end(w))?.[1];
+      const made = v ? values(v)?.map(end) : [end(w)];
+      if (!made?.every((x) => /^[\w@%+:,=.-]+$/.test(x))) return null;
+      for (const x of made) names.add(x);
     }
   }
   return names;

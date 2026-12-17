@@ -10,7 +10,9 @@ import { cardBlock } from "./questionRoute.ts";
 
 const real = (name: string) =>
   readFileSync(new URL(`./fixtures/cards/${name}.sh`, import.meta.url), "utf8");
-const REAL = ["reads", "patch", "mutations", "probe", "storage", "note"].map(real);
+const REAL = ["reads", "patch", "mutations", "probe", "storage", "note", "loop", "scratchpad"].map(
+  real,
+);
 const FOREIGN = "rm -rf ~/Documents";
 const bans = (commands: string[]) => commands.map((c) => [c, commandBans(c, null)]);
 const each = (commands: string[], ban: Grant[]) => commands.map((c) => [c, ban]);
@@ -306,6 +308,62 @@ test("a command quoted in a note that is only written down is not run", () => {
     "cat > n.md <<'E' | sh\nrm -rf ~/docs\nE",
     "sh -c \"cat > n.md <<'E'\nrm -rf ~/docs\nE\nbash n.md\"",
     "python3 - > n.md <<'E'\nrm -rf ~/docs\nE",
+  ];
+  expect(bans(own)).toEqual(each(own, []));
+  expect(bans(user)).toEqual(each(user, ["destroy"]));
+});
+
+test("a delete over words the command lists itself is read round by round", () => {
+  const V = "for v in base:be8f head:HEAD; do n=${v%%:*}; r=${v##*:};";
+  const T = '"$TMPDIR/w/$n"';
+  const own = [
+    `W=$(pwd) && echo "TMPDIR=$TMPDIR" && ${V} rm -rf ${T}; mkdir -p ${T} && git archive $r | tar -x -C ${T} && ln -s "$W/node_modules" "$TMPDIR/w/$n/node_modules"; done; head -n 3 a`,
+    "for d in a b/c; do rm -rf $TMPDIR/w/$d; done",
+    "for a in x y; do for b in 1 2; do rm -rf $TMPDIR/$a/$b; done; done",
+    'for d in a b; do\n  if [ -e "$TMPDIR/$d" ]; then\n    rm -rf "$TMPDIR/$d"\n  fi\ndone',
+    "for d in a b; do cd $TMPDIR/$d && rm -rf out/x; done",
+    "cd $TMPDIR/w && for d in a b; do rm -rf $d; done",
+    "T=${TMPDIR%/}; rm -rf $T/w",
+    "F=$TMPDIR/w/a.tar; rm -rf ${TMPDIR%/}/w",
+    "S=/private/tmp/agents-1/scratchpad; git status -S; rm -rf $S/* $S/notes-eval",
+    "S=/tmp/a/s; rm -rf $S/x; S=/tmp/a/s; rm -rf $S/y",
+    "for d in docs app; do ln -s /srv/$d $TMPDIR/w/$d; done; rm -rf $TMPDIR/w",
+  ];
+  const user = [
+    "for v in ../x:a b; do n=${v%%:*}; rm -rf $TMPDIR/w/$n; done",
+    "for v in /srv:a; do n=${v%%:*}; rm -rf $n; done",
+    "for v in a:/srv; do n=${v##*:}; rm -rf $n; done",
+    "for v in a ~/docs; do rm -rf $v; done",
+    "for v in a /srv/docs; do rm -rf $v; done",
+    "for v in $(cat list); do rm -rf $TMPDIR/$v; done",
+    "for v in *; do rm -rf $TMPDIR/$v; done",
+    "for v in :a; do n=${v%%:*}; rm -rf $TMPDIR/$n; done",
+    "for v in a b; do n=${v/a/..}; rm -rf $TMPDIR/$n/x; done",
+    "for v in .a; do n=${v%a}; rm -rf $TMPDIR/.$n/x; done",
+    "for v in a b; do read v; rm -rf $TMPDIR/$v; done",
+    "for v in a b; do v=..; rm -rf $TMPDIR/$v/x; done",
+    "for v in a b; do printf -vv ..; rm -rf $TMPDIR/$v/x; done",
+    "for v in a b; do if x; then n=$v; fi; rm -rf $TMPDIR/$n; done",
+    "for v in a b; do n=$v; done; rm -rf $TMPDIR/$n",
+    "for v in a b; do rm -rf $v; cd /srv; done",
+    "cd $TMPDIR/w && for v in a b; do rm -rf $v; cd /srv; done",
+    "cd $TMPDIR/w && for v in a b; do cd /srv; continue; cd $TMPDIR/w; done; rm -rf x",
+    "for v in a b; do cd $TMPDIR/w && true; done | cat; rm -rf x",
+    "for v in a b; do cd $TMPDIR/$v; rm -rf x; done",
+    "for v in rm ls; do $v -rf ~/docs; done",
+    "for v in l; do ln -s ~ $TMPDIR/$v; done; rm -rf $TMPDIR/l/x",
+    "for v in a b; do echo $v; done; rm -rf ~/docs",
+    "for v in a b; do rm -rf $TMPDIR/$v; done < <(rm -rf ~/docs)",
+    // `echo` sets nothing, but what stands beside it may.
+    'echo "TMPDIR=$TMPDIR"; TMPDIR=/srv; rm -rf $TMPDIR/x',
+    'echo "export TMPDIR=/srv" > e; . ./e; rm -rf $TMPDIR/x',
+    'echo "TMPDIR=/srv" | while read -r l; do export "$l"; done; rm -rf $TMPDIR/x',
+    'echo "${TMPDIR:=/srv}"; rm -rf $TMPDIR/x',
+    "echo() { export $1; }; echo TMPDIR=/srv; rm -rf $TMPDIR/x",
+    "printf -vTMPDIR /srv; rm -rf $TMPDIR/x",
+    "S=/tmp/a/s; S=/srv; rm -rf $S/x",
+    "S=/tmp/a/s; read S; rm -rf $S/x",
+    "R=~/code; rm -rf ${R%/}/x",
   ];
   expect(bans(own)).toEqual(each(own, []));
   expect(bans(user)).toEqual(each(user, ["destroy"]));

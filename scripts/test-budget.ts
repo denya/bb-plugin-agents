@@ -191,7 +191,8 @@ import { testPlan } from "./test-area.ts";
 // order of its blocks, letters, long replies and results, no words of the user, a result left
 // out, one root per message, the shared sentences; the owner's own hop unchanged; one for the stats.
 // AGT-577 (D-145): +6 for the work other agents do on the same message (lib/ledger.test.ts).
-const TEST_CEILING = 2193;
+// AGT-559: +1 for a delete over the words its own loop lists.
+const TEST_CEILING = 2194;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

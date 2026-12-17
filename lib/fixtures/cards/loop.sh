@@ -1,0 +1,1 @@
+W=$(pwd) && echo "TMPDIR=$TMPDIR" && for v in base:1a2b3c4 head:HEAD; do n=${v%%:*}; r=${v##*:}; rm -rf "$TMPDIR/abc77/$n"; mkdir -p "$TMPDIR/abc77/$n" && git archive $r | tar -x -C "$TMPDIR/abc77/$n" && ln -s "$W/node_modules" "$TMPDIR/abc77/$n/node_modules"; done; ls "$TMPDIR/abc77"; head -n 20 "$TMPDIR/abc77/head/package.json"

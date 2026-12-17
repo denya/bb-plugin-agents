@@ -51,13 +51,18 @@ const CODE_FILE =
 
 const unquote = (s: string) => s.replace(/^['"]|['"]$/g, "");
 
+/** `{src,a.json}`: each name in the braces is written out, with no pattern beside them. */
+const plainBraces = (part: string): boolean =>
+  /^[\w.-]*\{[\w-][\w.-]*(,[\w-][\w.-]*)*\}[\w.-]*$/.test(part) && !part.includes("..");
+
 /** `p` is the work's own folder or inside it (AGT-559); a `..` anywhere says no. */
 const inWork = (p: string, work: string | null): boolean =>
   !!work &&
   work.startsWith("/") &&
   !p.split("/").includes("..") &&
-  // `{..,x}` and `.*` can stand for the folder above.
-  !/[{}]|\/\.[*?[]/.test(p) &&
+  // `.*` can stand for the folder above, and so can braces that hold more than plain names.
+  !/\/\.[*?[]/.test(p) &&
+  p.split("/").every((x) => !/[{}]/.test(x) || plainBraces(x)) &&
   (p === work || p.startsWith(`${work}/`));
 
 /**
@@ -143,7 +148,30 @@ function segments(cmd: string): Segment[] {
 }
 
 /** `eval`, `source`, `.`: text becomes commands of this very shell. */
-const RUNS_TEXT = /\b(eval|source)\b|(^|[;&|\s])\.\s/;
+const RUNS_TEXT = /(?<![\w./-])(eval|source)(?![\w./-])|(^|[;&|\s])\.\s/;
+
+/** A value that is a plain word or path: nothing in it expands, hides or climbs. */
+function plainValue(value: string): boolean {
+  const root = rooted(value);
+  const path = root ? root.rest : value;
+  return (
+    (/^[\w@%+:,=./-]*[\w@%+:,=-]$/.test(path) || (!!root && !path)) &&
+    !path.split("/").includes("..")
+  );
+}
+
+/** `${name%%pattern}` and its kin, for a pattern of plain text, `*` and `?`; null when not known. */
+function trimmed(value: string, op: string, pattern: string): string | null {
+  if (!/^[\w@%+:,=./*?-]+$/.test(pattern)) return null;
+  const text = pattern.replace(/[+.]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  const whole = new RegExp(`^${text}$`);
+  const cuts = [...Array(value.length + 1).keys()];
+  // The longest cut for `%%` and `##`, the shortest for `%` and `#`.
+  const front = op.startsWith("#");
+  if (front === (op.length === 2)) cuts.reverse();
+  const at = cuts.find((i) => whole.test(front ? value.slice(0, i) : value.slice(i)));
+  return at === undefined ? value : front ? value.slice(at) : value.slice(0, at);
+}
 
 /**
  * The command without the heredocs given to another program: that program is a child and
@@ -164,6 +192,16 @@ function shellText(command: string, parts: Part[]): string {
   for (const d of texts.sort((a, b) => b.at - a.at))
     out = out.slice(0, d.at) + out.slice(d.at + d.body.length);
   return RUNS_TEXT.test(out) || runsText(parts) ? command : out;
+}
+
+/** The words `echo` prints to the screen: a name in them sets nothing. */
+function printedIn(list: Part[]): string[] {
+  return list.flatMap((p) => [
+    ...(launched(p.words.map((w) => w.t))[0] === "echo" && !isPipe(p.after)
+      ? p.words.map((w) => w.t)
+      : []),
+    ...(p.group ? printedIn(p.group.parts) : []),
+  ]);
 }
 
 /** Some part runs a text in this very shell, so what it sets is not on the page. */
@@ -197,13 +235,15 @@ class ShellVars {
     private readonly command: string,
     private readonly shell: string,
     given: ReadonlySet<string>,
+    /** What the command only prints: a name there is not set. */
+    private readonly printed: readonly string[] = [],
   ) {
     this.plain = !RUNS_TEXT.test(shell);
     this.roots = new Set([...given].filter((n) => this.writes(n) === 0));
   }
   /** What a subshell or a function sees: its own changes stay inside. */
   copy(): ShellVars {
-    const c = new ShellVars(this.command, this.shell, this.roots);
+    const c = new ShellVars(this.command, this.shell, this.roots, this.printed);
     c.vars = new Map(this.vars);
     c.plain = this.plain;
     return c;
@@ -212,10 +252,42 @@ class ShellVars {
   block(): void {
     this.plain = false;
   }
-  /** How often a name stands bare (not read as $NAME or ${NAME), or is set by `${NAME:=…}`. */
+  /** How often a name stands bare (not `$NAME`, `${NAME` or the option `-n`), or is set by `${NAME:=…}`. */
   private writes(name: string): number {
-    const bare = `(?<![\\w$])(?<!\\$\\{)${name}(?!\\w)|\\$\\{${name}:?=`;
-    return [...this.shell.matchAll(new RegExp(bare, "g"))].length;
+    const bare = `(?<![\\w$-])(?<!\\$\\{)${name}(?!\\w)|(?<=-)${name}=`;
+    const set = `|\\$\\{${name}:?=|-v${name}(?!\\w)`;
+    const count = (text: string, re: string) => [...text.matchAll(new RegExp(re, "g"))].length;
+    return count(this.shell, bare + set) - this.printed.reduce((n, t) => n + count(t, bare), 0);
+  }
+  /**
+   * One round of `for name in …`: `name` is `value`, and what the round sets is gone after
+   * it. False when the name may be something else.
+   */
+  round(name: string, value: string, run: () => void): void {
+    const { vars, plain } = this;
+    this.vars = new Map(vars).set(name, { value, chained: false });
+    run();
+    this.vars = vars;
+    this.plain = plain;
+  }
+  /** Set one time, or each time to the same plain value. */
+  private once(name: string): boolean {
+    return this.writes(name) === 1 || new Set(this.values(name)).size === 1;
+  }
+  /** The name is set by its loop only, so each round knows its value. */
+  loops(name: string): boolean {
+    return this.plain && this.writes(name) === 1;
+  }
+  /** Every value the command gives `name`, as plain words; null when one is not known. */
+  values(name: string): string[] | null {
+    const set = this.given(name, this.shell);
+    const words = set.split(/\s+/).map(unquote).filter(Boolean);
+    const times = [
+      ...this.shell.matchAll(new RegExp(`(?<![\\w$])${name}=|\\bfor\\s+${name}\\s+in\\b`, "g")),
+    ];
+    return words.length && times.length === this.writes(name) && words.every(plainValue)
+      ? words
+      : null;
   }
   /** Reads one command in order; true when it only sets variables. */
   step(part: Part, cwd: string | null): boolean {
@@ -236,36 +308,39 @@ class ShellVars {
     for (const m of sets) {
       const name = m?.[1] as string;
       this.vars.delete(name);
-      if (!this.plain || !runs || this.writes(name) !== 1) continue;
+      if (!this.plain || !runs || !this.once(name)) continue;
       const value = this.expand({ t: m?.[2] as string, lit: false }, cwd);
-      const root = rooted(value);
-      const path = root ? root.rest : value;
-      if (
-        (/^\/[\w@%+:,=./-]*[\w@%+:,=-]$/.test(path) || (root && !path)) &&
-        !path.split("/").includes("..")
-      )
-        this.vars.set(name, { value, chained: onSuccess(part.before) });
+      if (plainValue(value)) this.vars.set(name, { value, chained: onSuccess(part.before) });
     }
     return true;
   }
   /** Puts known values in; what is unknown stays a `$`, which no path check accepts. */
   expand(word: Word, cwd: string | null): string {
     if (word.lit) return word.t;
-    return word.t.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => {
-      const name = a ?? b ?? "";
-      if (ROOTS.has(name)) return this.roots.has(name) ? `$${name}` : `$(${name})`;
-      if (name === "PWD") return cwd && this.writes("PWD") === 0 ? cwd.replace(/\/+$/, "") : all;
-      return this.vars.get(name)?.value ?? all;
-    });
+    return word.t.replace(
+      /\$(?:\{(\w+)(?:(%%?|##?)([^{}$`]+))?\}|(\w+))/g,
+      (all, a?: string, op?: string, pattern?: string, b?: string) => {
+        const name = a ?? b ?? "";
+        if (ROOTS.has(name) && (!op || (op === "%" && pattern === "/")))
+          return this.roots.has(name) ? `$${name}` : `$(${name})`;
+        if (name === "PWD" && !op)
+          return cwd && this.writes("PWD") === 0 ? cwd.replace(/\/+$/, "") : all;
+        const value = this.vars.get(name)?.value;
+        if (value === undefined) return all;
+        if (!op) return value;
+        const left = rooted(value) ? null : trimmed(value, op, pattern ?? "");
+        return left && plainValue(left) ? left : all;
+      },
+    );
   }
   /** Everything the command ever gives `name` (`X=…`, `X=(…)`, `for X in …`), as text. */
-  given(name: string): string {
+  given(name: string, text = this.command): string {
     if (!/^\w+$/.test(name)) return "";
     const set = new RegExp(
       `(?<![\\w$])${name}=(\\([^)]*\\)|"[^"]*"|'[^']*'|[^\\s;|&)]*)|\\bfor\\s+${name}\\s+in\\s+([^;\\n]*)`,
       "g",
     );
-    return [...this.command.matchAll(set)].map((m) => m[1] ?? m[2] ?? "").join(" ");
+    return [...text.matchAll(set)].map((m) => m[1] ?? m[2] ?? "").join(" ");
   }
 }
 
@@ -499,8 +574,10 @@ class BanReader {
     private readonly sourced: boolean,
     /** Nothing in it can run a document it writes. */
     private readonly inert: boolean,
+    private readonly printed: readonly string[],
   ) {
-    const made = linksIn(command);
+    const seen = new ShellVars(command, shell, new Set());
+    const made = linksIn(command, (name) => seen.values(name));
     this.links = made && outer.links && new Set([...made, ...outer.links]);
     this.cdUnsure =
       /\b(alias|CDPATH)\b|\b(cd|pushd|popd|exit|command|builtin)\s*\(\s*\)|\bfunction\s+(cd|pushd|popd|exit|command|builtin)\b/.test(
@@ -518,7 +595,7 @@ class BanReader {
   place(cwd: string | null): Place {
     // What a sourced file sets is not seen: the storage's name may mean another folder.
     const roots = [...this.outer.roots].filter((n) => !this.sourced || n === "TMPDIR");
-    const vars = new ShellVars(this.command, this.shell, new Set(roots));
+    const vars = new ShellVars(this.command, this.shell, new Set(roots), this.printed);
     return { now: [{ cwd, own: this.ownDir(cwd) }], missed: [], vars, fn: null };
   }
 
@@ -543,8 +620,12 @@ class BanReader {
   walk(parts: Part[], at: Place, data = false, piped = false): void {
     const moves = new Moves();
     const inside = () => ({ ...at, missed: [], vars: at.vars.copy() });
+    let skip = 0;
     parts.forEach((part, i) => {
+      if (i < skip) return;
       Object.assign(at, moves.before(part, at));
+      skip = this.loop(parts, i, at, data, piped);
+      if (skip > i) return;
       // The second round of a loop starts where the first one ended.
       if (/^(for|while|until|select)$/.test(loopWord(part))) {
         const end = parts.map((p) => p.words[0]?.t).lastIndexOf("done");
@@ -579,14 +660,10 @@ class BanReader {
       if (g?.kind === "subshell") this.walk(g.parts, inside(), data, shell);
       if (g?.kind === "block") {
         at.vars.block();
-        const was = anyOf(at.now, at.missed);
-        const block: Place = { ...at, missed: [] };
-        this.walk(g.parts, block, data, shell);
-        at.now = block.now;
-        at.missed = anyOf(was, block.missed);
-        // In a pipe or in the background the block is a shell of its own.
-        const own = [part.before, part.after].every((op) => !isPipe(op) && !/^&(?!&)/.test(op));
-        if (!own || !inOrder(g.parts.at(-1)?.after ?? "")) at.now = anyOf(at.now, at.missed);
+        this.block(at, part.before, part.after, (place) => {
+          this.walk(g.parts, place, data, shell);
+          return g.parts.at(-1)?.after ?? "";
+        });
       }
       const cwd = this.cwd(at);
       if (at.vars.step(part, cwd)) return;
@@ -597,6 +674,70 @@ class BanReader {
         (to) => Object.assign(at, moves.moved(part, at, to)),
       );
     });
+  }
+
+  /** Commands that run in this shell as one: a `{ }` block, a loop. `run` gives the last operator. */
+  private block(at: Place, before: string, after: string, run: (place: Place) => string): void {
+    const was = anyOf(at.now, at.missed);
+    const place: Place = { ...at, missed: [] };
+    const last = run(place);
+    at.now = place.now;
+    at.missed = anyOf(was, place.missed);
+    // In a pipe or in the background it is a shell of its own.
+    const own = [before, after].every((op) => !isPipe(op) && !/^&(?!&)/.test(op));
+    if (!own || !inOrder(last)) at.now = anyOf(at.now, at.missed);
+  }
+
+  /** Rounds of loops read one by one so far. */
+  private rounds = 0;
+  /**
+   * `for v in a b; do …; done` over words that are all on the page is read round by round,
+   * as the shell runs it. Gives the index after its `done`, or 0 when it is no such loop.
+   */
+  private loop(parts: Part[], i: number, at: Place, data: boolean, piped: boolean): number {
+    const head = parts[i] as Part;
+    const [word, name, into, ...list] = head.words;
+    if (word?.t !== "for" || into?.t !== "in" || !name || !/^[A-Za-z_]\w*$/.test(name.t)) return 0;
+    let deep = 1;
+    let end = i + 1;
+    for (; end < parts.length; end++) {
+      const p = parts[end] as Part;
+      if (/^(for|while|until|select)$/.test(loopWord(p))) deep++;
+      if (p.words[0]?.t === "done" && --deep === 0) break;
+    }
+    const body = parts.slice(i + 1, end);
+    const first = body[0];
+    const done = parts[end];
+    const values = list.map((w) => at.vars.expand(w, this.cwd(at)));
+    if (
+      !first ||
+      !done ||
+      first.words[0]?.t !== "do" ||
+      !inOrder(head.after) ||
+      head.inner.length ||
+      done.words.length > 1 ||
+      !values.length ||
+      !values.every(plainValue) ||
+      !at.vars.loops(name.t) ||
+      this.rounds + values.length > 60 ||
+      skips(body)
+    )
+      return 0;
+    this.rounds += values.length;
+    const round = [{ ...first, before: "", words: first.words.slice(1) }, ...body.slice(1)];
+    this.block(at, head.before, done.after, (place) => {
+      for (const value of values)
+        place.vars.round(name.t, value, () => {
+          place.now = anyOf(place.now, place.missed);
+          place.missed = [];
+          this.walk(round, place, data, piped);
+        });
+      return "";
+    });
+    const shell = piped || this.feedsShell(parts, end);
+    for (const doc of done.heredocs) this.heredoc(doc, shell, at);
+    for (const inner of done.inner) this.walk(inner, { ...at, vars: at.vars.copy() }, data);
+    return end + 1;
   }
 
   /** The command `i` is, or is piped into, a shell that reads its input as commands. */
@@ -906,6 +1047,14 @@ class BanReader {
 const loopWord = (p: Part): string =>
   (/^(do|then|else)$/.test(p.words[0]?.t ?? "") ? p.words[1]?.t : p.words[0]?.t) ?? "";
 
+/** `break` or `continue` somewhere in a loop: a round may end early. */
+const skips = (list: Part[]): boolean =>
+  list.some(
+    (p) =>
+      /^(break|continue)$/.test(launched(p.words.map((w) => w.t))[0] ?? "") ||
+      (!!p.group && skips(p.group.parts)),
+  );
+
 /** The bans one shell command names, read from its structure. */
 export function commandBans(
   command: string,
@@ -925,6 +1074,9 @@ export function commandBans(
     outer,
     runsText(parts),
     !odd && depth === 0 && runsNoFile(parts),
+    odd || runsText(parts) || /\becho\s*\(\s*\)|\bfunction\s+echo\b|\balias\b/.test(command)
+      ? []
+      : printedIn(parts),
   );
   // SQL that removes a table's data, wherever it is written.
   if (
@@ -949,10 +1101,15 @@ export function commandBans(
  * folder or a full path elsewhere: those stay the user's.
  */
 export function needsFullPath(command: string, cwd: string | null, work: string | null): boolean {
+  // `cd "$TMPDIR" && rm -rf x`: with the name unset it is another folder.
+  const named = command.replace(
+    /\b(cd\s+)("?)\$(TMPDIR|\{TMPDIR\})\/?\2(?=\s*(&&|[;\n]))/g,
+    '$1"$TMPDIR/agents-unknown-folder"',
+  );
   return (
     !cwd &&
     commandBans(command, null, 0, work).includes("destroy") &&
-    commandBans(command, "/tmp/agents-unknown-folder", 0, work).length === 0
+    commandBans(named, "/tmp/agents-unknown-folder", 0, work).length === 0
   );
 }
 

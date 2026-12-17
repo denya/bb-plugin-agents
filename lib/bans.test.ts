@@ -286,6 +286,7 @@ test("AGT-559 a full path in the work folder, or a variable set to one, is the w
     `W=${WORK}; rm -rf $W/published; git clone -q https://example.com/x.git "$W/published" || exit 1`,
     `W=${WORK}\nR="\${W}/rel"\nrm -rf "$R/out"`,
     `cd ${WORK} && rm -rf agents`,
+    `W=${WORK}\nrm -rf ${WORK}/{target,src,ev.json} $W/{a,b}.tgz $W/x/{a,b}/y; ls -A $W`,
   ])
     expect([c, commandBans(c, null, 0, WORK)]).toEqual([c, []]);
 });
@@ -300,6 +301,15 @@ test("AGT-559 home, .., another task's folder, the shared root and paths outside
     "rm -rf /srv/ws/thr_a/*",
     "rm -rf /srv/docs/Clients",
     `rm -rf ${WORK}/{..,x}/other`,
+    `rm -rf ${WORK}/{a,.}./other`,
+    `rm -rf ${WORK}/{a,/srv/docs}`,
+    `rm -rf ${WORK}/{a,{.,b}.}/x`,
+    `rm -rf ${WORK}/{.,a}*/x`,
+    `rm -rf ${WORK}/{-..0}{-..0}/x`,
+    `rm -rf ${WORK}{,-other}/x`,
+    `D=..; rm -rf ${WORK}/{a,$D}/x`,
+    `ln -s /srv/docs ${WORK}/a; rm -rf ${WORK}/{a,b}/x`,
+    "ln -s /srv/docs $TMPDIR/a; rm -rf $TMPDIR/{a,b}/x",
     `cd ${WORK} && cd .. && rm -rf work-other`,
   ])
     expect([c, commandBans(c, null, 0, WORK)]).toEqual([c, ["destroy"]]);
@@ -336,6 +346,8 @@ test("AGT-559 only a relative path in an unknown folder is sent back for the ful
   expect(back("rm -rf agents; git clone -q /srv/code/repo agents; cd agents && ls")).toBe(true);
   expect(back("W=$PWD/work-20261216-134608-93y; rm -rf $W/published; cd $W/published")).toBe(true);
   expect(back("git reset --hard")).toBe(true);
+  expect(back("cd $TMPDIR && rm -rf mc && mkdir -p mc/root")).toBe(true);
+  expect(back('cd "$TMPDIR"; rm -rf ~/x')).toBe(false);
   expect(back("git -C /srv/code/repo reset --hard")).toBe(false);
   expect(back("rm -rf agents", "/srv/docs")).toBe(false);
   // A delete inside a loop or a condition is read too.
