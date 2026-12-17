@@ -356,7 +356,23 @@ const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const STATUS_HEADING = /^\s*\**STATUS:/i;
 const FILES_HEADING = /^\s*\**FILES:\**\s*$/i;
 const SOURCES_HEADING = /^\s*\**SOURCES:\**\s*$/i;
+/**
+ * The heading on a line of its own, or (AGT-556) with the first words of the
+ * section after it: «DETAILS: not checked». That form only in capitals and at
+ * the start of a line: «Details: {…}» of an approval and a sentence that names
+ * DETAILS: are the answer's own text.
+ */
 const DETAILS_HEADING = /^[ \t]*\**DETAILS:\**[ \t]*$/i;
+const DETAILS_INLINE = /^[ \t]*\**DETAILS:\**[ \t]+(?=\S)/;
+const detailsHeading = (line: string): boolean =>
+  DETAILS_HEADING.test(line) || DETAILS_INLINE.test(line);
+
+/** The section from its heading up to `end`, with what the heading's own line says. */
+function detailsFrom(lines: readonly string[], at: number, end?: number): string {
+  const head = lines[at] ?? "";
+  const own = DETAILS_HEADING.test(head) ? "" : head.replace(DETAILS_INLINE, "");
+  return [own, ...lines.slice(at + 1, end)].join("\n").trim();
+}
 
 /** Find the first line index outside Markdown code fences (` ``` ` or `~~~`) matching `test`. */
 function findUnfencedLine(
@@ -399,13 +415,10 @@ function blockLines(rest: readonly string[], at: number, end?: number): string[]
 /** Keep the marked technical section available without adding it to the answer. */
 export function splitResultDetails(text: string): { text: string; details?: string } {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const at = findUnfencedLine(lines, (l) => DETAILS_HEADING.test(l));
+  const at = findUnfencedLine(lines, detailsHeading);
   if (at < 0) return { text };
   const head = lines.slice(0, at).join("\n").trim();
-  const details = lines
-    .slice(at + 1)
-    .join("\n")
-    .trim();
+  const details = detailsFrom(lines, at);
   return { text: head, ...(details ? { details } : {}) };
 }
 
@@ -425,21 +438,13 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const rest = lines.slice(at + 1);
   const filesAt = findUnfencedLine(rest, (l) => FILES_HEADING.test(l));
   const sourcesAt = findUnfencedLine(rest, (l) => SOURCES_HEADING.test(l));
-  const detailsAt = findUnfencedLine(rest, (l) => DETAILS_HEADING.test(l));
+  const detailsAt = findUnfencedLine(rest, detailsHeading);
   const blocks = [filesAt, sourcesAt, detailsAt].filter((i) => i >= 0).sort((a, b) => a - b);
   const firstBlock = blocks[0];
   const detailsEnd = blocks.find((i) => i > detailsAt);
   const filesEnd = blocks.find((i) => i > filesAt);
   const sourcesEnd = blocks.find((i) => i > sourcesAt);
-  const details =
-    detailsAt < 0
-      ? ""
-      : cutResult(
-          rest
-            .slice(detailsAt + 1, detailsEnd)
-            .join("\n")
-            .trim(),
-        );
+  const details = detailsAt < 0 ? "" : cutResult(detailsFrom(rest, detailsAt, detailsEnd));
   const after = (firstBlock === undefined ? rest : rest.slice(0, firstBlock)).join("\n").trim();
   // AGT-208: a worker that wrote its text first and the STATUS line last
   // (Security's review, 02.12) meant that text, not an empty result.

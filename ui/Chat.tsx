@@ -1239,6 +1239,7 @@ function PeerLine({
   tagLabel,
   solo,
   summary,
+  whole,
   ts,
   starred,
   unread,
@@ -1259,6 +1260,8 @@ function PeerLine({
   /** AGT-556: the agent's own note: its name alone, no arrow to anyone. */
   solo?: boolean | undefined;
   summary: string;
+  /** AGT-556: a card pointer («AGT-1 · Changes needed») is never cut; the name gives way. */
+  whole?: boolean | undefined;
   ts: string;
   starred: boolean;
   unread?: boolean | undefined;
@@ -1287,7 +1290,7 @@ function PeerLine({
         {/* A phone-width chat drops this agent's own name, the avatar and the
             time, so the summary keeps room: "→ Juniper", "Juniper →". */}
         <span
-          className="max-w-[40%] shrink-0 truncate font-medium text-foreground/80"
+          className={`truncate font-medium text-foreground/80 ${whole ? "min-w-0" : "max-w-[40%] shrink-0"}`}
           title={solo ? other : outgoing ? `${self} → ${other}` : `${other} → ${self}`}
         >
           {solo ? (
@@ -1309,7 +1312,9 @@ function PeerLine({
             {tagLabel ?? FOLD_TAG[tag] ?? tag}
           </span>
         ) : null}
-        <span className="min-w-0 flex-1 truncate">{open ? "" : summary}</span>
+        <span className={whole ? "grow whitespace-nowrap shrink-0" : "min-w-0 flex-1 truncate"}>
+          {open ? "" : summary}
+        </span>
         {starred ? (
           <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
         ) : null}
@@ -3643,6 +3648,7 @@ export function AgentChat({
           }
           solo={note}
           summary={open ? "" : summary}
+          whole={!!pointer}
           ts={e.ts}
           starred={starred.has(`e:${e.id}`)}
           unread={open ? false : isUnread}

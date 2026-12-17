@@ -63,7 +63,7 @@ test("AGT-301: separates the answer, technical details, files and incoming-messa
   expect(oversized.details).toContain("The rest is in the work");
 });
 
-test("AGT-530: splitResultDetails is fence-aware and ignores empty or mid-line DETAILS:", () => {
+test("AGT-530: splitResultDetails is fence-aware and ignores empty or mid-sentence DETAILS:", () => {
   expect(splitResultDetails("Answer.\n\nDETAILS:\n- Checked Gmail")).toEqual({
     text: "Answer.",
     details: "- Checked Gmail",
@@ -81,8 +81,18 @@ test("AGT-530: splitResultDetails is fence-aware and ignores empty or mid-line D
   expect(splitResultDetails(tilde)).toEqual({ text: tilde });
   const vis = "Answer.\n```inline-vis\n<div>\nDETAILS:\n</div>\n```";
   expect(splitResultDetails(vis)).toEqual({ text: vis });
-  const inline = "See DETAILS: below\nDETAILS: inline text";
-  expect(splitResultDetails(inline)).toEqual({ text: inline });
+  // AGT-556: the section may start on the heading's own line, whoever wrote it.
+  expect(splitResultDetails("See DETAILS: below\nDETAILS: inline text\nmore")).toEqual({
+    text: "See DETAILS: below",
+    details: "inline text\nmore",
+  });
+  expect(splitResultDetails("Answer.\n\n**DETAILS:** `bun test` ran.")).toEqual({
+    text: "Answer.",
+    details: "`bun test` ran.",
+  });
+  // An approval's own facts and a sentence about the section stay in the answer.
+  for (const own of ['Allow?\nDetails: {"network":true}', "Notes go under `DETAILS:` (or out)."])
+    expect(splitResultDetails(own)).toEqual({ text: own });
   const both = "Answer.\n```\nDETAILS:\ninside\n```\n\nDETAILS:\nreal check";
   expect(splitResultDetails(both)).toEqual({
     text: "Answer.\n```\nDETAILS:\ninside\n```",
@@ -105,6 +115,15 @@ test("AGT-530: parseEnvelope ignores fenced DETAILS: and handles any block order
   expect(reordered.files).toEqual(["/tmp/b.md"]);
   expect(reordered.sources).toEqual(["gmail|1"]);
   expect(reordered.details).toBe("- Query ran");
+
+  const inline = parseEnvelope(
+    "STATUS: done\nSummary.\nDETAILS: Query ran.\nTwice.\nFILES:\n/c.md",
+  );
+  expect([inline.text, inline.details, inline.files]).toEqual([
+    "Summary.",
+    "Query ran.\nTwice.",
+    ["/c.md"],
+  ]);
 });
 
 test("credit failures are normalized before either role sees a successful turn", () => {
