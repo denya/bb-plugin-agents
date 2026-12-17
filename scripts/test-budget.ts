@@ -186,7 +186,8 @@ import { testPlan } from "./test-area.ts";
 // the first and the closing one, a return under the answer that carries it), the reset by the
 // window and the chat's own start, card work that goes on in its thread, and the English guard.
 // AGT-576: +2 for a whole report before a late provider error (lib/workerReportedEnd.test.ts).
-const TEST_CEILING = 2169;
+// AGT-578: +2 for a mail without Gmail's preview: a failed read, and a queue that waits and then wakes.
+const TEST_CEILING = 2171;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

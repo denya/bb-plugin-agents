@@ -1441,6 +1441,51 @@ test("a confirmed Gmail run stays queued for reconsideration when the account ch
   }
 });
 
+test("AGT-578: a mail whose preview Gmail leaves out waits in the queue, then wakes the routine", async () => {
+  const w = await setup();
+  const original = probeIO.gws;
+  let preview: { snippet?: string } = {};
+  probeIO.gws = async (args) => {
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { historyId: "100", emailAddress: "case-box@example.invalid" } };
+    if (args.includes("history"))
+      return {
+        exit: 0,
+        json: {
+          historyId: "101",
+          history: [
+            { id: "101", messagesAdded: [{ message: { id: "abc999", labelIds: ["INBOX"] } }] },
+          ],
+        },
+      };
+    const headers = [{ name: "Subject", value: "Re: 15 min call" }];
+    return { exit: 0, json: { id: "abc999", payload: { headers }, ...preview } };
+  };
+  const tick = async (n: number) => {
+    setSystemTime(new Date(T0 + n * MINUTE));
+    await sweepProbes(w.rt, T0 + n * MINUTE, true);
+  };
+  try {
+    await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "gmail" }]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+    await startProbeRuntime(w.rt);
+    await tick(5);
+    await tick(7);
+    const held = await w.probe();
+    expect(w.calls).toHaveLength(0);
+    expect(held.counters.classSkip ?? 0).toBe(0);
+    expect(held.queue?.map((item) => item.id)).toEqual(["gmail|abc999"]);
+    expect(held.last?.verdict?.why).toContain("no text preview");
+    preview = { snippet: "Here are the documents you asked for" };
+    await tick(12);
+    expect(w.calls[0]?.prompt).toContain("Here are the documents you asked for");
+    expect(w.runs()).toHaveLength(1);
+  } finally {
+    probeIO.gws = original;
+    setSystemTime();
+  }
+});
+
 test("AGT-426: Gmail ID match, [source N] in brief, reload pre-sweep, long/edited worker, and 4xx rollback", async () => {
   const w = await setup(true);
   const origGws = probeIO.gws;

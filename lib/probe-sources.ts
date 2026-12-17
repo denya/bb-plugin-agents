@@ -1253,8 +1253,11 @@ export function senderLabel(from: string): string {
 
 /**
  * AGT-354: Gmail From, Subject and Gmail's snippet of the given messages
- * («gmail|id»), through gws (metadata only, never a body). At most 10; the
- * caller keeps the classifier off for a bigger batch.
+ * («gmail|id»), through gws. At most 10; the caller keeps the classifier off
+ * for a bigger batch. Gmail leaves the snippet out of «metadata» and «minimal»
+ * (AGT-578), so this asks for «full» with a field mask: the body never leaves
+ * Google. No snippet in the answer is a failed read, not a mail to judge by its
+ * subject alone: the mail waits and the user hears of it.
  */
 export async function readGmailTexts(
   ids: readonly string[],
@@ -1271,13 +1274,10 @@ export async function readGmailTexts(
       "users",
       "messages",
       "get",
-      ...params({ id, format: "metadata", metadataHeaders: ["From", "Subject"] }),
+      ...params({ id, format: "full", fields: "id,internalDate,snippet,payload/headers" }),
     ]);
-    if (
-      (body.id !== undefined && body.id !== id) ||
-      (!body.payload && !body.snippet && !body.internalDate)
-    )
-      throw new GmailProbeError("transient", "Incomplete Gmail message metadata");
+    if ((body.id !== undefined && body.id !== id) || typeof body.snippet !== "string")
+      throw new GmailProbeError("transient", "Gmail gave no text preview of a message");
     const headers = Array.isArray(obj(body.payload).headers)
       ? (obj(body.payload).headers as unknown[]).map(obj)
       : [];
@@ -1285,7 +1285,7 @@ export async function readGmailTexts(
       String(headers.find((x) => String(x.name ?? "").toLowerCase() === n)?.value ?? "");
     const ms = Number(body.internalDate ?? 0);
     const subject = h("subject").slice(0, 200);
-    const snippet = String(body.snippet ?? "").slice(0, TEXT_MAX);
+    const snippet = body.snippet.slice(0, TEXT_MAX);
     out.push({
       id: `gmail|${id}`,
       chat: "Gmail",

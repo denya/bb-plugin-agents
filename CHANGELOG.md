@@ -15,6 +15,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 ## Unreleased
 
+- **Mail probes read the mail again.** Gmail stopped giving its text preview in the form the probes asked for, so the classifier judged a mail by its sender and subject alone and passed over people's replies. The preview is back, still without the body. When Gmail gives none, the mail waits in the queue and you get a notice, instead of a silent skip (AGT-578).
 - **A clean chat.** Your messages and the agent's answers stay in view. Everything else (messages between agents, results of work an agent asked for, notes, card pointers, status lines) folds into one line, «Activity · N», that opens in place. What waits on you and what failed for you never folds (AGT-556).
 - **You see every answer at once.** What an agent writes to you is a message as soon as it writes it, also while another agent or a worker still works on your request. When it passes your request on, the chat says who has it; when the work comes back, you get a new message, and an earlier one is never rewritten. A phone push comes for the first answer and for the one that closes the request. Answers that earlier versions hid in «Activity» show again (AGT-574).
 - **The plugin speaks English.** Labels, buttons, notices and pushes are English in every chat. Agents still answer in your language (AGT-574).

@@ -78,7 +78,7 @@ test("Telegram texts: more than 30 ids are read in chunks", async () => {
   expect(rows).toHaveLength(75);
 });
 
-test("Gmail texts: From, Subject and snippet only, through metadata; no mailbox names; at most 10", async () => {
+test("Gmail texts: From, Subject and snippet only, never a body; no mailbox names; at most 10", async () => {
   const asked: string[][] = [];
   const run: GwsRunner = async (args) => {
     asked.push(args);
@@ -109,9 +109,12 @@ test("Gmail texts: From, Subject and snippet only, through metadata; no mailbox 
     ["gmail|abc123", "Bank Example", "Subject: Bill. Your bill of 42 EUR is due"],
     ["gmail|def456", "someone at shop.example.com", "Subject: Bill. Your bill of 42 EUR is due"],
   ]);
-  expect(asked.every((a) => a.includes("get") && a.join(" ").includes('"format":"metadata"'))).toBe(
-    true,
-  );
+  // AGT-578: Gmail leaves the snippet out of «metadata». The field mask keeps the body at Google.
+  for (const args of asked)
+    expect(JSON.parse(args[args.indexOf("--params") + 1] as string)).toMatchObject({
+      format: "full",
+      fields: "id,internalDate,snippet,payload/headers",
+    });
   await expect(
     readGmailTexts(
       Array.from(
@@ -122,4 +125,19 @@ test("Gmail texts: From, Subject and snippet only, through metadata; no mailbox 
     ),
   ).rejects.toThrow();
   expect(senderLabel("x@y.example.org")).toBe("someone at y.example.org");
+});
+
+test("AGT-578: a Gmail answer without a snippet is a failed read; an empty snippet is a mail", async () => {
+  const read = (snippet?: string) =>
+    readGmailTexts(["gmail|abc123"], async () => ({
+      exit: 0,
+      json: {
+        id: "abc123",
+        internalDate: "1764496800000",
+        payload: { headers: [{ name: "Subject", value: "Re: 15 min call" }] },
+        ...(snippet === undefined ? {} : { snippet }),
+      },
+    }));
+  await expect(read()).rejects.toMatchObject({ kind: "transient" });
+  expect((await read(""))[0]?.text).toBe("Subject: Re: 15 min call.");
 });
