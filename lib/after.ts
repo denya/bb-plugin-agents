@@ -1,12 +1,10 @@
 // AGT-577 (D-146): work or a request that starts when other work ends. The mark names
 // an object that exists already and is set at the start only, so there are no cycles.
 // The end is read from the records each time, so a restart changes nothing.
-import { readFile } from "node:fs/promises";
 import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
-import { isHandoffPointer } from "./store.ts";
 import type { ExchangeItem, Task } from "./types.ts";
 
 /** Works and requests of one agent that may wait at once; they take no place in its queue. */
@@ -51,18 +49,24 @@ export type End =
 
 const GONE = { ended: "no longer in the list", mark: "gone" };
 
-/** A long result is kept as a pointer to its file: the words are read from there. */
-async function wholeText(text: string): Promise<string> {
-  const path = isHandoffPointer(text.trim()) ? text.trim().replace(/^[^:]+: /, "") : null;
-  return path ? await readFile(path, "utf8").catch(() => text) : text;
-}
+/** The narrowest of several origins: what joins a routine's words is a routine's. */
+export const narrowest = (...origins: (string | undefined)[]) =>
+  (["routine", "thread", "say"] as const).find((o) => origins.includes(o));
 
-const dirtyOf = (from: { origin?: string | undefined; tainted?: boolean | undefined }) => {
-  const origin = (["say", "thread", "routine"] as const).find((o) => o === from.origin);
-  return from.tainted || origin ? { dirty: { origin: origin ?? ("agent" as const) } } : {};
+type From = { origin?: string | undefined; tainted?: boolean | undefined };
+const dirtyOf = (...from: From[]) => {
+  const origin = narrowest(...from.map((f) => f.origin));
+  return origin || from.some((f) => f.tainted)
+    ? { dirty: { origin: origin ?? ("agent" as const) } }
+    : {};
 };
 
-async function endOfWork(t: Task | undefined, after: Pick<After, "told" | "ended">): Promise<End> {
+async function endOfWork(
+  rt: Runtime,
+  slug: string,
+  t: Task | undefined,
+  after: Pick<After, "told" | "ended">,
+): Promise<End> {
   // The same end, told already: closing or pruning it afterwards is no new one.
   const told = !!after.told && (!t || (t.state === "closed" && after.told === `${t.revision}`));
   if (told) return { ended: after.ended ?? "ended", mark: after.told ?? "" };
@@ -74,11 +78,8 @@ async function endOfWork(t: Task | undefined, after: Pick<After, "told" | "ended
   const good = !!t.result && t.result.status !== "failed";
   if (t.state === "done" || t.state === "review" || (t.state === "closed" && good && text))
     return {
-      result: text ? await wholeText(text) : "It ended with no text.",
-      ...dirtyOf({
-        origin: t.startOrigin ?? t.exchange?.origin,
-        tainted: t.startTainted || t.exchange?.tainted,
-      }),
+      result: text ? await rt.store.readHandoff([slug], text) : "It ended with no text.",
+      ...dirtyOf({ origin: t.startOrigin, tainted: t.startTainted }, t.exchange ?? {}),
     };
   if (["failed", "stopped", "closed"].includes(t.state))
     return { ended: t.state, mark: `${t.revision}` };
@@ -98,7 +99,10 @@ async function endOfRequest(rt: Runtime, slug: string, i: ExchangeItem | undefin
   const take = results.length ? results : good.slice(-1);
   const texts = await Promise.all(
     take.map(async (r) => {
-      const text = await wholeText(await rt.store.readReplyText(slug, r).catch(() => r.text));
+      const text = await rt.store.readHandoff(
+        [slug, r.from],
+        await rt.store.readReplyText(slug, r).catch(() => r.text),
+      );
       return take.length > 1 && r.title ? `«${r.title}»:\n${text.trim()}` : text.trim();
     }),
   );
@@ -107,10 +111,9 @@ async function endOfRequest(rt: Runtime, slug: string, i: ExchangeItem | undefin
     texts.unshift(
       `${missing} more result(s) of this request are not here; ask for them if needed.`,
     );
-  const bad = take.find((r) => r.tainted) ?? take.find((r) => "dirty" in dirtyOf(r));
   return {
     result: texts.join("\n\n").trim() || "It was read and closed with no reply text.",
-    ...dirtyOf(bad ?? { tainted: i.tainted, origin: i.origin }),
+    ...dirtyOf(i, ...take),
   };
 }
 
@@ -123,7 +126,7 @@ export const endOf = async (
   after: Pick<After, "ref" | "told" | "ended">,
 ): Promise<End> =>
   after.ref.startsWith("t_")
-    ? endOfWork(rt.store.task(slug, after.ref) ?? undefined, after)
+    ? endOfWork(rt, slug, rt.store.task(slug, after.ref) ?? undefined, after)
     : endOfRequest(rt, slug, requestOf(rt, slug, after.ref));
 
 /**
@@ -205,8 +208,8 @@ export async function giveResult(
   task.brief = `${task.brief}\n\n${await resultOf(rt, slug, after, end.result, fileRef(rt, task))}`;
   if (!end.dirty) return;
   task.startTainted = true;
-  const { origin } = end.dirty;
-  if (origin && origin !== "agent") task.startOrigin ??= origin;
+  const origin = narrowest(task.startOrigin, end.dirty.origin);
+  if (origin) task.startOrigin = origin;
 }
 
 /**

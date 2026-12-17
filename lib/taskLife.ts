@@ -128,6 +128,7 @@ export function reviveForFollowup(task: Task, now = Date.now()): Effects {
   task.needsYou = null;
   delete task.stoppedFor;
   delete task.stoppedBy;
+  delete task.cancelled;
   task.revision += 1;
   task.startedAt = nowIso(now);
   return none;
@@ -138,6 +139,7 @@ export function requeue(task: Task): Effects {
   task.revision += 1;
   task.state = "queued";
   delete task.after;
+  delete task.cancelled;
   task.result = null;
   return { ...none, drain: true };
 }

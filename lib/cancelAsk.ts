@@ -8,8 +8,8 @@ import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { closeTask, stopTask } from "./tasks.ts";
-import type { ExchangeItem, Task, UserEntry } from "./types.ts";
-import { sameRoot } from "./userRoot.ts";
+import type { ExchangeItem, Task } from "./types.ts";
+import { rootOfRun, sameRoot } from "./userRoot.ts";
 
 const IN_WORK: readonly Task["state"][] = ["queued", "starting", "running", "needs_you"];
 const short = (text: string, max = 80) => {
@@ -38,12 +38,16 @@ export async function cancelAsk(
   const reason = short(why, 300);
   const first = await rt.store.run(
     from,
-    async (): Promise<{ refused: string } | { item: ExchangeItem; sent: boolean }> => {
+    async (): Promise<
+      { refused: string } | { item: ExchangeItem; sent: boolean; again?: boolean }
+    > => {
       const item = rt.store
         .require(from)
         .exchanges.items.find((i) => i.id === id.trim() && !i.forTask);
       if (!item) return { refused: "No request of yours by that id; agents_ask returned it." };
-      if (!isLive(item))
+      // Again after a stop that did not come through: the work is looked at once more.
+      const again = item.resolution === "withdrawn";
+      if (!isLive(item) && !again)
         return {
           refused: `That request has already ended (${item.resolution ?? "closed"}): there is nothing to cancel.`,
         };
@@ -52,12 +56,19 @@ export async function cancelAsk(
       if (
         x &&
         x.asker !== from &&
-        !item.chain.includes(x.asker) &&
+        // The chain ends with the one that was asked: that one is not its asker.
+        !item.chain.slice(0, -1).includes(x.asker) &&
         delegateWorkOfTurn(rt, from) === null
       )
         return {
           refused: `Not cancelled: that request was not made for «${nameOf(rt, x.asker)}», and only the user or the one it was made for takes it back.`,
         };
+      if (x?.asker === from && x.id !== item.id && !sameRoot(rootOfRun(rt, from), item.userRoot))
+        return {
+          refused:
+            "Not cancelled: this turn brings another agent's answer to something else. Take the request back in a turn for the same message of the user.",
+        };
+      if (again) return { item, sent: true, again };
       const sent = !item.deferred;
       await applyEvent(rt, from, item.id, { type: "withdraw" });
       const now = rt.store.require(from).exchanges.items.find((i) => i.id === item.id);
@@ -72,7 +83,7 @@ export async function cancelAsk(
   if ("refused" in first) return first;
   const { item, sent } = first;
   const to = nameOf(rt, item.to);
-  if (item.boardCard)
+  if (item.boardCard && !first.again)
     await cardIo()
       .comment(
         item.boardCard,
@@ -130,44 +141,82 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
         text: `«${by}» took this request back before you read it. There is nothing to do: reply [[silent]].`,
       });
   const done: string[] = [];
+  const usersTurn = (id: string | null | undefined) =>
+    !!id && entries.some((e) => e.id === id && e.kind === "user" && e.sender.kind === "user");
   for (const t of record.tasks.tasks) {
+    const title = `«${short(t.title)}»`;
     if (t.reviewQueue?.some((p) => p.instruction?.review?.id === item.id)) {
       t.reviewQueue = t.reviewQueue.filter((p) => p.instruction?.review?.id !== item.id);
       await rt.store.saveTasks(to);
-      done.push(`a review in «${short(t.title)}» was taken off the queue`);
+      done.push(`a review in ${title} was taken off the queue`);
     }
-    if (t.exchange?.id !== item.id || t.exchange.asker !== from) continue;
-    const title = `«${short(t.title)}»`;
+    const own = t.exchange?.id === item.id && t.exchange.asker === from;
+    const held = t.pendingTell;
+    const heldUser = !!held?.ownerContinuation || usersTurn(held?.instruction?.turn);
+    const heldFor = held?.instruction?.review ?? held?.instruction?.exchange;
+    // Left there, it would start the work again as soon as a place frees.
+    const dropHeld = async () => {
+      if (!held || heldUser || held.submitted) return;
+      t.pendingTell = null;
+      await rt.store.saveTasks(to);
+      await rt.append(to, {
+        kind: "notice",
+        level: "info",
+        text: `A held follow-up to ${title} was not sent («${by}» took its request back). ${await rt.store.handoffText(to, held.text, 2_000, t.ref)}`,
+        eventKey: `held-lost:${t.ref}:${held.at}`,
+      });
+    };
+    if (!own) {
+      if (heldFor?.id !== item.id) continue;
+      await dropHeld();
+      if (!t.pendingTell) done.push(`a follow-up that waited for ${title} will not be sent`);
+      continue;
+    }
     if (!IN_WORK.includes(t.state)) {
+      await dropHeld();
       if (t.state === "done" || t.state === "review") done.push(`${title} had already finished`);
       continue;
     }
-    const told = t.tellTurn
-      ? entries.find((e): e is UserEntry => e.id === t.tellTurn && e.kind === "user")
-      : undefined;
-    if (told?.sender.kind === "user") {
+    if (usersTurn(t.tellTurn) || heldUser) {
       done.push(`${title} goes on, because the user has written to it since`);
       continue;
     }
+    await dropHeld();
     const started = !!t.threadId || t.state !== "queued";
     const ran = t.startedAt ? Math.round((Date.now() - Date.parse(t.startedAt)) / 60_000) : 0;
     // The asker hears it from this very call, not as a failed result too.
     t.exchangeReturned = t.revision;
+    t.cancelled = true;
     try {
-      // Idle with a question it has nothing to stop: it is closed.
-      const idle = t.state === "needs_you" && !t.needsYou?.interactionId;
-      const out = idle ? await closeTask(rt, to, t.ref) : await stopTask(rt, to, t.ref);
-      if (IN_WORK.includes(out.state as Task["state"])) throw new Error("it is still starting");
+      // Work that only asks something in its text has no turn to stop: it is closed.
+      const asksOnly = t.state === "needs_you" && !t.needsYou?.interactionId;
+      if (asksOnly) await closeTask(rt, to, t.ref);
+      const { kept } = asksOnly
+        ? {}
+        : await stopTask(rt, to, t.ref, { keepOthersRows: true, waiting: true });
+      if (kept?.length)
+        done.push(`the user's own message waiting in ${title} was kept and still goes to it`);
+      if (t.state === "starting") {
+        done.push(`${title} was just being started; it is stopped as soon as it appears`);
+        continue;
+      }
+      delete t.cancelled;
+      await rt.store.saveTasks(to);
+      if (IN_WORK.includes(t.state)) throw new Error("it is still running");
+      const ended = t.state === "done" || t.state === "review";
       done.push(
-        started
-          ? `${title} was stopped after ${ran} min; what it had done so far stays in its place, ask «${nameOf(rt, to)}» if you need it`
-          : `${title} was taken off the queue and never started`,
+        ended
+          ? `${title} finished in the meantime; its result comes to you`
+          : started
+            ? `${title} was stopped after ${ran} min; what it had done so far stays in its place, ask «${nameOf(rt, to)}» if you need it`
+            : `${title} was taken off the queue and never started`,
       );
     } catch (err) {
       delete t.exchangeReturned;
+      delete t.cancelled;
       await rt.store.saveTasks(to);
       done.push(
-        `${title} could not be stopped (${short(err instanceof Error ? err.message : String(err), 120)})`,
+        `${title} could not be stopped (${short(err instanceof Error ? err.message : String(err), 120)}); cancel again to try once more`,
       );
     }
   }

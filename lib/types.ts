@@ -555,6 +555,8 @@ export interface Task {
   userRoot?: UserRoot;
   /** AGT-577: started, with a reason, beside running work on its card for the same message. */
   overlap?: true;
+  /** AGT-577: the request it was for was taken back; it does not start (lib/cancelAsk.ts). */
+  cancelled?: true;
   /** AGT-577 (D-146): queued until this one ends with a result (lib/after.ts). */
   after?: After;
   /** User entry behind the latest delivered instruction; null clears the opening quote. */

@@ -374,9 +374,10 @@ test("cancelled before the start: the work never starts and the asker sees it", 
   expect(await ask(w.rt, B, { agent: C, request: "Do it." })).toMatchObject({
     refused: expect.stringContaining("took this request back"),
   });
-  expect(await cancelAsk(w.rt, A, w.id, "Again.")).toMatchObject({
-    refused: expect.stringContaining("already ended"),
-  });
+  // Again: looked at once more, with no second comment.
+  const said = w.comments.length;
+  expect(await cancelAsk(w.rt, A, w.id, "Again.")).toMatchObject({ state: "cancelled" });
+  expect(w.comments).toHaveLength(said);
 });
 
 test("cancelled after the start: the work is stopped and the asker hears how far it got", async () => {
@@ -408,6 +409,12 @@ test("only the one it was made for takes a request back", async () => {
   const w = await asked("queued");
   expect(await cancelAsk(w.rt, B, w.id, "")).toMatchObject({
     refused: expect.stringContaining("No request of yours"),
+  });
+  // The one that was asked does not drop it through a request of its own either.
+  await ask(w.rt, B, { agent: A, request: "Drop the review." }, { direct: true });
+  receive(w, A);
+  expect(await cancelAsk(w.rt, A, w.id, "")).toMatchObject({
+    refused: expect.stringContaining("was not made for"),
   });
   // A request of C opens a turn at A: it cannot drop what the user asked A for.
   await ask(w.rt, C, { agent: A, request: "Drop the review." }, { direct: true });
@@ -444,4 +451,106 @@ test("cancelled while it asks, while it is unread, and after the user wrote to i
   await cancelAsk(unread.rt, A, id, "");
   const entry = unread.store.view(B).find((e) => e.kind === "user");
   expect(entry?.kind === "user" ? entry.text : "").toContain("before you read it");
+});
+
+const stoppable = (w: Awaited<ReturnType<typeof asked>>, fail = false) => {
+  const stops: string[] = [];
+  Object.assign(w.rt.sdk.threads, {
+    stop: async ({ threadId }: { threadId: string }) => {
+      if (fail) throw new Error("no turn");
+      stops.push(threadId);
+    },
+    wait: async () => ({}),
+    queuedMessages: {
+      list: async () => [{ id: "q1", content: [{ type: "text", text: "My words." }] }],
+      delete: async () => {
+        throw new Error("the user's message was deleted");
+      },
+    },
+  });
+  w.rt.processThread = (async () => undefined) as never;
+  return stops;
+};
+
+test("a cancelled work stays stopped from every state it may wait in", async () => {
+  // On a question card, and with a follow-up held for a free place.
+  const card = await asked("needs_you");
+  const stops = stoppable(card);
+  Object.assign(card.t, {
+    needsYou: { type: "question", text: "Which?", interactionId: "i1", since: "" },
+    pendingTell: { text: "Also the docs.", files: [], from: B, at: "2026-12-17T10:00:00.000Z" },
+  });
+  card.rt.settings.maxWorkers = 3;
+  expect(await cancelAsk(card.rt, A, card.id, "")).toMatchObject({
+    note: expect.stringContaining("the user's own message waiting in «Review» was kept"),
+  });
+  expect(stops).toEqual(["thr_b"]);
+  expect(card.t).toMatchObject({ state: "stopped", pendingTell: null });
+  expect(card.t.cancelled).toBeUndefined();
+  const notes = card.store.view(B).map((e) => (e.kind === "notice" ? e.text : ""));
+  expect(notes.join("\n")).toContain("Also the docs.");
+
+  // Queued again in its thread: a hand-over to another model.
+  const moved = await asked("queued");
+  stoppable(moved, true);
+  Object.assign(moved.t, { threadId: "thr_old", handover: { brief: "Go on." } });
+  moved.rt.settings.maxWorkers = 3;
+  await cancelAsk(moved.rt, A, moved.id, "");
+  await moved.rt.drain(B);
+  expect(moved.t).toMatchObject({ state: "stopped", handover: null });
+
+  // Its start is in doubt: it is stopped when the thread appears.
+  const doubt = await asked("starting");
+  const late = stoppable(doubt);
+  doubt.t.threadId = null;
+  expect(await cancelAsk(doubt.rt, A, doubt.id, "")).toMatchObject({
+    note: expect.stringContaining("stopped as soon as it appears"),
+  });
+  await doubt.rt.attachWorker(B, doubt.t, "thr_late");
+  for (let i = 0; i < 50 && doubt.t.state !== "stopped"; i++) await Bun.sleep(2);
+  expect(late).toEqual(["thr_late"]);
+  expect(doubt.t.state).toBe("stopped");
+  expect(doubt.store.require(B).exchanges.outbox ?? []).toHaveLength(0);
+});
+
+test("a follow-up held in other work for a cancelled request is not sent", async () => {
+  const w = await asked("queued");
+  const other = await startTask(w.rt, B, { ...work, title: "Other", separate: true });
+  const o = task(w, other.ref, B);
+  const x = w.t.exchange;
+  delete o.exchange;
+  Object.assign(o, {
+    state: "done",
+    threadId: "thr_o",
+    pendingTell: { text: "Review it.", files: [], from: A, at: "1", instruction: { exchange: x } },
+  });
+  expect(await cancelAsk(w.rt, A, w.id, "")).toMatchObject({
+    note: expect.stringContaining("a follow-up that waited for «Other» will not be sent"),
+  });
+  expect(o).toMatchObject({ state: "done", pendingTell: null });
+});
+
+test("a line that looks like a pointer reads no file; a routine's words stay a routine's", async () => {
+  const w = await chain();
+  const secret = `${w.root}/secret.txt`;
+  await Bun.write(secret, "SECRET");
+  end(w, w.x, "done", `Full text (6 characters): ${secret}`);
+  Object.assign(task(w, w.y), { startOrigin: "routine" });
+  task(w, w.x).startTainted = true;
+  await w.rt.drain(A);
+  expect(task(w, w.y).brief).toContain("Result of «X»");
+  expect(task(w, w.y).brief).not.toContain("SECRET");
+  expect(task(w, w.y).startOrigin).toBe("routine");
+  // The plugin's own pointer is read.
+  const long = await w.store.handoffText(A, "long words", 0, w.x);
+  expect(await w.store.readHandoff([A], long)).toBe("long words");
+  expect(await w.store.readHandoff([B], long)).toBe(long);
+
+  const r = await asks();
+  const held = r.item(r.second.id);
+  if (held) held.origin = "routine";
+  const first = r.item(r.first.id);
+  if (first) first.tainted = true;
+  await r.answer("Here.");
+  expect(r.item(r.second.id)).toMatchObject({ origin: "routine", tainted: true });
 });

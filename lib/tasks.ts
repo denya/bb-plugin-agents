@@ -3261,7 +3261,13 @@ export async function stopTask(
   rt: Runtime,
   slug: string,
   ref: string,
-  opts: { keepOthersRows?: boolean; keepQueue?: boolean; byUser?: boolean } = {},
+  opts: {
+    keepOthersRows?: boolean;
+    keepQueue?: boolean;
+    byUser?: boolean;
+    /** AGT-577: also work that waits in its thread: for an answer, or for a new start. */
+    waiting?: boolean;
+  } = {},
 ): Promise<{ state: string; kept?: string[] }> {
   const task = requireTask(rt, slug, ref);
   // A stop ends a standing order, also between its runs (lib/chain.ts).
@@ -3299,7 +3305,8 @@ export async function stopTask(
     await rt.drain(slug);
     return { state: "stopped" };
   }
-  if (!task.threadId || !isLive(task)) return { state: task.state };
+  const idle = opts.waiting && (task.state === "needs_you" || task.state === "queued");
+  if (!task.threadId || !(isLive(task) || idle)) return { state: task.state };
   const threadId = task.threadId;
   const revision = task.revision;
   const queued = opts.keepQueue
@@ -3323,8 +3330,10 @@ export async function stopTask(
   try {
     await rt.sdk.threads.stop({ threadId });
   } catch (err) {
-    if (httpStatus(err) !== 404) throw err;
-    gone = true;
+    const missing = httpStatus(err) === 404;
+    // Work that waits for a new start has no turn to stop in its old thread.
+    if (!missing && !(idle && task.state === "queued")) throw err;
+    gone = missing;
   }
   if (!gone) {
     try {
@@ -3341,7 +3350,13 @@ export async function stopTask(
     await rt.processThread(slug, threadId);
     if (task.revision !== revision) return { state: task.state };
   }
-  if (task.state === "running" || task.state === "starting" || task.state === "needs_you") {
+  if (
+    task.state === "running" ||
+    task.state === "starting" ||
+    task.state === "needs_you" ||
+    (idle && task.state === "queued")
+  ) {
+    if (idle) task.handover = null;
     stopLive(task);
     await rt.store.saveTasks(slug);
     await rt.append(slug, {

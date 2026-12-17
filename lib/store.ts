@@ -740,6 +740,27 @@ export class Store {
     return `Full text (${text.length} characters): ${path}`;
   }
 
+  /**
+   * The words behind a pointer this plugin wrote (handoffText) for one of `slugs`; any other
+   * text comes back as it is: a worker can write a line that looks like a pointer to any file.
+   */
+  async readHandoff(slugs: readonly string[], text: string): Promise<string> {
+    if (!isHandoffPointer(text.trim())) return text;
+    const path = text.trim().replace(/^[^:]+: /, "");
+    const ours = slugs.some((slug) => {
+      const dir = join(`${resolve(this.root)}-handoffs`, slug);
+      const name = path.slice(dir.length + 1);
+      return (
+        path === join(dir, name) && /^(?:exchanges|t_[a-z0-9_]+)\.[0-9a-f]{64}\.txt$/i.test(name)
+      );
+    });
+    if (!ours) return text;
+    return readFile(path, {
+      encoding: "utf8",
+      flag: constants.O_RDONLY | constants.O_NOFOLLOW,
+    }).catch(() => text);
+  }
+
   private async pruneHandoffs(dir: string, keepName: string): Promise<void> {
     const cutoff = Date.now() - 7 * 86_400_000;
     const maxFiles = 100;

@@ -221,6 +221,7 @@ import {
   revivable,
   revive,
   startFailed,
+  stopUnstarted,
 } from "./taskLife.ts";
 import { taskWords, workerText } from "./threadMessage.ts";
 import { Timers } from "./timers.ts";
@@ -7095,6 +7096,14 @@ export class Runtime {
   ): Promise<string | null> {
     await this.ensureContext();
     const record = this.store.require(slug);
+    // AGT-577: the request it was for was taken back while it waited.
+    if (task.cancelled) {
+      delete task.cancelled;
+      stopUnstarted(task);
+      await this.store.saveTasks(slug);
+      await this.taskEntry(slug, task, "stopped", `${task.ref}:${task.revision}:cancelled`);
+      return null;
+    }
     const fd = record.agent.frontDesk;
     const probe = task.routine?.probe ? task.routine : null;
     const validProbe = () => !probe || probeApprovalValid(this, slug, probe.id, null, task);
@@ -7735,6 +7744,14 @@ export class Runtime {
     );
     await this.store.saveTasks(slug);
     if (task.state === "running") await this.confirmReplacement(slug, task);
+    // AGT-577: its start was in doubt when the request it was for was taken back.
+    if (task.cancelled)
+      this.queue(slug, async () => {
+        const { stopTask } = await import("./tasks.ts");
+        await stopTask(this, slug, task.ref, { keepOthersRows: true });
+        delete task.cancelled;
+        await this.store.saveTasks(slug);
+      });
     // The card for a task that started directly was written by the start tool.
     this.signal(slug, "task");
   }

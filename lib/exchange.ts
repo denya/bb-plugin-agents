@@ -12,6 +12,7 @@ import {
   type Dirty,
   endOf,
   isHeldAsk,
+  narrowest,
   resultOf,
   waitFor,
   waitsForLine,
@@ -2328,7 +2329,7 @@ async function carryResult(
   // A result from a turn that read other text takes the approval off what carries it.
   if (end.dirty) {
     item.tainted = true;
-    item.origin = end.dirty.origin ?? "agent";
+    item.origin = narrowest(item.origin, end.dirty.origin) ?? "agent";
     if (send?.sender?.kind === "agent")
       Object.assign(send.sender.exchange, { tainted: true, origin: item.origin });
     const plain = (text: string) => text.replace(USER_SOURCE_HEADING, USER_REFERENCE_HEADING);
