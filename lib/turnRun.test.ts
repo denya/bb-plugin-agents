@@ -239,7 +239,7 @@ test("a request to another agent quotes every message of the turn as the user's 
     state: "sent",
   });
   const inOther = [...store.view("other")].reverse().find((e) => e.kind === "user") as UserEntry;
-  expect(inOther.text).toContain("«Ника подтвердила два заказа.\n\nТретий отменила.»");
+  expect(inOther.text).toContain("\nНика подтвердила два заказа.\n\nТретий отменила.\n");
   expect(inOther.sender.kind === "agent" ? inOther.sender.userSource?.text : null).toBe(
     "Ника подтвердила два заказа.\n\nТретий отменила.",
   );

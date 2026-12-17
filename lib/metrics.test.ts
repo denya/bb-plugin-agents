@@ -212,3 +212,28 @@ test("rotation keeps the active log if an archive name already points to it by s
   expect((await readFile(active, "utf8")).trim().split("\n")).toHaveLength(2);
   expect(await readStats(root, 40, feb)).toMatchObject({ lines: 2, broken: 0 });
 });
+
+test("AGT-577: the stats say how much work one message of the user leads to", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-metrics-"));
+  const warn = () => undefined;
+  const open = (root_?: string) =>
+    metric(root, "a", { kind: "request", ev: "open", ...(root_ ? { root: root_ } : {}) }, warn);
+  const start = (task: string, root_?: string) =>
+    metric(
+      root,
+      "a",
+      { kind: "start", role: "worker", task, ...(root_ ? { root: root_ } : {}) },
+      warn,
+    );
+  await start("t_1", "m_1");
+  // The same work started again on another model is one work.
+  await start("t_1", "m_1");
+  await open("m_1");
+  await start("t_2", "m_1");
+  await start("t_3", "m_2");
+  await open("x_1");
+  await start("t_4");
+  expect(statsText(await readStats(root))).toContain(
+    "Work per user message: 2 messages started work; works and requests per message: median 2, max 3; 1 with three or more. With no user message recorded: 2.",
+  );
+});

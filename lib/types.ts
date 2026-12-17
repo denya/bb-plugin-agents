@@ -550,6 +550,8 @@ export interface Task {
   questionsRouted?: number;
   /** The front-desk turn (user entry id or wake key) that started it. */
   turn?: string | null;
+  /** AGT-577: the user's message this work comes from, if any (lib/userRoot.ts). */
+  userRoot?: UserRoot;
   /** User entry behind the latest delivered instruction; null clears the opening quote. */
   tellTurn?: string | null;
   answer?: import("./oneAnswer.ts").AnswerLink;
@@ -1303,11 +1305,23 @@ export interface ExchangeRef {
 }
 
 /**
+ * AGT-577 (D-144): the user's message (agent whose chat, entry) a work or a request
+ * comes from, copied on when it is made. For information and counting only, never
+ * evidence of consent.
+ */
+export interface UserRoot {
+  agent: string;
+  entryId: string;
+}
+
+/**
  * One request to another agent, kept on the asker's side. B-220: its life
  * (state, due, root, visited, resolution) is RequestCore, changed only by
  * lib/requestLife.ts.
  */
 export interface ExchangeItem extends RequestCore {
+  /** AGT-577: the user's message behind this request; the request itself when there is none. */
+  userRoot?: UserRoot;
   /** Local chat entry that began this group of requests, never an authority source. */
   reportRoot?: string;
   text: string;
@@ -1319,7 +1333,14 @@ export interface ExchangeItem extends RequestCore {
   origin?: ExchangeRef["origin"];
   tainted?: boolean;
   /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
-  source?: { label: string; quote: string };
+  source?: {
+    label: string;
+    quote: string;
+    /** AGT-577: the quote is a result of the asker's own work, passed on as already found. */
+    found?: true;
+    /** AGT-577: only the label goes on: the quote already stands in the request or the user's words. */
+    line?: true;
+  };
   userSource?: { text: string; ts: string; entryId?: string };
   shown?: ShownReply;
   /** AGT-P0: `userSource` is the user's message that started the asking worker's work. */
@@ -1347,8 +1368,8 @@ export interface ExchangeItem extends RequestCore {
    */
   forTask?: string;
   /**
-   * AGT-295 §3.6: later asks merged into this open request (no card), newest
-   * last; at most 20 entries and 6,000 characters. `text` is never changed.
+   * AGT-295 §3.6: later asks merged into this open request, newest
+   * last; AGT-577: on a card too, so the assignment is whole. `text` is never changed.
    */
   updates?: { at: string; text: string }[];
   /** AGT-295: pings sent for this request (the next ping's client key). */

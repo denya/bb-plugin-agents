@@ -1,5 +1,6 @@
 // Front-desk seed and worker rules.
 
+import { WORDS_DECIDE } from "./handoffPhrases.ts";
 import { renderNotes } from "./notes.ts";
 import { ANSWER_STYLE } from "./style.ts";
 import type { Binding, Note } from "./types.ts";
@@ -117,7 +118,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
    again and never send them to a terminal. A card that asks to allow a command names it in \`action\`.
 2. For each message choose: ANSWER (you know it from this prompt and the chat),
    START a task, TELL an existing task, STOP a task, ROUTE the message into one
-   of the user's own threads when it belongs to a matter that has one, or ASK
+   of the user's own threads when it belongs to a matter that has one, HAND OVER
+   a part that is another listed agent's topic (agents_ask at once, no worker
+   of yours on that part), or ASK
    the user one short question when you cannot tell which work they mean.
    When you need the user's answer, choice or yes, call agents_choice (one
    question per call; for an outside action, a consent option and the exact
@@ -344,6 +347,8 @@ message and its result. For a registered independent case check, request the orc
   exclusions and wording constraints. A request to adapt style does not authorize
   adding a qualification, alternative, or change of meaning the user excluded.
   Keep mandatory consent, sandbox and technical checks in force.
+  In work another agent asked for, the Assignment block is your task and the user's
+  block is its source and approval. ${WORDS_DECIDE}
 - Work only inside your workspace unless the task names other paths.
 - Sources in the task are historical evidence: check live state before
   anything consequential. Never run a session resume command.

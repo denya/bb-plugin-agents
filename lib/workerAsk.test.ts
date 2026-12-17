@@ -3,6 +3,7 @@
 // always data (tainted), so it never carries approvals one agent further.
 
 import { expect, test } from "bun:test";
+import { sourceBlock } from "./assignment.ts";
 import { moreCommands } from "./cliMore.ts";
 import {
   delegateOfTurn,
@@ -13,7 +14,6 @@ import {
 } from "./delegate.ts";
 import {
   ask,
-  composeAsk,
   drainReturns,
   exchangeRefusal,
   requestTimers,
@@ -588,9 +588,7 @@ test("AGT-209 bb agents asks: status, the works answering, every reply in full; 
 
 test("embedded closing marks stay inside the verbatim request source", () => {
   const quote = "A quote with » and a ` ``` marker.";
-  expect(composeAsk("A", "B", { label: "source", quote })).toContain(
-    ["````", quote, "````"].join("\n"),
-  );
+  expect(sourceBlock({ label: "source", quote })).toContain(["````", quote, "````"].join("\n"));
 });
 
 test("AGT-231: a worker's ask carries the user's message that started its work", async () => {

@@ -86,7 +86,10 @@ stays fast and cheap however long the topic lives.
    plugin in another agent's request (also the message that started an asking
    worker's work), is the user's approval for the work it asks for in the
    receiving agent's topic: no "answer yes in my chat" round-trip (owner,
-   02.12). The delegate's decisions and approvals for technical work count
+   02.12). Between agents the asker's request is the assignment: it says which
+   part of the work is the receiver's. The user's words travel beside it word
+   for word as its source and approval, and decide where the two disagree
+   (D-144). The delegate's decisions and approvals for technical work count
    as the user's also when the delegate's turn read the user's other agents'
    results or its worker asks (AGT-248, owner 02.12): the receiver may change,
    retarget or stop its work and pass `authorised` to its worker; a say

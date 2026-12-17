@@ -110,9 +110,11 @@ test("the source goes word for word; a second hop is refused (B-188)", async () 
     await ask(rt, "sandbox-a", { agent: "Sandbox B", request: "Запиши подтверждённые заказы." }),
   ).toEqual({ state: "sent" });
   const inB = lastUser(rt, "sandbox-b");
-  expect(inB.text).toContain("SANDBOX A asks: Запиши подтверждённые заказы.");
+  expect(inB.text).toContain(
+    "Assignment from «SANDBOX A» (your part of the work):\n```\nЗапиши подтверждённые заказы.\n```",
+  );
   expect(inB.text).toContain("the user's message in the chat of SANDBOX A");
-  expect(inB.text).toContain("«Ника подтвердила два заказа: 3 и 5 штук.»");
+  expect(inB.text).toContain("```\nНика подтвердила два заказа: 3 и 5 штук.\n```");
   // B-188/B-220: B cannot pass A's request on to C; it goes back to A, naming C.
   runTurn(rt, "sandbox-b", inB.id);
   const r = await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "Проверь сумму." });
@@ -822,7 +824,7 @@ test("B-141: a return of failed work lets the asker ask that agent again; a turn
   expect(again.sender.kind === "agent" && again.sender.exchange.id).not.toBe(firstX?.id);
   // B-220: the retry quotes the request's own source, not the return.
   expect(again.text).toContain("the user's message in the chat of SANDBOX A");
-  expect(again.text).toContain("«Попроси B.»");
+  expect(again.text).toContain("```\nПопроси B.\n```");
   // B-188: a nested asker (C → A) cannot pass C's request on to B: one hop.
   await userSays(rt, "sandbox-c", "Попроси A.");
   await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "A, узнай у B." });
@@ -1303,7 +1305,7 @@ test("B-220: a returned request keeps its origin and taint; the re-ask quotes th
   });
   const toC = lastUser(rt, "sandbox-c");
   expect(toC.sender).toMatchObject({ exchange: { origin: "routine", tainted: true } });
-  expect(toC.text).toContain("«Ника подтвердила заказ на 7 штук.»");
+  expect(toC.text).toContain("```\nНика подтвердила заказ на 7 штук.\n```");
   expect(toC.text).toContain(shown);
   expect(toC.text).not.toContain("Not done");
 });

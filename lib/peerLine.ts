@@ -12,6 +12,8 @@ const PEER_SUMMARY_MIN = 40;
 
 const VIS_LINE = /^\s*::agents-vis\{[^}]*\}\s*$/;
 const ASK_PREFIX = /^\s*[^:\n]{1,60} (?:asks|просит):\s*/;
+/** The line over the request in a text between agents (assignmentBlock). */
+const ASSIGNMENT_LINE = /^\s*Assignment from «[^\n]*» \(your part of the work\)[^\n]*\n/;
 const BB_PREFIX = /^\s*\[bb message from thread:[^\]]*\]\s*/;
 
 /** AGT-121: a thread's message without BB's «[bb message from thread:…]» line. */
@@ -262,7 +264,8 @@ export function peerSummary(text: string, max = PEER_SUMMARY_MAX): string {
   const paras = text
     .slice(0, 2000)
     .replace(BB_PREFIX, "")
-    // composeAsk's "<Name> asks:": the row names the sender already.
+    // Who asks (older texts: "<Name> asks:"): the row names the sender already.
+    .replace(ASSIGNMENT_LINE, "")
     .replace(ASK_PREFIX, "")
     .split(/\n[ \t]*\n/)
     .map(flatten)

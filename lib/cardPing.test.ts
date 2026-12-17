@@ -138,7 +138,12 @@ test("5 card asks while Security's desk is busy: 1 request, 1 queued ping, 5 com
     "Card AGT-295, comment comment-5 (REQUEST) by «Dev Team»: bb tasks show AGT-295",
   );
   expect(comments.map((c) => [c.key, c.author])).toEqual(Array(5).fill(["AGT-295", "Dev Team"]));
-  expect(comments[4]?.body).toBe("REQUEST\nFinal range");
+  expect(comments[4]?.body).toStartWith(
+    "REQUEST\nAssignment from «Dev Team» (your part of the work), not the user's words:\n```\nFinal range\n```",
+  );
+  // AGT-577: the one unread message holds every request it stands for, not the last alone.
+  for (const part of ["Review 0.5.17.", "Addendum 1", "Addendum 3", "Final range"])
+    expect(inSec[0]?.text).toContain(part);
   expect(rt.store.require(SEC).tasks.tasks).toHaveLength(0);
   expect(sends.filter((s) => s.mode === "steer-if-active")).toHaveLength(0);
 });

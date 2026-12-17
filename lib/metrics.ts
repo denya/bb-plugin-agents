@@ -20,7 +20,7 @@ type TokenCounts = TurnUsage | { usage: "none" };
 type TokenMetric = { cost?: { currency: string; amount: number } };
 
 export type MetricEvent =
-  | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean }
+  | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean; root?: string; task?: string }
   | { kind: "reuse"; matter: boolean; card?: boolean }
   | { kind: "context"; usedTokens: number; window: number }
   | { kind: "silent"; wake: boolean }
@@ -72,6 +72,8 @@ export type MetricEvent =
       ms?: number;
       /** B-223, ev "redirect": pairCode(receiver, named agent). */
       pair?: string;
+      /** AGT-577, ev "open": the message of the user it comes from, as a code (rootMetric). */
+      root?: string;
     }
   /** B-034: a finished front-desk turn and its reported tokens. */
   | ({
@@ -280,6 +282,11 @@ export interface Stats {
   probes: Record<string, ProbeStats>;
   /** B-220: requests between agents. */
   requests: RequestStats;
+  /**
+   * AGT-577: works and requests one message of the user led to, sorted; `rootless`
+   * counts starts and requests with no such message (older records, routines).
+   */
+  perMessage: { counts: number[]; rootless: number };
 }
 
 export interface RequestStats {
@@ -399,8 +406,15 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       pairs: {},
       ms: [],
     },
+    perMessage: { counts: [], rootless: 0 },
   };
   let ctxSum = 0;
+  const led = new Map<string, number>();
+  const seenWorks = new Set<string>();
+  const countRoot = (root: unknown) => {
+    if (typeof root !== "string" || root.startsWith("x_")) s.perMessage.rootless += 1;
+    else led.set(root, (led.get(root) ?? 0) + 1);
+  };
   for (const raw of text.split("\n")) {
     if (!raw.trim()) continue;
     let l: MetricLine;
@@ -417,6 +431,10 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         if (l.role === "worker") {
           s.starts.worker += 1;
           if (l.matter) s.starts.matterWorker += 1;
+          // A work started again (another model, a lost thread) is the same work.
+          const work = l.task ? `${l.root}>${l.slug}/${l.task}` : "";
+          if (!work || !seenWorks.has(work)) countRoot(l.root);
+          if (work) seenWorks.add(work);
         } else s.starts.frontDesk += 1;
         break;
       case "reuse":
@@ -454,8 +472,10 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       }
       case "request": {
         const q = s.requests;
-        if (l.ev === "open") q.opened += 1;
-        else if (l.ev === "refused") {
+        if (l.ev === "open") {
+          q.opened += 1;
+          countRoot(l.root);
+        } else if (l.ev === "refused") {
           const k = l.reason ?? "?";
           q.refused[k] = (q.refused[k] ?? 0) + 1;
         } else if (l.ev === "redirect") {
@@ -510,6 +530,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
   }
   if (s.context.turns) s.context.avg = Math.round(ctxSum / s.context.turns);
   s.requests.ms.sort((a, b) => a - b);
+  s.perMessage.counts = [...led.values()].sort((a, b) => a - b);
   const workerTurns = s.reuse.all + s.starts.worker;
   if (workerTurns) s.reuseShare = Math.round((s.reuse.all / workerTurns) * 100) / 100;
   return s;
@@ -556,6 +577,7 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
             ),
         ]
       : []),
+    ...perMessageLine(s.perMessage),
     ...requestLines(s.requests, names),
     ...(Object.keys(s.probes).length ? ["Probe routines:", ...probeLines(s, names)] : []),
   ].join("\n");
@@ -566,6 +588,19 @@ const pct = (sorted: number[], p: number) =>
     ? (sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * p) / 100))] ?? 0)
     : 0;
 const mins = (ms: number) => `${Math.round(ms / 60_000)} min`;
+
+/** AGT-577: how much work one message of the user leads to; nothing recorded → no line. */
+function perMessageLine({ counts, rootless }: Stats["perMessage"]): string[] {
+  if (!counts.length && !rootless) return [];
+  const mid = counts.length / 2;
+  const median = Number.isInteger(mid)
+    ? ((counts[mid - 1] ?? 0) + (counts[mid] ?? 0)) / 2
+    : (counts[Math.floor(mid)] ?? 0);
+  const many = counts.filter((n) => n >= 3).length;
+  return [
+    `Work per user message: ${counts.length} messages started work${counts.length ? `; works and requests per message: median ${median}, max ${counts.at(-1)}; ${many} with three or more` : ""}. With no user message recorded: ${rootless}.`,
+  ];
+}
 
 /** B-220: requests between agents, by outcome; none → no lines. */
 export function requestLines(q: RequestStats, names: Record<string, string> = {}): string[] {

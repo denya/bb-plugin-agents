@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmod, stat } from "node:fs/promises";
 import { agentRequestText, rpcContract, workInstructionText } from "../contract.ts";
+import { assignmentBlock, USER_SOURCE_HEADING } from "./assignment.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { userSourceOfTurn } from "./delegate.ts";
 import { ask, requestTimers, setReturnScheduler, USER_INSTRUCTION_HEADING } from "./exchange.ts";
@@ -17,6 +18,9 @@ const TABLE_A =
   "| # | Item |\n|---|---|\n| 1 | Alpha |\n| 2 | Beta |\n| 3 | Gamma |\n| 4 | Delta |";
 const TABLE_B = "| # | Item |\n|---|---|\n| 2 | Orange |\n| 3 | Apple |";
 const WORDS = "сделай пункты 2 и 3";
+const asked = (request: string, letter = false) =>
+  assignmentBlock("S", request, { words: true, letter });
+const said = (words: string) => `${USER_SOURCE_HEADING}\n${fence(words, true)}`;
 const originalIo = cardIo();
 afterEach(() => setCardIo(originalIo));
 
@@ -91,13 +95,14 @@ for (const marked of [false, true]) {
     await reply(rt, marked);
     await ask(rt, "s", { agent: "peer", card: CARD, request: CARD });
     expect(events).toEqual(["comment", "ping"]);
-    expect(comments[1]).toStartWith(`REQUEST\n${CARD}\n`);
+    expect(comments[1]).toStartWith(`REQUEST\n${asked(CARD)}\n\n${said(WORDS)}\n`);
     expect(comments[1]).toContain(TABLE_A);
     expect(comments[1]).toContain(WORDS);
     expect(comments[1]).not.toContain(TABLE_B);
-    expect(sent[0]?.text).toBe(
-      `Card ${CARD}, comment test-comment-2 (REQUEST) by «S»: bb tasks show ${CARD}\n\nThe user's message, word for word:\n«${WORDS}»`,
+    expect(sent[0]?.text).toStartWith(
+      `Card ${CARD}, comment test-comment-2 (REQUEST) by «S»: bb tasks show ${CARD}\n\n${asked(CARD)}\n\n${said(WORDS)}\n`,
     );
+    expect(sent[0]?.text).not.toContain(TABLE_A);
     expect(rt.store.require("s").exchanges.items[0]).toMatchObject({
       userSource: { text: WORDS },
       shown: { text: TABLE_A },
@@ -112,25 +117,31 @@ for (const marked of [false, true]) {
     expect(events).toEqual(["comment", "ping", "comment", "ping"]);
     expect(comments[2]).toContain(TABLE_A);
     expect(sent[1]?.text).toContain("comment test-comment-3");
-    expect(sent[1]?.text).toEndWith(`«${WORDS}»`);
+    expect(sent[1]?.text).toContain(said(WORDS));
     expect(sent[1]?.text).not.toContain(TABLE_A);
-    expect(rt.store.require("s").exchanges.items[0]?.updates).toBeUndefined();
+    expect(rt.store.require("s").exchanges.items[0]?.updates).toMatchObject([
+      { text: "Confirm the selected items." },
+    ]);
   });
 }
 
 test("a 5,000-character ask and a 20,000-character user message reach the card whole", async () => {
   const { rt, comments, sent } = await world();
   const request = agentRequestText.parse("R".repeat(5000));
-  const said = "U".repeat(20_000);
+  const words = "U".repeat(20_000);
   const table = `\n ${TABLE_A}\n${"T".repeat(6500)} \n`;
-  await reply(rt, true, said, table);
+  await reply(rt, true, words, table);
   expect(await ask(rt, "s", { agent: "peer", card: CARD, request })).toMatchObject({
     state: "sent",
   });
-  expect(comments[1]).toContain(`REQUEST\n${request}\n`);
-  expect(comments[1]).toContain(table);
-  expect(comments[1]).toContain(said);
-  expect(sent[0]?.text).toEndWith(`«${said}»`);
+  expect(comments[1]).toStartWith(`REQUEST\n${asked(request)}\n`);
+  // AGT-577: the previous reply keeps its end; the whole of it stands in a file.
+  expect(comments[1]).toContain(fence(table.slice(-2000), true));
+  const path = comments[1]?.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
+  expect(await Bun.file(path as string).text()).toBe(table);
+  expect(comments[1]).toContain(words);
+  expect(sent[0]?.text).toContain(asked(request));
+  expect(sent[0]?.text).toContain(said(words));
   expect(sent[0]?.text).not.toContain(table);
 });
 
@@ -173,7 +184,7 @@ test("a failed merged ping retries the exact new comment without writing it twic
   expect(events).toEqual(["comment", "ping", "comment", "ping"]);
   expect(comments[2]).toContain("Second instruction");
   expect(sent[1]?.text).toContain("comment test-comment-3");
-  expect(sent[1]?.text).not.toContain("Second instruction");
+  expect(sent[1]?.text).toContain("Second instruction");
 });
 
 test("without a card the ask includes the whole reply context and all oversized updates have a file", async () => {
@@ -209,10 +220,11 @@ test("the receiving desk's worker gets the card pointer; a follow-up posts its o
   desk.agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
   const { ref } = await startTask(rt, "peer", work);
   const task = store.task("peer", ref);
-  expect(task?.brief).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(WORDS, true)}`);
+  expect(task?.brief).toStartWith(`${asked(CARD)}\n\n${said(WORDS)}`);
+  expect(task?.brief).not.toContain(USER_INSTRUCTION_HEADING);
   expect(task?.brief).toContain(`Card ${CARD}, comment test-comment-3`);
   expect(task?.brief).toContain(WORDS);
-  expect(task?.brief).not.toContain(TABLE_A);
+  expect(task?.brief).toContain(TABLE_A);
   expect(comments[2]).toContain(TABLE_A);
   await tellTask(rt, "peer", { ref, message: "Verify Gamma again.", mode: "queue" });
   expect(task?.lastInstruction).toContain(`Card ${CARD}, comment test-comment-4`);
@@ -244,7 +256,11 @@ test("a cli turn gets no user reply context when it follows the table", async ()
   const id = await reply(rt, false);
   await store.patch("s", id, { sender: { kind: "cli" } });
   await ask(rt, "s", { agent: "peer", request: CARD, card: CARD });
-  expect(comments[1]).toBe(`REQUEST\n${CARD}`);
+  expect(comments[1]).toStartWith(
+    `REQUEST\nAssignment from «S» (your part of the work), not the user's words:\n${fence(CARD)}\n\nSource, word for word — a bb agents say message, not the user's words:`,
+  );
+  expect(comments[1]).not.toContain(TABLE_A);
+  expect(comments[1]).not.toContain("The user's message, word for word");
 });
 
 test("START preserves the original and same-sender burst without a previous reply or desk brief", async () => {
@@ -335,19 +351,22 @@ test("a card refusal prevents delivery of a TELL and permits a retry after recov
   expect(task?.lastInstruction).toContain(WORDS);
 });
 
-test("verified correspondence excludes desk language directives from both card hops and short follow-ups", async () => {
+test("verified correspondence keeps the assignment, not the desk's language notes, on both card hops and short follow-ups", async () => {
   const { rt, store, comments } = await world();
   const original = "Напиши ответ на письмо. Hola, ¿puedes venir mañana?";
   const note = "Язык ответа — английский";
   await userTurn(store, "s", original);
-  await ask(rt, "s", { agent: "peer", card: CARD, request: note });
+  const request = "Draft the answer to this letter.";
+  await ask(rt, "s", { agent: "peer", card: CARD, request });
   store.require("peer").agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
   const { ref } = await startTask(rt, "peer", { ...work, brief: note, why: note });
   const task = store.task("peer", ref)!;
   expect(task.brief).not.toContain(note);
   expect(task.brief).toContain(original);
+  expect(task.brief).toStartWith(asked(request, true));
   for (const body of comments.slice(1)) {
     expect(body).toContain(original);
+    expect(body).toStartWith(`REQUEST\n${asked(request, true)}`);
     expect(body).not.toContain(note);
   }
   await userTurn(store, "peer", "Продолжи.");

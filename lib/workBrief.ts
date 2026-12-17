@@ -92,15 +92,19 @@ export const joinWorkBlocks = (...blocks: string[]) => blocks.filter(Boolean).jo
  * Keep the primary text inline until it alone exceeds the budget with the technical envelope.
  * AGT-511: `staticBackground` leads the brief while it fits; on overflow it goes to the
  * private file with the rest of the reference context, never ahead of the primary text.
+ * AGT-577: `lead` (another agent's assignment) and `found` (a result it passed on) give
+ * way last, and only whole, to a file of their own: never a cut.
  */
 export async function boundWorkerBrief(
   rt: Runtime,
   slug: string,
   ref: string,
   parts: {
+    lead?: string;
     primary: string;
     heading: string;
     original: string;
+    found?: string;
     context: string;
     technical: string;
     staticBackground?: string;
@@ -108,10 +112,11 @@ export async function boundWorkerBrief(
   hostId: string | null,
 ) {
   const { heading, original, technical } = parts;
-  let { primary, context } = parts;
+  let { primary, context, lead = "", found = "" } = parts;
   const staticBackground = parts.staticBackground ?? "";
-  if (joinWorkBlocks(staticBackground, primary, context, technical).length <= WORK_BRIEF_LIMIT)
-    return { staticBackground, primary, context };
+  const over = (...blocks: string[]) => joinWorkBlocks(...blocks).length > WORK_BRIEF_LIMIT;
+  if (!over(staticBackground, lead, primary, found, context, technical))
+    return { staticBackground, lead, primary, found, context };
   context = joinWorkBlocks(staticBackground, context);
   // The browser VM is separate from the worker. A worker on a different host
   // cannot read our private files, so do not give it a dead pointer.
@@ -121,14 +126,17 @@ export async function boundWorkerBrief(
     );
   if (context)
     context = `Read the full reference context from this private file if needed. ${await rt.store.handoffText(slug, context, 0, ref)}`;
-  if (joinWorkBlocks(primary, context, technical).length > WORK_BRIEF_LIMIT && primary)
+  if (over(lead, primary, found, context, technical) && found)
+    found = `Already found by the agent that asked:\nRead the result already found in this private file before working. ${await rt.store.handoffText(slug, found, 0, ref)}`;
+  if (over(lead, primary, found, context, technical) && primary)
     primary = `${heading}\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, original, 0, ref)}`;
-  const text = joinWorkBlocks(primary, context, technical);
-  if (text.length > WORK_BRIEF_LIMIT)
+  if (over(lead, primary, found, context, technical) && lead)
+    lead = `Assignment from the agent that asked (your part of the work):\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, lead, 0, ref)}`;
+  if (over(lead, primary, found, context, technical))
     throw new Error(
       "Cannot deliver this work: the technical envelope exceeds the worker input limit.",
     );
-  return { staticBackground: "", primary, context };
+  return { staticBackground: "", lead, primary, found, context };
 }
 
 /**
@@ -172,7 +180,7 @@ export async function workerPlanHost(
 }
 
 const WORK_FILE_LINES =
-  /^Read (?:the complete instruction in this private file before working|the full reference context from this private file if needed|the earlier work in this private file before working)\. Full text \((\d+) characters\): (.+)$/;
+  /^Read (?:the complete instruction in this private file before working|the full reference context from this private file if needed|the earlier work in this private file before working|the result already found in this private file before working)\. Full text \((\d+) characters\): (.+)$/;
 
 /** Recheck delayed delivery, including a queued work item that changed host or outlived its file. */
 export async function verifyWorkHandoffs(

@@ -7,6 +7,18 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
+import {
+  assignmentBlock,
+  assignmentText,
+  type HandoffContext,
+  handoffKind,
+  shownBlock,
+  shownTailBlock,
+  sourceBlock,
+  USER_INSTRUCTION_HEADING,
+  USER_SOURCE_HEADING,
+  wordsBlock,
+} from "./assignment.ts";
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
@@ -39,7 +51,6 @@ import {
   delegateOrigin,
   exchangeBriefLine,
   exchangeOfTurn,
-  type HandoffContext,
   handoffContext,
   postRequest,
   RETURN_TEXT_MAX,
@@ -47,13 +58,10 @@ import {
   returnFor,
   routineBannedTask,
   routineLineage,
-  shownBlock,
   turnEntry,
   turnOrigin,
   turnRoutineRoot,
-  USER_INSTRUCTION_HEADING,
   wakeTask,
-  wordsBlock,
   workInstructionTurn,
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
@@ -146,6 +154,7 @@ import {
   type Where,
   type WorkerModel,
 } from "./types.ts";
+import { rootOfRun } from "./userRoot.ts";
 import {
   appendEarlierWork,
   boundWorkerBrief,
@@ -612,8 +621,21 @@ function turnWords(rt: Runtime, slug: string, ctx: HandoffContext, what: string)
   return shownWords(rt, slug, turn, ctx.userSource?.text, what);
 }
 
-function requireWorkInstruction(text: string, ctx: HandoffContext) {
-  if (!text.trim() && !ctx.userSource?.text.trim())
+/** AGT-577: the user's message the work of this turn comes from. */
+function rootField(rt: Runtime, slug: string): Pick<Task, "userRoot"> {
+  const root = rootOfRun(rt, slug);
+  return root ? { userRoot: root } : {};
+}
+
+/** Each use of a finished work belongs to its own message, like its turn. */
+function newRoot(rt: Runtime, slug: string, task: Task): void {
+  delete task.userRoot;
+  Object.assign(task, rootField(rt, slug));
+}
+
+/** The desk's note, the user's words or another agent's assignment: one of them is the work. */
+function requireWorkInstruction(rt: Runtime, slug: string, text: string, ctx: HandoffContext) {
+  if (!text.trim() && !ctx.userSource?.text.trim() && !assignmentOfTurn(rt, slug)?.stored)
     throw new Error("Supply a work instruction when this turn has no verified user message.");
 }
 
@@ -629,6 +651,31 @@ function replyWork(ctx: HandoffContext, note: string, title: string, prior?: Tas
         prior?.lastInstruction ?? undefined,
       ))
   );
+}
+
+/**
+ * AGT-577 (D-144): the request of another agent this turn works on, with what came
+ * with it; null in a turn of the agent's own. A work's wake finds it by its exchange.
+ */
+function assignmentOfTurn(rt: Runtime, slug: string) {
+  const x = exchangeOfTurn(rt, slug);
+  if (!x || handoffKind({ worker: slug, exchange: x }) === "user") return null;
+  const item = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id && i.to === slug);
+  const entry = turnEntry(rt, slug);
+  // A pruned request: its message still holds it.
+  const request = item
+    ? assignmentText(item)
+    : entry?.sender.kind === "agent" && !entry.sender.returnOf
+      ? entry.text
+      : "";
+  if (!request.trim()) return null;
+  return {
+    asker: rt.store.get(x.asker)?.agent.name ?? x.asker,
+    request,
+    /** The plugin's own record of the request, not only its message. */
+    stored: !!item,
+    found: item?.source && !item.source.line ? sourceBlock(item.source) : "",
+  };
 }
 
 async function workHandoff(
@@ -653,28 +700,25 @@ async function workHandoff(
   // For correspondence, no desk prose crosses into the worker or the card.
   const note = work.reply ? "" : work.note;
   const origin = behalfLine(rt, slug);
-  const heading = source ? USER_INSTRUCTION_HEADING : origin;
-  const primary = source ? wordsBlock(ctx) : joinWorkBlocks(note, origin);
-  const routing =
-    source && note
-      ? `Routing note (context):
-${fence(note, true)}`
-      : "";
-  const sender = turnEntry(rt, slug)?.sender;
-  const incoming =
-    sender?.kind === "agent" && !sender.returnOf
-      ? rt.store
-          .get(sender.slug)
-          ?.exchanges.items.find((item) => item.id === sender.exchange.id && item.to === slug)?.text
-      : undefined;
-  const agentRequest =
-    incoming && !work.reply ? `Incoming agent request (context):\n${fence(incoming, true)}` : "";
-  const context = joinWorkBlocks(
-    card ? "" : routing,
-    card ? "" : shownBlock(ctx),
-    card ? "" : agentRequest,
-    background ?? "",
-  );
+  const routing = note ? `Routing note (context):\n${fence(note, true)}` : "";
+  const task = assignmentOfTurn(rt, slug);
+  // D-144: between agents the request leads, then the user's words, then the facts found.
+  const assignment = task
+    ? assignmentBlock(task.asker, task.request, { words: !!source, letter: work.reply })
+    : "";
+  const heading = source ? (task ? USER_SOURCE_HEADING : USER_INSTRUCTION_HEADING) : origin;
+  const primary = source
+    ? wordsBlock(ctx, task ? USER_SOURCE_HEADING : undefined)
+    : task
+      ? ""
+      : joinWorkBlocks(note, origin);
+  // Only a worker on this machine can open the file with the whole previous reply.
+  const shown = task
+    ? await shownTailBlock(rt, slug, ctx, !!hostId && hostId === rt.primaryHostId)
+    : shownBlock(ctx);
+  const context = task
+    ? joinWorkBlocks(routing, shown, background ?? "")
+    : joinWorkBlocks(card || !source ? "" : routing, card ? "" : shown, background ?? "");
   // Reserve space for the confirmed pointer before writing a REQUEST. Keep
   // the source and routing data in separate blocks through final assembly.
   const budgetTail = card ? joinWorkBlocks(" ".repeat(512), technical) : technical;
@@ -683,9 +727,11 @@ ${fence(note, true)}`
     slug,
     ref,
     {
+      lead: assignment,
       primary: !card || source ? primary : "",
       heading,
       original: source?.text ?? note,
+      found: task?.found ?? "",
       context,
       technical: budgetTail,
       staticBackground: staticBackground ?? "",
@@ -704,9 +750,10 @@ ${fence(note, true)}`
       pointer = (
         await postRequest(
           card,
-          requestBlock(note, ctx, origin, agentRequest),
+          task
+            ? `REQUEST\n${joinWorkBlocks(assignment, primary, task.found, joinWorkBlocks(origin, routing), shown)}`
+            : requestBlock(note, ctx, origin),
           rt.store.require(slug).agent.name,
-          ctx,
         )
       ).pointer;
       if (receipt) {
@@ -719,7 +766,13 @@ ${fence(note, true)}`
     }
   }
   // AGT-511 (D-108): the static background leads; inside the task the user's words stay first.
-  const instruction = joinWorkBlocks(bounded.primary, pointer, bounded.context);
+  const instruction = joinWorkBlocks(
+    bounded.lead,
+    bounded.primary,
+    bounded.found,
+    pointer,
+    bounded.context,
+  );
   const text = joinWorkBlocks(bounded.staticBackground, instruction, technical);
   if (text.length > WORK_BRIEF_LIMIT)
     throw new Error(
@@ -1114,7 +1167,7 @@ async function startTaskInner(
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
   const ctx = workerHandoffContext(rt, slug);
-  requireWorkInstruction(args.brief, ctx);
+  requireWorkInstruction(rt, slug, args.brief, ctx);
   // AGT-133: no new work under the emergency pause.
   const paused = pauseReason(rt, slug);
   if (paused) throw new Error(`Refused: ${paused}.`);
@@ -1417,6 +1470,7 @@ async function startTaskInner(
     ...(boardCard ? { boardCard } : {}),
     ...startMark(rt, slug),
     turn: record.agent.frontDesk.turnEntryId ?? null,
+    ...rootField(rt, slug),
     ...(!exchange &&
     !args.chain &&
     (turnEntry(rt, slug)?.sender.kind === "user" ||
@@ -1960,7 +2014,7 @@ async function tellTaskInner(
     throw new Error("A verified owner continuation is still waiting. Retry after it is delivered.");
   const ctx = args.context ?? workerHandoffContext(rt, slug);
   const note = args.message.trim();
-  requireWorkInstruction(note, ctx);
+  requireWorkInstruction(rt, slug, note, ctx);
   const language = agentLanguage(rt, slug, ctx.userSource?.text ?? note);
   const reply = replyWork(ctx, note, task.title, task);
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -2276,6 +2330,7 @@ async function tellTaskInner(
       task.authorised = [...new Set(granted)];
       task.authorisedBans = { ...followBans };
       task.turn = rt.store.require(slug).agent.frontDesk.turnEntryId ?? null;
+      newRoot(rt, slug, task);
       if (exchange) task.exchange = exchange;
       else delete task.exchange;
       task.wake = args.wake ?? false;
@@ -4017,6 +4072,7 @@ async function startSuccessor(
   if (args.keep) keepMatter(task, args.keep);
   task.authorised = [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))];
   task.turn = record.agent.frontDesk.turnEntryId ?? null;
+  newRoot(rt, slug, task);
   delete task.tellTurn;
   delete task.queuedTellTurns;
   if (exchange) task.exchange = exchange;
