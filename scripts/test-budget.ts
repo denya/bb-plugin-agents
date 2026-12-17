@@ -190,13 +190,11 @@ import { testPlan } from "./test-area.ts";
 // AGT-577 (D-144): +13 for a request between agents as the assignment (lib/handoffKinds.test.ts): the
 // order of its blocks, letters, long replies and results, no words of the user, a result left
 // out, one root per message, the shared sentences; the owner's own hop unchanged; one for the stats.
-// AGT-577 (D-145): +6 for the work other agents do on the same message (lib/ledger.test.ts).
 // AGT-559: +1 for a delete over the words its own loop lists.
-||||||| parent of f5c8b91e (AGT-577 C. The plugin keeps the order «after X»)
-// AGT-577 (D-145): +9 for the work other agents do on the same message (lib/ledger.test.ts).
+// AGT-577 (D-145): +6 for the work other agents do on the same message (lib/ledger.test.ts).
 // AGT-577 (D-146): +7 for the order «after X» (lib/after.test.ts); +11 for what its
 // review found (how a result came about, one wake per end) and for a request taken back from each state of its work.
-const TEST_CEILING = 2211;
+const TEST_CEILING = 2212;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
