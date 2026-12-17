@@ -1011,6 +1011,10 @@ export async function postRequest(card: string, body: string, by: string) {
 /** A card comment or message between agents may hold this much; more goes to a file, whole. */
 const DESK_TEXT_MAX = 30_000;
 
+/** AGT-577: the receiver learns that the part is declared separate, and does it. */
+const apartLine = (asker: string, why: string) =>
+  `«${asker}» knows that other work goes on for this card and asks for this as a separate part: ${why}`;
+
 /**
  * The message for the asked agent's chat: the card pointer, if any, and the request.
  * Too long for one message: the assignment stays, and all of it stands in a file.
@@ -1604,6 +1608,7 @@ async function askOnce(
         ...("found" in src && src.found ? { found: true as const } : {}),
         ...(src.line && !pointedTainted ? { line: true as const } : {}),
       };
+      const apart = args.separate ? args.why?.trim() : undefined;
       const parts: RequestParts = {
         assignment: assignmentBlock(me.name, args.request, marks),
         words: wordsBlock(
@@ -1615,7 +1620,9 @@ async function askOnce(
               : USER_REFERENCE_HEADING,
         ),
         // Pointed words stand above; what this turn was answering is shown beside them.
-        source: [sourceBlock(source), workLine].filter(Boolean).join("\n"),
+        source: [sourceBlock(source), workLine, apart ? apartLine(me.name, apart) : ""]
+          .filter(Boolean)
+          .join("\n"),
         shown: await shownTailBlock(rt, from, requestContext),
       };
       const comment = `REQUEST\n${joinParts(parts)}`;
@@ -1691,7 +1698,7 @@ async function askOnce(
       // ask, a hand-off and a returned request are not new work of this desk.
       const busy =
         !w && !opts.handoff && !opts.direct && !back ? overlap(rt, from, root, card) : [];
-      const beside = busy.some((r) => r.slug === to) ? [] : busy;
+      const beside = busy.some((r) => r.slug === to || r.slug === routedFor) ? [] : busy;
       if (beside[0] && !(args.separate && args.why?.trim())) {
         refusal = null;
         rt.metric(from, { kind: "refusal", check: "ledger", reason: "card" });
@@ -1837,6 +1844,7 @@ async function askOnce(
         ...(parent ? { parent } : {}),
         ...(ownerContinuationRoot ? { ownerContinuationRoot } : {}),
         ...(routedFor ? { routedFor } : {}),
+        ...(apart ? { apart } : {}),
         ...(card ? { boardCard: card, cardPointer: text } : {}),
         ...(plainKey ? { pingKey: plainKey } : {}),
         ...(errand && errandEntry ? { userErrand: errandEntry } : {}),

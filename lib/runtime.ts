@@ -1586,6 +1586,7 @@ export class Runtime {
     extra.push(
       ...ledgerLines(
         this,
+        slug,
         root,
         (r) => (r.slug === slug && r.task?.ref === opts.wakeRef) || (!!x && r.item?.id === x.id),
       ),

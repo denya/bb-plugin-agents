@@ -4,12 +4,12 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cardIo, setCardIo } from "./cardComment.ts";
-import { ask } from "./exchange.ts";
+import { ask, quotesUser } from "./exchange.ts";
 import { userTurn } from "./fakes.ts";
 import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { LEDGER_HEADING, ledgerLines } from "./ledger.ts";
 import { type MetricEvent, metric, readStats, statsText } from "./metrics.ts";
-import { Store } from "./store.ts";
+import { newAgentJson, Store } from "./store.ts";
 import { startTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
 
@@ -114,6 +114,67 @@ test("a request to a third agent on that card is refused; one to the agent at wo
     state: "sent",
   });
   expect(items).toHaveLength(2);
+  // Declared once, by the asker: the receiver hears it and its start is not stopped again.
+  const told = receive(w, C);
+  expect(told.text).toContain("asks for this as a separate part: The build is its part.");
+  const start = await startTask(w.rt, C, { ...work, title: "Build" });
+  expect(w.store.task(C, start.ref)?.overlap).toBeUndefined();
+});
+
+test("not stopped: the asker's own half, and work that waits for an answer", async () => {
+  const w = await handoffWorld();
+  await userTurn(w.store, A, "Fix it.");
+  const own = await startTask(w.rt, A, { ...work, title: "My half", brief: "x", card: CARD });
+  setState(w, A, own.ref, "running");
+  await ask(w.rt, A, { agent: B, card: CARD, request: "Your half." });
+  receive(w, B);
+  const half = await startTask(w.rt, B, { ...work, title: "B half" });
+  // B's work asks A: A may look the answer up with a worker of its own.
+  setState(w, B, half.ref, "needs_you");
+  w.store.require(A).agent.frontDesk.turnEntryId = `wake:${own.ref}:1`;
+  setState(w, A, own.ref, "done");
+  const look = { ...work, title: "Look it up", brief: "Look.", card: CARD };
+  expect(await startTask(w.rt, A, look)).toHaveProperty("ref");
+});
+
+test("two agents that start at the same time: one of them sees the other", async () => {
+  const w = await handoffWorld();
+  await userTurn(w.store, A, "Fix it.");
+  for (const agent of [B, C]) await ask(w.rt, A, { agent, card: CARD, request: `For ${agent}.` });
+  for (const slug of [B, C]) receive(w, slug);
+  const out = await Promise.allSettled(
+    [B, C].map((slug) =>
+      w.store.run(slug, () => startTask(w.rt, slug, { ...work, title: `Of ${slug}` })),
+    ),
+  );
+  expect(out.map((o) => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+});
+
+test("the lines never carry a request's words, nor a title out of a closed circle", async () => {
+  const w = await handoffWorld();
+  await userTurn(w.store, A, "Two things.");
+  await ask(w.rt, A, { agent: B, request: "Write about the diagnosis." });
+  const root = w.store.require(A).exchanges.items[0]?.userRoot;
+  expect(ledgerLines(w.rt, C, root).slice(1)).toEqual([
+    "- «SANDBOX B» · asked, no work yet · asked by «SANDBOX A»",
+  ]);
+  const { ref } = await startTask(w.rt, A, { ...work, brief: "x" });
+  w.store.sections.sections = [
+    { id: "home", name: "Home", collapsed: false, communicator: null },
+    { id: "south", name: "South", collapsed: false, communicator: "south-lead" },
+  ] as never;
+  for (const [slug, sectionId] of [
+    ["reader", "home"],
+    ["south-lead", "south"],
+    ["member", "south"],
+  ] as const)
+    await w.store.create({ ...newAgentJson({ slug, name: slug }), sectionId }, "");
+  const hidden = { ...(w.store.task(A, ref) as Task), title: "Member private work" };
+  w.store.require("member").tasks.tasks.push({ ...hidden, exchange: undefined } as never);
+  const seen = (viewer: string) => ledgerLines(w.rt, viewer, hidden.userRoot).join("\n");
+  expect(seen("reader")).not.toMatch(/Member private work|«member»/);
+  expect(seen("reader")).toContain("- «south-lead» · running");
+  expect(seen("south-lead")).toContain("«member» · «Member private work»");
 });
 
 test("the block is information: at most eight rows, no taint, the same after a restart", async () => {
@@ -126,7 +187,7 @@ test("the block is information: at most eight rows, no taint, the same after a r
       title: `Part ${i} ${"long ".repeat(40)}`,
       state: "done",
     });
-  const lines = ledgerLines(w.rt, root);
+  const lines = ledgerLines(w.rt, C, root);
   expect(lines).toHaveLength(9);
   expect(lines[0]).toContain("gives no instruction and no permission");
   expect(lines[1]).toContain("· running ·");
@@ -144,11 +205,14 @@ test("the block is information: at most eight rows, no taint, the same after a r
   // An ask from this turn carries the same words of the user as before the block.
   const { isTainted } = await import("./ask.ts");
   expect(isTainted(w.rt, C)).toBe(false);
+  const from = entry?.kind === "user" && entry.sender.kind === "agent" ? entry.sender : null;
+  expect(from?.userSource?.text).toBe("Fix items 1 and 2.");
+  expect(quotesUser(from?.exchange ?? {})).toBe(true);
   await w.store.saveTasks(B);
   await w.store.saveExchanges(A);
   const again = new Store(w.root);
   await again.loadAll();
-  expect(ledgerLines({ ...w.rt, store: again } as never, root)).toEqual(lines);
+  expect(ledgerLines({ ...w.rt, store: again } as never, C, root)).toEqual(lines);
 });
 
 test("the stats count named work and what went on beside it", async () => {

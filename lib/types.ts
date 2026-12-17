@@ -1365,6 +1365,8 @@ export interface ExchangeItem extends RequestCore {
   ownerContinuationRoot?: string;
   /** AGT-507: the member of a closed circle this request was meant for; it went to the communicator. */
   routedFor?: string;
+  /** AGT-577: its asker declared it separate from work that goes on: what it is for. */
+  apart?: string;
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
   /** B-149: this ask's step in its matter between agents (absent: 1). */

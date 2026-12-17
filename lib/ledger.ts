@@ -1,6 +1,7 @@
 // AGT-577 (D-145): who works on the same message of the user, read from the agents'
 // own records by the root they carry (lib/userRoot.ts). No state of its own. The
 // lines are information for other agents and workers; they approve nothing.
+import { outsideCircle } from "./circles.ts";
 import { cardOfTask, exchangeOfTurn, turnEntry } from "./exchange.ts";
 import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
@@ -24,8 +25,11 @@ const STATE: Record<Task["state"], string> = {
   stopped: "stopped",
   closed: "closed",
 };
-/** Work that goes on: a question on the way is not its end. */
+/** Work that goes on, for the lines: a question on the way is not its end. */
 const ALIVE: readonly Task["state"][] = ["queued", "starting", "running", "needs_you"];
+
+/** Work in somebody's hands now. One that waits for an answer holds nobody up: the turn may be finding it. */
+const IN_HAND: readonly Task["state"][] = ["queued", "starting", "running"];
 
 const clean = (text: string, max: number) => {
   const s = maskSecrets(scrub(text)).replace(/\s+/g, " ").trim();
@@ -34,7 +38,9 @@ const clean = (text: string, max: number) => {
 
 export interface LedgerRow {
   slug: string;
+  /** Its name; for an agent of a closed circle the reader is outside of, the circle's communicator. */
   agent: string;
+  /** The work's title; empty for a request (its words are for the two agents) and behind a circle. */
   title: string;
   state: string;
   live: boolean;
@@ -47,12 +53,15 @@ export interface LedgerRow {
   item?: ExchangeItem;
 }
 
-/** Every work and every request of one message, the live ones first, then the newest. */
-export function ledger(rt: Runtime, root: UserRoot | undefined): LedgerRow[] {
+/** Every work and every request of one message as `viewer` may see it, the live ones first, then the newest. */
+export function ledger(rt: Runtime, viewer: string, root: UserRoot | undefined): LedgerRow[] {
   if (!root) return [];
   const rows: LedgerRow[] = [];
   const served = new Set<string>();
-  const name = (slug: string) => rt.store.get(slug)?.agent.name ?? slug;
+  const name = (slug: string) => {
+    const shown = outsideCircle(rt, viewer, slug)?.communicator ?? slug;
+    return rt.store.get(shown)?.agent.name ?? shown;
+  };
   const records = rt.store.slugs().map((slug) => rt.store.require(slug));
   for (const rec of records)
     for (const t of rec.tasks.tasks) {
@@ -63,8 +72,8 @@ export function ledger(rt: Runtime, root: UserRoot | undefined): LedgerRow[] {
       const card = cardOfTask(rt, slug, t);
       rows.push({
         slug,
-        agent: rec.agent.name,
-        title: t.title,
+        agent: name(slug),
+        title: outsideCircle(rt, viewer, slug) ? "" : t.title,
         state: STATE[t.state],
         live: ALIVE.includes(t.state),
         ...(card ? { card } : {}),
@@ -81,11 +90,11 @@ export function ledger(rt: Runtime, root: UserRoot | undefined): LedgerRow[] {
       rows.push({
         slug: i.to,
         agent: name(i.to),
-        title: i.text,
+        title: "",
         state: live ? "asked, no work yet" : (i.resolution ?? "closed"),
         live,
         ...(i.boardCard ? { card: i.boardCard } : {}),
-        asker: rec.agent.name,
+        asker: name(rec.agent.slug),
         askerSlug: rec.agent.slug,
         at: i.askedAt,
         item: i,
@@ -96,18 +105,21 @@ export function ledger(rt: Runtime, root: UserRoot | undefined): LedgerRow[] {
 
 /** One row; the state, the card and the asker stay whole, the title gives way. */
 function rowText(r: LedgerRow): string {
-  const rest = `» · ${r.state}${r.card ? ` · ${r.card}` : ""}${r.asker ? ` · asked by «${clean(r.asker, 30)}»` : ""}`;
-  const lead = `«${clean(r.agent, 30)}» · «`;
-  return `${lead}${clean(r.title, Math.max(20, MAX_ROW - 2 - lead.length - rest.length))}${rest}`;
+  const rest = ` · ${r.state}${r.card ? ` · ${r.card}` : ""}${r.asker ? ` · asked by «${clean(r.asker, 30)}»` : ""}`;
+  const lead = `«${clean(r.agent, 30)}»`;
+  if (!r.title) return `${lead}${rest}`;
+  const room = Math.max(20, MAX_ROW - 7 - lead.length - rest.length);
+  return `${lead} · «${clean(r.title, room)}»${rest}`;
 }
 
 /** The block for a desk's turn or a worker's brief; `skip` names what the reader works on itself. */
 export function ledgerLines(
   rt: Runtime,
+  viewer: string,
   root: UserRoot | undefined,
   skip: (row: LedgerRow) => boolean = () => false,
 ): string[] {
-  const rows = ledger(rt, root).filter((r) => !skip(r));
+  const rows = ledger(rt, viewer, root).filter((r) => !skip(r));
   if (!rows.length) return [];
   const shown = rows.length > MAX_ROWS ? rows.slice(0, MAX_ROWS - 1) : rows;
   return [
@@ -133,7 +145,7 @@ export function alsoOnThis(
   own?: string,
 ): string {
   const x = exchangeOfTurn(rt, slug)?.id;
-  const rows = ledger(rt, root).filter(
+  const rows = ledger(rt, slug, root).filter(
     (r) =>
       r.live &&
       !ofThisTurn(rt, slug, r) &&
@@ -147,8 +159,9 @@ export function alsoOnThis(
 
 /**
  * Work that goes on for the same message on the same card. Not counted: what this
- * very turn started (an ensemble, parts of one job), and the work whose own request
- * this turn answers.
+ * very turn started (an ensemble, parts of one job), the asker's own work when this
+ * turn answers its request (it asked knowing of it), and a request its asker declared
+ * separate: that word was given once and holds for the work done for it.
  */
 export function overlap(
   rt: Runtime,
@@ -158,14 +171,14 @@ export function overlap(
 ): LedgerRow[] {
   if (!root || !card) return [];
   const x = exchangeOfTurn(rt, slug);
-  const asking = x && rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.forTask;
-  return ledger(rt, root).filter(
+  if (x && rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.apart) return [];
+  return ledger(rt, slug, root).filter(
     (r) =>
-      r.live &&
       !!r.task &&
+      IN_HAND.includes(r.task.state) &&
       r.card === card &&
       !ofThisTurn(rt, slug, r) &&
-      !(asking && r.slug === x.asker && r.task.ref === asking),
+      !(x && x.asker !== slug && r.slug === x.asker),
   );
 }
 
@@ -198,7 +211,7 @@ export function overlapRefusal(
   row: LedgerRow,
   opts: { apart: boolean; mayTell: boolean; verb: "start" | "ask" },
 ): string {
-  const said = `Refused: «${clean(row.agent, 60)}» already works on ${row.card} for the same user message: «${clean(row.title, 80)}», ${row.state}.`;
+  const said = `Refused: «${clean(row.agent, 60)}» already works on ${row.card} for the same user message: ${row.title ? `«${clean(row.title, 80)}», ` : ""}${row.state}.`;
   if (opts.apart)
     return `${said} To go on anyway, say in \`why\`, in one line, what this separate work is for.`;
   const entry = turnEntry(rt, slug);

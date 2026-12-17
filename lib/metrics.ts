@@ -28,7 +28,7 @@ export type MetricEvent =
       task?: string;
       overlap?: true;
     }
-  | { kind: "reuse"; matter: boolean; card?: boolean; root?: string; task?: string }
+  | { kind: "reuse"; matter: boolean; card?: boolean; root?: string; task?: string; overlap?: true }
   | { kind: "context"; usedTokens: number; window: number }
   | { kind: "silent"; wake: boolean }
   /** AGT-448: a wake reply that only retold a full result card, not published. */

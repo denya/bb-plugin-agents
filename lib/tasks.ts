@@ -635,6 +635,7 @@ function otherWork(rt: Runtime, slug: string, own?: string): string {
   const x = exchangeOfTurn(rt, slug)?.id;
   return ledgerLines(
     rt,
+    slug,
     rootOfRun(rt, slug),
     (r) => (r.slug === slug && !!own && r.task?.ref === own) || (!!x && r.item?.id === x),
   ).join("\n");
@@ -643,7 +644,10 @@ function otherWork(rt: Runtime, slug: string, own?: string): string {
 /** Each use of a finished work belongs to its own message, like its turn. */
 function newRoot(rt: Runtime, slug: string, task: Task): void {
   delete task.userRoot;
+  delete task.overlap;
   Object.assign(task, rootField(rt, slug));
+  if (overlap(rt, slug, task.userRoot, cardOfTask(rt, slug, task)).some((r) => r.task !== task))
+    task.overlap = true;
 }
 
 /** The desk's note, the user's words or another agent's assignment: one of them is the work. */
@@ -1248,19 +1252,23 @@ async function startTaskInner(
   // AGT-577 (D-145): work on this card for the same message of the user goes on already.
   // A matter's own running work is no second work: this start is a word to it.
   const matterRef = key ? findMatter(record.tasks.tasks, key)?.ref : undefined;
-  const beside = overlap(rt, slug, rootOfRun(rt, slug), boardCard).filter(
-    (r) => !(matterRef && r.slug === slug && r.task?.ref === matterRef),
-  );
-  if (beside[0] && !(declaredApart(args) && args.why?.trim())) {
-    rt.metric(slug, { kind: "refusal", check: "ledger", reason: "card" });
-    throw new Error(
-      overlapRefusal(rt, slug, beside[0], {
-        apart: declaredApart(args),
-        mayTell: beside[0].slug === slug && tellRoute(rt, slug, beside[0].task, {}) === "direct",
-        verb: "start",
-      }),
+  const besideNow = () => {
+    const beside = overlap(rt, slug, rootOfRun(rt, slug), boardCard).filter(
+      (r) => !(matterRef && r.slug === slug && r.task?.ref === matterRef),
     );
-  }
+    if (beside[0] && !(declaredApart(args) && args.why?.trim())) {
+      rt.metric(slug, { kind: "refusal", check: "ledger", reason: "card" });
+      throw new Error(
+        overlapRefusal(rt, slug, beside[0], {
+          apart: declaredApart(args),
+          mayTell: beside[0].slug === slug && tellRoute(rt, slug, beside[0].task, {}) === "direct",
+          verb: "start",
+        }),
+      );
+    }
+    return beside.length > 0;
+  };
+  besideNow();
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
@@ -1523,7 +1531,6 @@ async function startTaskInner(
     ...startMark(rt, slug),
     turn: record.agent.frontDesk.turnEntryId ?? null,
     ...rootField(rt, slug),
-    ...(beside.length ? { overlap: true as const } : {}),
     ...(!exchange &&
     !args.chain &&
     (turnEntry(rt, slug)?.sender.kind === "user" ||
@@ -1594,6 +1601,8 @@ async function startTaskInner(
     throw new Error(
       `${MAX_QUEUED} tasks already wait in this agent's queue: answer the user now, and start more work when one of them finishes.`,
     );
+  // Again with nothing awaited before the push: another agent may have started meanwhile.
+  if (besideNow()) task.overlap = true;
   record.tasks.tasks.push(task);
   // AGT-308 (D-041): the user's own message starts its work at once, whatever the
   // limit; work an agent, a routine or a wake starts waits for a free slot.
@@ -2530,6 +2539,7 @@ async function tellTaskInner(
     matter: !!task.matter || promote,
     ...(args.cardUse ? { card: true } : {}),
     ...(task.userRoot ? { root: rootMetric(task.userRoot) } : {}),
+    ...(task.overlap ? { overlap: true as const } : {}),
     task: task.ref,
   });
   // AGT-557: its record and context stay; a second message shows nothing in BB's list.
