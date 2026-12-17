@@ -92,7 +92,7 @@ test("work no person started shows who asks for what; a routine's line is the sa
     brief: "Result language: Russian",
     routine: { title: "Почта" },
   } as Task;
-  expect(taskWords(run)).toBe("Рутина «Почта»");
+  expect(taskWords(run)).toBe("Routine «Почта»");
 });
 
 test("a row saved by an earlier build keeps its one-part shape; a queued row shows the visible part", async () => {
@@ -112,7 +112,6 @@ test("the thread's header: what waits on the user, how it ended, why it is in th
   } as unknown as Task;
   expect(threadHead(t)).toEqual({
     about: "Trip to Rome",
-    language: "English",
     state: "done",
     label: "Done",
     text: "Booked for 3 May.",
@@ -125,6 +124,6 @@ test("the thread's header: what waits on the user, how it ended, why it is in th
   const allow = { type: "approval", text: "approval: run `git push origin main`" };
   expect(threadHead({ ...t, needsYou: allow } as unknown as Task).text).toBe("allow a command");
   const first = { ...t, language: undefined, brief: "x\n\nResult language: Russian" };
-  expect(threadHead(first as unknown as Task).label).toBe("Готово");
+  expect(threadHead(first as unknown as Task).label).toBe("Done");
   expect(threadHead({ ...t, state: "running" })).toMatchObject({ state: "work", text: "" });
 });

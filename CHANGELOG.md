@@ -16,6 +16,9 @@ The version reached v0.9.x through four feature releases under the earlier minor
 ## Unreleased
 
 - **A clean chat.** Your messages and the agent's answers stay in view. Everything else (messages between agents, results of work an agent asked for, notes, card pointers, status lines) folds into one line, «Activity · N», that opens in place. What waits on you and what failed for you never folds (AGT-556).
+- **You see every answer at once.** What an agent writes to you is a message as soon as it writes it, also while another agent or a worker still works on your request. When it passes your request on, the chat says who has it; when the work comes back, you get a new message, and an earlier one is never rewritten. A phone push comes for the first answer and for the one that closes the request. Answers that earlier versions hid in «Activity» show again (AGT-574).
+- **The plugin speaks English.** Labels, buttons, notices and pushes are English in every chat. Agents still answer in your language (AGT-574).
+- **Fewer resets and threads.** An agent's chat resets by the size of its model's window and of its own start, not at a fixed 128,000 tokens. Asked about something the request already answers, an agent answers in its own chat. New work on a card goes on in the thread that worked on it before (AGT-574).
 - **Answers under the question.** A reply no longer joins an older answer above your latest message.
 - **«Show earlier» keeps your place.** Loading older messages no longer moves what you are reading, also in a short chat (AGT-549).
 - **No stale spinners.** Running work shows once, in the tray above the composer, with its Stop button. A finished result no longer says the agent is still reading it.

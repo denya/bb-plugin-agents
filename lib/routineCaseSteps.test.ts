@@ -859,7 +859,7 @@ test("AGT-563: `done` with no record fails in plain words, unless other work tol
   w.t.language = "Russian";
   await w.end("done", "Проверил сообщения.");
   expect(w.t.state).toBe("failed");
-  expect(w.t.result?.text).toContain("Запуск не записал, чем закончилась проверка сообщений.");
+  expect(w.t.result?.text).toContain("The run did not record how its check of the messages ended.");
   expect(w.r.failures).toBe(3);
 
   const told = await probeRun(["10|1"]);
@@ -1160,7 +1160,7 @@ test("AGT-561: three runs where only the check fell short: each done at once wit
     reply(w.rt, status, 1, status === "done" ? "Файлы разложены." : "");
     await w.rt.processThread("s", "worker");
     expect(w.t.state).toBe("done");
-    expect(w.t.result?.text).toContain("Не проверено: проверок 1 (не хватило материала: 1).");
+    expect(w.t.result?.text).toContain("Not checked: 1 check(s) (not enough material: 1).");
     // The findings may name a client: they are not pasted by the plugin.
     expect(w.t.result?.text).not.toContain("legible");
     expect(w.r.failures).toBe(0);

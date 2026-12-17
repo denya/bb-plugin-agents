@@ -3,8 +3,7 @@
  * thread, so BB shows only a person's words (or one line of who asks for what);
  * the whole instruction goes to the model as an agent-only part, unchanged.
  */
-import { chatLabels } from "./chatLanguage.ts";
-import { expectedLanguage } from "./language.ts";
+import { CHAT_LABELS } from "./chatLanguage.ts";
 import { plainLine } from "./plainLine.ts";
 import type { Runtime } from "./runtime.ts";
 import type { TextItem } from "./stateblock.ts";
@@ -46,9 +45,7 @@ export function shownWords(
 /** The words of a task's thread; a routine's are the same every run. */
 export function taskWords(task: Task): string {
   if (task.words) return task.words;
-  return task.routine
-    ? `${chatLabels(expectedLanguage(task) ?? "").routine} «${task.routine.title}»`
-    : task.title;
+  return task.routine ? `${CHAT_LABELS.routine} «${task.routine.title}»` : task.title;
 }
 
 export const joinWords = (a: string | undefined, b: string | undefined) =>

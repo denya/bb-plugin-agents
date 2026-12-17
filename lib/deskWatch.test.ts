@@ -232,7 +232,7 @@ test("not signed in: the error says where to sign in, and Retry starts a fresh s
     ),
   );
   const n = store.view("s").find((e): e is NoticeEntry => e.kind === "notice");
-  expect(n?.text).toContain("Войдите в аккаунт");
+  expect(n?.text).toContain("Sign in from BB Settings");
   expect(n?.text).not.toContain("401");
   expect(n?.loginLanguage).toBe("Russian");
   expect(n?.deskStuck).toBe(true);

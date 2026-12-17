@@ -224,14 +224,12 @@ stays fast and cheap however long the topic lives.
 16. **Nothing about the owner is built in.** Prompts say "the user" and "they".
     The user's name (`ownerName`) is an optional setting.
 17. **The plugin speaks English.** Everything the plugin writes (interface,
-    notices, headers on messages to threads and agents, prompts, skills, docs)
-    is in English; the front desk answers in the user's language, and the
+    buttons, notices, pushes, headers on messages to threads and agents,
+    prompts, skills, docs) is in English, whatever language the chat is in
+    (owner, 2026-12-17); no exceptions. The front desk answers in the user's language, and the
     user's own words are passed on verbatim. Word lists that recognise the
     user's input (yes-words, stopwords, sensitive-data patterns) may hold other
-    languages. Exceptions, in the
-    chat's language: the line over a card that waits on the user in the agent's
-    chat (`lib/cardAsk.ts`), and the line and push about a routine that cannot
-    start (`lib/probeStall.ts`).
+    languages. `lib/english.test.ts` guards it.
 18. **Full capability; exactly three bans** (owner, 2026-12-02). Agents,
     their workers and routine runs can do everything the user's own BB
     thread can. Exactly three things are refused without the user's own yes:

@@ -1233,7 +1233,7 @@ async function stallTick(rt: Runtime, slug: string, p: Probe, now: number): Prom
     const since = Date.parse(stall.since);
     const age = now - since;
     const text = (reminder: boolean) =>
-      stallText(rt.chatLanguage(slug), {
+      stallText({
         title: r.title,
         since: dayTime(since, rt.clockZone()),
         cause: stall.cause,

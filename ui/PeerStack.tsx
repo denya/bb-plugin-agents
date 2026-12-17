@@ -1,7 +1,7 @@
 // B-206 (AGT-183): two or more messages between agents in a row fold into one
 // stack. AGT-504 (D-100): its head is one muted line «Agents · N · names ·
 // time». A click opens the list as it is today (each message a PeerLine); the
-// head, or «Свернуть N сообщений» under a long list, folds it again.
+// head, or «Collapse N events» under a long list, folds it again.
 // AGT-556: the block holds every row that is not the user's conversation
 // (lib/chatTier.ts): «Activity · N · names · ● k failed · 14:11–14:19». With no
 // agent in it, the newest work's title stands for the names.
@@ -13,9 +13,8 @@ import {
   agentNames,
   eventsLabel,
   namesLabel,
-  type StackLang,
+  STACK_WORDS,
   spanLabel,
-  stackWords,
 } from "../lib/peerStack.ts";
 import type { Avatar as AvatarValue } from "../lib/types.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -57,7 +56,6 @@ export function PeerStack({
   members,
   open,
   onToggle,
-  lang,
   note,
   children,
 }: {
@@ -65,7 +63,6 @@ export function PeerStack({
   open: boolean;
   /** Gets the header, so the chat can keep it in place when the stack folds. */
   onToggle: (head: HTMLButtonElement | null) => void;
-  lang: StackLang;
   /** AGT-556 (D8): what happens with the newest row now, before the names. */
   note?: string | undefined;
   /** The members' own rows (PeerLines), shown while open. */
@@ -75,9 +72,9 @@ export function PeerStack({
   const listId = useId();
   const head = useRef<HTMLButtonElement>(null);
   const n = members.length;
-  const w = stackWords(lang);
+  const w = STACK_WORDS;
   const names = members.map((m) => m.name);
-  const count = eventsLabel(n, lang);
+  const count = eventsLabel(n);
   const first = members[0];
   const newest = members[n - 1];
   const span = first && newest ? spanLabel(first.ts, newest.ts) : "";
@@ -88,7 +85,7 @@ export function PeerStack({
   const faces = [
     ...new Map(members.filter((m) => m.avatar).map((m) => [m.avatar?.slug, m.avatar])).values(),
   ];
-  const label = `${activityCount(n, lang)}${note ? `, ${note}` : ""}${who ? `: ${namesLabel(names, lang) || who}` : ""}, ${span}${failed ? `, ${failed} ${w.failed}` : ""}`;
+  const label = `${activityCount(n)}${note ? `, ${note}` : ""}${who ? `: ${namesLabel(names) || who}` : ""}, ${span}${failed ? `, ${failed} ${w.failed}` : ""}`;
   // AGT-504 (D-100): the run is one muted line «Agents · N · names · time»,
   // like a message header (D-098); a tap opens the messages in place.
   return (
@@ -122,7 +119,7 @@ export function PeerStack({
             ) : null,
           )}
         </span>
-        <span className="shrink-0 whitespace-nowrap font-medium">{activityCount(n, lang)}</span>
+        <span className="shrink-0 whitespace-nowrap font-medium">{activityCount(n)}</span>
         <span className="min-w-0 flex-1 truncate">
           {note || who ? <span aria-hidden>·&nbsp;</span> : null}
           {[note, who].filter(Boolean).join(" · ")}

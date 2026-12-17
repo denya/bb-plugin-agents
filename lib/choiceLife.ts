@@ -22,7 +22,7 @@
 import { z } from "zod";
 import { choiceOf, normAction, selectMember, showView, waitsOnQuestion } from "./choices.ts";
 import { turnEntry } from "./exchange.ts";
-import { chatLabels } from "./language.ts";
+import { CHAT_LABELS } from "./language.ts";
 import type { Runtime } from "./runtime.ts";
 import { answerWorkQuestion } from "./tasks.ts";
 import type { Choice, ChoiceClosedBy, PublicEntry, Task, UserEntry } from "./types.ts";
@@ -599,7 +599,7 @@ export async function sweepChoices(rt: Runtime, now = Date.now()): Promise<void>
       await rt.pushText(
         s,
         `choice-later:${choiceKey(c)}:${c.laterUntil}`,
-        chatLabels(rt.chatLanguage(s)).choice.back(short(c.question)),
+        CHAT_LABELS.choice.back(short(c.question)),
       );
   }
 }

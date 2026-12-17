@@ -1,13 +1,12 @@
-// AGT-510 (D-103): the user's tap on a blocked step's card. «Разрешить» on a
+// AGT-510 (D-103): the user's tap on a blocked step's card. «Allow» on a
 // host or folder opens it in the agent's access file (source user-words, the
 // tap quoted) and starts the same work again in a new thread, since the sandbox
-// reads access at start. «Разрешить» on any other step passes the consent to the
-// work word for word. «Не надо»: the work finishes without the step. The block
+// reads access at start. «Allow» on any other step passes the consent to the
+// work word for word. «Don't»: the work finishes without the step. The block
 // is remembered on the work, so it is never asked again.
 import { grantAccess } from "./accessGrant.ts";
-import { blockedAction, blockedAnswer, blockedKey } from "./blocked.ts";
+import { type Blocked, blockedAction, blockedAnswer, blockedKey } from "./blocked.ts";
 import { choiceOf } from "./choices.ts";
-import { expectedLanguage } from "./language.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 
@@ -17,6 +16,12 @@ export interface TapSaid {
   entryId: string;
 }
 
+/** The plugin's own words for a host or folder; the second as cards opened before AGT-574 hold them. */
+const pluginActions = (b: Blocked) => [
+  blockedAction(b),
+  b.kind === "host" ? `открыть доступ к ${b.value}` : `разрешить запись в ${b.value}`,
+];
+
 /** The tap's verdict on this work's blocked question, or null when it is not such a tap. */
 export function blockedTapOf(rt: Runtime, task: Task, said: TapSaid): "allow" | "deny" | null {
   const q = task.needsYou;
@@ -25,9 +30,8 @@ export function blockedTapOf(rt: Runtime, task: Task, said: TapSaid): "allow" | 
   if (!c?.chosen || c.chosen.option < 0 || !c.action) return null;
   // A host or folder: the tap must approve the plugin's own action for it,
   // never an action the worker wrote (Security, AGT-519 pre-release audit).
-  const want =
-    q.blocked.kind === "step" ? q.action : blockedAction(q.blocked, expectedLanguage(task));
-  if (!want || c.action !== want) return null;
+  const want = q.blocked.kind === "step" ? [q.action] : pluginActions(q.blocked);
+  if (!c.action || !want.includes(c.action)) return null;
   return c.options[c.chosen.option]?.consent ? "allow" : "deny";
 }
 

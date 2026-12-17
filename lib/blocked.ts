@@ -1,11 +1,11 @@
 // AGT-510 (D-103): a block that stopped a worker's step reaches the user as one
-// plain question with «Разрешить» / «Не надо», never as a raw service line.
+// plain question with «Allow» / «Don't», never as a raw service line.
 // Workers end with `BLOCKED: host|dir|step <value>`; older workers and routines
 // still write `needs access: …`. Both lines are taken out of the shown text.
 import { normaliseEntry, rejectEntry } from "./access.ts";
 
 export interface Blocked {
-  /** host/dir: the plugin opens it on «Разрешить»; step: the consent goes to the work. */
+  /** host/dir: the plugin opens it on «Allow»; step: the consent goes to the work. */
   kind: "host" | "dir" | "step";
   value: string;
 }
@@ -54,27 +54,18 @@ export function takeBlocked(text: string): { text: string; blocked?: Blocked } {
 /** Same block as one the user already answered on this work: never asked twice. */
 export const blockedKey = (b: Blocked) => `${b.kind} ${b.value}`.toLowerCase();
 
-const RU = (lang: string | null) => /^russian$/i.test(lang ?? "");
-
 /** The buttons: the first approves (a consent option). */
-export function blockedOptions(lang: string | null): [string, string] {
-  return RU(lang) ? ["Разрешить", "Не надо"] : ["Allow", "Don't"];
-}
+const BLOCKED_OPTIONS = ["Allow", "Don't"];
 
-/** The action a «Разрешить» approves, as the card shows it. */
-export function blockedAction(b: Blocked, lang: string | null): string {
+/** The action an «Allow» approves, as the card shows it. */
+export function blockedAction(b: Blocked): string {
   if (b.kind === "step") return b.value;
-  if (RU(lang))
-    return b.kind === "host" ? `открыть доступ к ${b.value}` : `разрешить запись в ${b.value}`;
   return b.kind === "host" ? `open access to ${b.value}` : `allow writing to ${b.value}`;
 }
 
 /** The plugin's own question for a result that carried a block without one. */
-export function blockedQuestion(b: Blocked, lang: string | null): string {
-  const what = blockedAction(b, lang);
-  return RU(lang)
-    ? `Не сделано: ${what}. Работа остановилась на этом шаге. Разрешить?`
-    : `Not done: ${what}. The work stopped at this step. Allow it?`;
+export function blockedQuestion(b: Blocked): string {
+  return `Not done: ${blockedAction(b)}. The work stopped at this step. Allow it?`;
 }
 
 /** What the waiting work reads after the user's tap. */
@@ -132,18 +123,14 @@ export function refusedAfterYes(
 /** AGT-559: such a block ends the work with one honest line, never with the question again. */
 export function refusedEnvelope<
   E extends { status: string | null; text: string; options?: string[]; action?: string },
->(env: E, r: { block: Blocked; approved: boolean }, lang: string | null): E {
+>(env: E, r: { block: Blocked; approved: boolean }): E {
   // An answered block in a finished result stays a plain result (AGT-510).
   if (env.status !== "question" && !(r.approved && (env.status === "done" || env.status === null)))
     return env;
-  const what = blockedAction(r.block, lang);
+  const what = blockedAction(r.block);
   const line = r.approved
-    ? RU(lang)
-      ? `Не получилось: ${what}. Автоматическая проверка отклонила этот шаг и после твоего «да».`
-      : `Did not work: ${what}. The automatic check refused this step even after your yes.`
-    : RU(lang)
-      ? `Не получилось: ${what}. Ты уже ответил об этом шаге, второй раз не спрашиваю.`
-      : `Did not work: ${what}. You already answered about this step, so it is not asked again.`;
+    ? `Did not work: ${what}. The automatic check refused this step even after your yes.`
+    : `Did not work: ${what}. You already answered about this step, so it is not asked again.`;
   const { options: _o, action: _a, ...rest } = env;
   // A question repeats the request for a yes: only what was done before it stays.
   const done = env.status === "question" ? doneParagraph(env.text) : env.text.trim();
@@ -164,14 +151,14 @@ const doneParagraph = (text: string) =>
  */
 export function blockedEnvelope<
   E extends { status: string | null; text: string; options?: string[]; action?: string },
->(env: E, b: Blocked, lang: string | null): E {
-  const options = blockedOptions(lang);
-  const action = blockedAction(b, lang);
+>(env: E, b: Blocked): E {
+  const options = BLOCKED_OPTIONS;
+  const action = blockedAction(b);
   if (env.status === "done" || env.status === null)
     return {
       ...env,
       status: "question",
-      text: [env.text.trim(), blockedQuestion(b, lang)].filter(Boolean).join("\n\n"),
+      text: [env.text.trim(), blockedQuestion(b)].filter(Boolean).join("\n\n"),
       options: [...options],
       action,
     };
@@ -189,7 +176,7 @@ export function blockedEnvelope<
       ...env,
       text: text.toLowerCase().includes(b.value.toLowerCase())
         ? text
-        : [text, blockedQuestion(b, lang)].filter(Boolean).join("\n\n"),
+        : [text, blockedQuestion(b)].filter(Boolean).join("\n\n"),
       options: [...options],
       action,
     };

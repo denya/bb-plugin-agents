@@ -128,9 +128,9 @@ test("a check's refusal after the yes is one line, no question; a step not yet a
   };
   const r = refusedAfterYes({ approvedStep: COMMAND }, b);
   if (!r) throw new Error("the approved step was not recognised");
-  const out = refusedEnvelope(env, r, "Russian");
+  const out = refusedEnvelope(env, r);
   expect(out.status).toBe("failed");
-  expect(out.text).toStartWith("Не получилось: ");
+  expect(out.text).toStartWith("Did not work: ");
   expect(out.text).toEndWith("Сделано: остальное готово.");
   expect(out.text).not.toContain("Разрешить?");
   expect(out.options).toBeUndefined();
@@ -145,9 +145,9 @@ test("a check's refusal after the yes is one line, no question; a step not yet a
     { kind: "step", value: "git push" },
   );
   if (!again) throw new Error("the answered step was not recognised");
-  expect(refusedEnvelope(env, again, "Russian").status).toBe("failed");
+  expect(refusedEnvelope(env, again).status).toBe("failed");
   const done = { status: "done", text: "Готово." };
-  expect(refusedEnvelope(done, again, "Russian")).toEqual(done);
+  expect(refusedEnvelope(done, again)).toEqual(done);
 });
 
 test("a worker's delete by a relative path comes back once for the full path, then goes on as a card", async () => {

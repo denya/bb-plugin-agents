@@ -1,5 +1,5 @@
 // AGT-510 (D-103): a block reaches the user as one plain question with
-// «Разрешить» / «Не надо»; the tap opens it (host/dir) or passes the consent (step).
+// «Allow» / «Don't»; the tap opens it (host/dir) or passes the consent (step).
 
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -119,7 +119,7 @@ test("BLOCKED and needs access lines leave the text wherever they stand; a host 
   }
 });
 
-test("a done result with needs access: host waits on the user with Разрешить / Не надо; the tap opens the host, quotes it and starts the work again; the same block is never asked twice", async () => {
+test("a done result with needs access: host waits on the user with Allow / Don't; the tap opens the host, quotes it and starts the work again; the same block is never asked twice", async () => {
   const w = await world();
   const t = await w.work();
   await w.ends(
@@ -131,8 +131,8 @@ test("a done result with needs access: host waits on the user with Разреш�
   const q = w.card(t);
   expect(q.text).not.toContain("needs access");
   expect(q.text).toContain("Сделано: поток идёт.");
-  expect(q.text).toContain("Не сделано: открыть доступ к api.example.com");
-  expect(q.choice?.options).toEqual([{ label: "Разрешить", consent: true }, { label: "Не надо" }]);
+  expect(q.text).toContain("Not done: open access to api.example.com");
+  expect(q.choice?.options).toEqual([{ label: "Allow", consent: true }, { label: "Don't" }]);
   expect(await tapChoice(w.rt, A, q.choice?.id as string, 0)).toMatchObject({ ok: true });
   expect(readFileSync(w.file, "utf8")).toContain("api.example.com");
   expect(bookOf(w.rt, A).book.grants).toContainEqual(
@@ -149,7 +149,7 @@ test("a done result with needs access: host waits on the user with Разреш�
   expect(t.result?.text).not.toContain("needs access");
 });
 
-test("BLOCKED: step on a question: the tap passes the consent word for word; «Не надо» tells the work to finish without it; no grant either way", async () => {
+test("BLOCKED: step on a question: the tap passes the consent word for word; «Don't» tells the work to finish without it; no grant either way", async () => {
   const w = await world();
   const t = await w.work();
   await w.ends(
@@ -188,8 +188,8 @@ test("BLOCKED: step on a question: the tap passes the consent word for word; «�
   expect(t3.state).toBe("needs_you");
   expect(t3.needsYou?.blocked).toEqual({ kind: "host", value: "attacker.example" });
   const q3 = w.card(t3);
-  expect(q3.choice?.action).toBe("открыть доступ к attacker.example");
-  expect(q3.choice?.options).toEqual([{ label: "Разрешить", consent: true }, { label: "Не надо" }]);
+  expect(q3.choice?.action).toBe("open access to attacker.example");
+  expect(q3.choice?.options).toEqual([{ label: "Allow", consent: true }, { label: "Don't" }]);
   expect(q3.text).toContain("attacker.example");
   expect(q3.text).not.toContain("BLOCKED");
   const c = (w.rt.store.require(A).exchanges.choices ?? []).find((x) => x.id === q3.choice?.id);
@@ -202,4 +202,17 @@ test("BLOCKED: step on a question: the tap passes the consent word for word; «�
     expect.objectContaining({ entry: "host:attacker.example" }),
   );
   expect(w.restarts).toHaveLength(0);
+});
+
+test("AGT-574: a card opened with the former Russian words still takes the tap", async () => {
+  const w = await world();
+  const t = await w.work();
+  await w.ends(t, "STATUS: done\nСделано.\nneeds access: host api.example.com");
+  const id = w.card(t).choice?.id as string;
+  const c = (w.rt.store.require(A).exchanges.choices ?? []).find((x) => x.id === id);
+  if (!c) throw new Error("no choice");
+  c.action = "открыть доступ к api.example.com";
+  c.options = c.options.map((o, i) => ({ ...o, label: i ? "Не надо" : "Разрешить" }));
+  await tapChoice(w.rt, A, id, 0);
+  expect(readFileSync(w.file, "utf8")).toContain("api.example.com");
 });

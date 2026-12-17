@@ -37,9 +37,9 @@ export type Released = {
   movedTo?: string;
 };
 export const RELEASE = {
-  "no-case": { en: "they belong to no case yet", ru: "дела пока нет" },
-  handled: { en: "already handled", ru: "всё уже сделано" },
-  duplicate: { en: "duplicates", ru: "это дубли" },
+  "no-case": "they belong to no case yet",
+  handled: "already handled",
+  duplicate: "duplicates",
 } as const;
 export type ReleaseReason = keyof typeof RELEASE;
 export type Destination = {
@@ -108,32 +108,23 @@ export type CaseState = {
 /** Why a thread cannot take a case's updates. */
 export type StopCode = keyof typeof STOP;
 export const STOP = {
-  archived: { en: "the thread is archived", ru: "тред в архиве" },
-  deleted: { en: "the thread is deleted", ru: "тред удалён" },
-  hidden: { en: "the thread is hidden", ru: "тред скрыт" },
-  section: { en: "the thread is outside the routine's section", ru: "тред не в секции рутины" },
-  project: { en: "the thread moved to another project", ru: "тред перешёл в другой проект" },
-  username: {
-    en: "the thread's title does not name the client's @username",
-    ru: "в названии треда нет @username клиента",
-  },
-  title: { en: "the thread was renamed", ru: "тред переименован" },
-  desk: { en: "it is an agent's own chat", ru: "это чат самого агента" },
-  routine: { en: "it is a routine run", ru: "это запуск рутины" },
-  attempt: { en: "it is an earlier thread of a work", ru: "это прежний тред работы" },
-  orphan: { en: "no current work of an agent owns it", ru: "у него нет действующей работы агента" },
-  child: { en: "it is a subthread", ru: "это вложенный тред" },
-  closed: { en: "its work is stopped or closed", ru: "работа остановлена или закрыта" },
-  circle: { en: "it is outside the agent's circle", ru: "тред вне круга агента" },
-  target: {
-    en: "it is not among the routine's approved destinations",
-    ru: "тред не в списке разрешённых рутине",
-  },
-  taken: { en: "it belongs to another case", ru: "тред занят другим делом" },
-  settings: {
-    en: "its environment or execution settings are unknown",
-    ru: "неизвестны его среда или настройки запуска",
-  },
+  archived: "the thread is archived",
+  deleted: "the thread is deleted",
+  hidden: "the thread is hidden",
+  section: "the thread is outside the routine's section",
+  project: "the thread moved to another project",
+  username: "the thread's title does not name the client's @username",
+  title: "the thread was renamed",
+  desk: "it is an agent's own chat",
+  routine: "it is a routine run",
+  attempt: "it is an earlier thread of a work",
+  orphan: "no current work of an agent owns it",
+  child: "it is a subthread",
+  closed: "its work is stopped or closed",
+  circle: "it is outside the agent's circle",
+  target: "it is not among the routine's approved destinations",
+  taken: "it belongs to another case",
+  settings: "its environment or execution settings are unknown",
 } as const;
 export type Journal = {
   auth?: Record<string, number>;

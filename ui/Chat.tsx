@@ -33,7 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { cardLive, outcomeLabel } from "../lib/cardAsk.ts";
-import { chatLabels } from "../lib/chatLanguage.ts";
+import { CHAT_LABELS } from "../lib/chatLanguage.ts";
 import { edgeLoad, nextQuestion, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
@@ -99,7 +99,7 @@ import {
   withoutBbPrefix,
   withoutLate,
 } from "../lib/peerLine.ts";
-import { groupStacks, type StackItem, stackLang, stackOpen } from "../lib/peerStack.ts";
+import { groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import {
@@ -1099,7 +1099,7 @@ function CompactResult({
 // ----- AGT-556 (D5.2): the user's decision on a question, one line ----------------
 
 /** «command · allowed»: what a settled approval was about and how it ended. */
-function approvalLine(choice: ChoiceView, labels: ReturnType<typeof chatLabels>["choice"]): string {
+function approvalLine(choice: ChoiceView, labels: (typeof CHAT_LABELS)["choice"]): string {
   const words = labels.approval;
   const how =
     choice.state === "chosen"
@@ -1130,7 +1130,7 @@ function DecisionLine({
   slug: string;
   entry: TaskEntry | AgentEntry;
   choice: ChoiceView;
-  labels: ReturnType<typeof chatLabels>["choice"];
+  labels: (typeof CHAT_LABELS)["choice"];
   onOpen?: (() => void) | undefined;
   onError: (text: string) => void;
 }) {
@@ -1254,7 +1254,7 @@ function PeerLine({
   outgoing: boolean;
   avatar: { slug: string; name: string; avatar: AvatarValue | null } | null;
   tag: string | null;
-  /** The tag's word in the chat's language, when it has one. */
+  /** The tag's word, when it has one. */
   tagLabel?: string | undefined;
   /** AGT-556: the agent's own note: its name alone, no arrow to anyone. */
   solo?: boolean | undefined;
@@ -1464,7 +1464,7 @@ function StatusLine({
   onOpen: () => void;
   onTakeBack: () => void;
   onOpenThread: (threadId: string) => void;
-  /** In the chat's language (AGT-564). */
+  /** The plugin's own words (AGT-574). */
   stoppedLabel: string;
   retryLabel: string;
 }) {
@@ -1858,7 +1858,7 @@ function RunningRow({
 /**
  * A card in a worker's thread that waits on the user (a login, an upload, an
  * approval, a question), shown where the user talks to the agent: one line of
- * what is needed, in the chat's language, and the card itself under it (the
+ * what is needed, and the card itself under it (the
  * worker thread's own view, where BB renders the card and its buttons). Once
  * the card is answered the line stays, folded, with how it ended.
  */
@@ -1950,7 +1950,7 @@ function Notice({
   entry: NoticeEntry;
   onAction: (e: NoticeEntry & { editApply?: boolean }) => void;
 }) {
-  const copy = entry.loginLanguage ? chatLabels(entry.loginLanguage) : null;
+  const copy = entry.loginLanguage ? CHAT_LABELS : null;
   return (
     <div
       // B-177: the text wraps (a URL too) and the buttons move under it on a narrow column.
@@ -3372,10 +3372,7 @@ export function AgentChat({
   };
 
   let lastDay = "";
-  // AGT-564: the server reads it from the user's own messages over the whole
-  // chat; what this page holds (often no message of theirs) never switches it.
-  const language = chatData?.language ?? "English";
-  const copy = chatLabels(language);
+  const copy = CHAT_LABELS;
   const rows: ReactNode[] = [];
   // B-206: rows of messages between agents (row index → entry id) and what a stack shows of them.
   const duplicateReturns = duplicateReturnEntries(entries);
@@ -3413,7 +3410,7 @@ export function AgentChat({
       typeof original.text === "string"
         ? shownResult(withoutLate(original.text))
         : null;
-    // AGT-564: work that was stopped says so in the chat's language.
+    // AGT-564: work that was stopped says so.
     const ended = endedReturn(original);
     const said = ended
       ? copy.ended[ended.byUser ? "byUser" : ended.how](ended.title)
@@ -4114,7 +4111,6 @@ export function AgentChat({
   }
   // B-206: two or more messages between agents in a row fold into one stack.
   // Rows that render nothing are not items, so they never break a run.
-  const lang = stackLang(language);
   const items: StackItem<ReactNode>[] = [];
   rows.forEach((row, i) => {
     if (row === null || row === undefined || row === false) return;
@@ -4136,7 +4132,6 @@ export function AgentChat({
         key={`stack:${part.ids[0]}`}
         members={members}
         open={isOpen}
-        lang={lang}
         note={awaitedIds.has(part.ids.at(-1) ?? "") ? copy.readingResult : undefined}
         onToggle={(head) => {
           // Folding shrinks the list; at the end the browser clamps the scroll
@@ -4346,11 +4341,7 @@ export function AgentChat({
               offscreen.length ? (
                 <button
                   type="button"
-                  aria-label={
-                    lang === "ru"
-                      ? `К следующему вопросу, всего ${waiting.length}`
-                      : `Next question, ${waiting.length} total`
-                  }
+                  aria-label={`Next question, ${waiting.length} total`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={toNextWaiting}
                   className="flex h-8 min-w-9 shrink-0 pointer-coarse:size-10 items-center justify-center gap-1 rounded-full border border-warning bg-background px-1 text-xs tabular-nums text-warning-text shadow-sm hover:bg-state-hover"

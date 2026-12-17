@@ -571,16 +571,15 @@ comments, UI strings and `aria-label`s, notices, CLI help, tool descriptions,
 headers on messages to threads and agents, the seed, skills, docs, commit
 messages and test names. Allowed exceptions: lexicons that recognise user input,
 kept in named constants (yes-words, route stopwords, password keywords);
-fixtures of user input in tests; the front desk's replies, which follow the
-user's language; and two lines in the chat's language: the one over a card that
-waits on the user (`lib/cardAsk.ts`) and the one about a routine that cannot
-start (`lib/probeStall.ts`). A user's quoted words are passed on verbatim.
+fixtures of user input in tests; and the front desk's replies, which follow the
+user's language. No label, button, notice or push follows the chat's language
+(owner, 2026-12-17). A user's quoted words are passed on verbatim.
 
 **Why here.** The plugin is public and neutral. A header in one language looks
 foreign in a thread whose user writes in another.
 
 **Check.** `rg -Pn '\p{Cyrillic}' ui lib server.ts skills docs --glob '!*.test.ts'`:
-each hit is inside a lexicon constant or one of those two files.
+each hit is inside a lexicon constant. `lib/english.test.ts` runs this check.
 
 **Examples (live, D2).**
 - `ui/Chat.tsx:1554`, `:1563`, `:1570`: the "New messages" divider and the

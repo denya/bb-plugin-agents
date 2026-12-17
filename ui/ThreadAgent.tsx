@@ -20,7 +20,7 @@ import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { agentMenuEntry } from "../lib/agentMenu.ts";
 import type { forThreads } from "../lib/bindings.ts";
-import { chatLabels } from "../lib/chatLanguage.ts";
+import { CHAT_LABELS } from "../lib/chatLanguage.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { rowMark } from "../lib/rowMark.ts";
 import { NO_SECTION, sectionMoveEntry, sectionMoveWrites } from "../lib/sectionMove.ts";
@@ -293,7 +293,7 @@ function WorkHead({
           <ChoiceCard
             slug={head.ask.slug}
             choice={head.ask.choice}
-            labels={chatLabels(head.language).choice}
+            labels={CHAT_LABELS.choice}
             showQuestion={false}
             inThread
             onOther={() => undefined}

@@ -3,8 +3,8 @@
 // in the agent's chat where the user talks to the agent (B-078). Pure, no I/O.
 //
 // The card itself stays in the worker's thread: BB has no API to move or copy
-// an interaction into another thread. The agent's chat shows one line in the
-// chat's language that says what is needed, with the card embedded under it
+// an interaction into another thread. The agent's chat shows one line
+// that says what is needed, with the card embedded under it
 // (ui/Chat.tsx CardAsk renders the worker thread's ThreadChat), and after the
 // user acts the line shows how it ended.
 
@@ -26,12 +26,6 @@ export interface CardLike {
 }
 
 export type CardOutcome = "done" | "declined" | "cancelled" | "expired" | "closed";
-
-type Lang = "Russian" | "Spanish" | "English";
-
-function lang(language: string | null | undefined): Lang {
-  return language === "Russian" || language === "Spanish" ? language : "English";
-}
 
 /** The host of a URL the card names, never its path or query. */
 function hostOf(value: unknown): string | null {
@@ -55,57 +49,30 @@ type CardKind =
   | "question"
   | "other";
 
-const LINES: Record<CardKind, Record<Lang, (x: string) => string>> = {
-  "secret-login": {
-    Russian: (site) => `Сохрани логин${site ? ` для ${site}` : ""} в 1Password — карточка ниже.`,
-    Spanish: (site) =>
-      `Guarda el login${site ? ` de ${site}` : ""} en 1Password: la tarjeta está abajo.`,
-    English: (site) =>
-      `Save the login${site ? ` for ${site}` : ""} in 1Password: the card is below.`,
-  },
-  "secrets-connect": {
-    Russian: () => "Подключи 1Password — карточка ниже.",
-    Spanish: () => "Conecta 1Password: la tarjeta está abajo.",
-    English: () => "Connect 1Password: the card is below.",
-  },
-  "upload-approval": {
-    Russian: () => "Разреши загрузить файлы — карточка ниже.",
-    Spanish: () => "Aprueba la subida de archivos: la tarjeta está abajo.",
-    English: () => "Approve the file upload: the card is below.",
-  },
-  approval: {
-    Russian: (what) => `Нужно твоё разрешение${what ? `: ${what}` : ""} — карточка ниже.`,
-    Spanish: (what) => `Necesito tu permiso${what ? `: ${what}` : ""}. La tarjeta está abajo.`,
-    English: (what) => `Your approval is needed${what ? `: ${what}` : ""}. The card is below.`,
-  },
-  question: {
-    Russian: (q) => `Вопрос по задаче${q ? `: ${q}` : ""} — ответь в карточке ниже.`,
-    Spanish: (q) => `Una pregunta${q ? `: ${q}` : ""}. Responde en la tarjeta de abajo.`,
-    English: (q) => `A question${q ? `: ${q}` : ""}. Answer in the card below.`,
-  },
-  other: {
-    Russian: (t) => `Карточка ждёт тебя${t ? `: ${t}` : ""} — она ниже.`,
-    Spanish: (t) => `Una tarjeta te espera${t ? `: ${t}` : ""}. Está abajo.`,
-    English: (t) => `A card waits for you${t ? `: ${t}` : ""}. It is below.`,
-  },
+const LINES: Record<CardKind, (x: string) => string> = {
+  "secret-login": (site) =>
+    `Save the login${site ? ` for ${site}` : ""} in 1Password: the card is below.`,
+  "secrets-connect": () => "Connect 1Password: the card is below.",
+  "upload-approval": () => "Approve the file upload: the card is below.",
+  approval: (what) => `Your approval is needed${what ? `: ${what}` : ""}. The card is below.`,
+  question: (q) => `A question${q ? `: ${q}` : ""}. Answer in the card below.`,
+  other: (t) => `A card waits for you${t ? `: ${t}` : ""}. It is below.`,
 };
 
 /**
- * One line, in the chat's language, that says what the card asks. Only
+ * One line that says what the card asks. Only
  * whitelisted fields of the card reach it: a site's host, an approval's
  * command or tool, a question's prompt, a plugin card's title.
  */
-export function cardAsk(card: CardLike, language: string | null | undefined): string {
-  const l = lang(language);
+export function cardAsk(card: CardLike): string {
   const p = card.payload ?? {};
   const o = card.origin ?? {};
   const renderer = o.kind === "plugin" && o.pluginId === "vm" ? (o.rendererId ?? "") : "";
   if (renderer === "secret-login") {
     const data = (p.data ?? {}) as { site?: unknown };
-    return LINES["secret-login"][l](hostOf(data.site) ?? "");
+    return LINES["secret-login"](hostOf(data.site) ?? "");
   }
-  if (renderer === "secrets-connect" || renderer === "upload-approval")
-    return LINES[renderer][l]("");
+  if (renderer === "secrets-connect" || renderer === "upload-approval") return LINES[renderer]("");
   if (p.kind === "approval") {
     const s = p.subject ?? {};
     const what =
@@ -114,16 +81,16 @@ export function cardAsk(card: CardLike, language: string | null | undefined): st
         : s.kind === "tool_use" && s.tool
           ? s.tool
           : "";
-    return LINES.approval[l](what);
+    return LINES.approval(what);
   }
   if (p.kind === "user_question") {
     const q = (p.questions ?? [])
       .map((x) => x.prompt ?? "")
       .filter(Boolean)
       .join(" / ");
-    return LINES.question[l](clip(q, 200));
+    return LINES.question(clip(q, 200));
   }
-  return LINES.other[l](clip(p.title ?? "", 120));
+  return LINES.other(clip(p.title ?? "", 120));
 }
 
 /**

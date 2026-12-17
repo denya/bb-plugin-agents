@@ -149,14 +149,13 @@ test("2. the user's result: one push, the desk's first paragraph, with the desk 
     expect(p.body).not.toContain(bad);
 });
 
-test("3. the push is in the chat's language: a Spanish reply, Spanish and Russian templates", async () => {
+test("3. the push is the agent's words in their language; the plugin's own line is English", async () => {
   const a = await setup();
   await a.result(a.task(), "STATUS: done\nTotales listos.");
   await a.deskTurn("w1", "Listo: el total más alto es A, 1 351,75.\n\nEl resto en la tarjeta.");
   expect(a.pushes.map((p) => p.body)).toEqual(["Listo: el total más alto es A, 1 351,75."]);
-  expect(pushTemplate("Spanish", "done", "Ledger totals")).toBe("Listo: «Ledger totals»");
-  expect(pushTemplate("Russian", "failed", "Итоги")).toBe("Не получилось: «Итоги»");
-  expect(pushTemplate("Klingon", "done", "X")).toBe("Done: “X”");
+  expect(pushTemplate("done", "Ledger totals")).toBe("Done: “Ledger totals”");
+  expect(pushTemplate("failed", "Итоги")).toBe("Didn't work out: “Итоги”");
 });
 
 test("4. one push per event: the same key twice pushes once", async () => {

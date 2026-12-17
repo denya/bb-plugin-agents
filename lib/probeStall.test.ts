@@ -568,8 +568,8 @@ describe("what the user is told", () => {
     await w.run(since + 10 * MINUTE);
     expect(w.jams()).toHaveLength(1);
     expect(w.jams()[0]).toMatchObject({ level: "error", settled: false });
-    expect(w.jams()[0]?.text).toContain("Рутина «Transfers» не может начать работу с 30.11");
-    expect(w.jams()[0]?.text).toContain("Ждут сообщений: 1.");
+    expect(w.jams()[0]?.text).toContain("The routine «Transfers» cannot start since 30.11");
+    expect(w.jams()[0]?.text).toContain("Messages waiting: 1.");
     expect(w.jams()[0]?.text).not.toContain("fictional");
     expect(probeJams(w.rt, w.now)).toBe(1);
     expect(probeView(w.rt, "s", w.id, w.now)?.stall?.why).toContain("no model account");
@@ -582,7 +582,7 @@ describe("what the user is told", () => {
     await w.run(since + 24 * 60 * MINUTE + 30 * MINUTE, 15 * MINUTE);
     expect(w.pushes).toHaveLength(1);
     expect(w.jams().map((x) => x.settled)).toEqual([true, false]);
-    expect(w.jams()[1]?.text).toContain("всё ещё");
+    expect(w.jams()[1]?.text).toContain("still cannot start");
     w.model(null);
     await w.run(w.now + 16 * MINUTE);
     expect(w.spawns).toHaveLength(1);
@@ -636,13 +636,12 @@ describe("what the user is told", () => {
     expect(w.pushes).toHaveLength(1);
   });
 
-  test("the line speaks the chat's language and names no message text", () => {
+  test("the line names the cause and no message text", () => {
     const x = { title: "T", since: "16.12 13:49", cause: "limit", waiting: 10 } as const;
-    expect(stallText("Russian", { ...x, reminder: false })).toBe(
-      "Рутина «T» не может начать работу с 16.12 13:49: лимит модели исчерпан. Ждут сообщений: 10. Повторяю сам, ничего не потеряно.",
+    expect(stallText({ ...x, reminder: false })).toBe(
+      "The routine «T» cannot start since 16.12 13:49: the model is at its usage limit. Messages waiting: 10. It is retried automatically; nothing is lost.",
     );
-    expect(stallText("Spanish", { ...x, reminder: false })).toContain("no puede empezar desde");
-    expect(stallText("English", { ...x, reminder: true })).toContain("still cannot start since");
+    expect(stallText({ ...x, reminder: true })).toContain("still cannot start since");
   });
 });
 

@@ -288,7 +288,7 @@ function stopCase(c: CaseState, code: StopCode) {
     c.stops = (c.stops ?? 0) + 1;
     c.stop = { code, n: c.stops };
   }
-  c.hold = `No fitting thread: ${STOP[code].en}.`;
+  c.hold = `No fitting thread: ${STOP[code]}.`;
 }
 
 /** Puts the case on this thread. False when another case holds it. No open send may exist. */
@@ -415,11 +415,11 @@ export async function bindCase(
   if (t?.sectionId && sections.has(t.sectionId)) c.section = t.sectionId;
   const { fit, reasons } = await choose(rt, key, from, c, [a.thread]);
   const found = fit[0];
-  if (!found) throw new Error(`Not bound: ${STOP[reasons[0]?.code ?? "settings"].en}.`);
+  if (!found) throw new Error(`Not bound: ${STOP[reasons[0]?.code ?? "settings"]}.`);
   return transaction(root, (j) => {
     const live = j.cases[key]!;
     refuseBusy(live);
-    if (!bindPlaceOf(j, key, live, found.place)) throw new Error(`Not bound: ${STOP.taken.en}.`);
+    if (!bindPlaceOf(j, key, live, found.place)) throw new Error(`Not bound: ${STOP.taken}.`);
     live.handles = c.handles;
     live.candidates = [...new Set([a.thread, ...(live.candidates ?? [])])];
     if (!key.startsWith(a.caseKey)) live.caseKey ??= a.caseKey;

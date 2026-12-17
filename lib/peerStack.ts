@@ -4,8 +4,6 @@
 // AGT-556: a member is now every row of the activity layer (lib/chatTier.ts),
 // not only a message between agents: one block per stretch between talk rows.
 
-export type StackLang = "ru" | "es" | "en";
-
 /** One rendered row of the chat, as the grouping sees it. */
 export type StackItem<T> = { kind: "member"; id: string; row: T } | { kind: "other"; row: T };
 
@@ -43,38 +41,14 @@ export function groupStacks<T>(items: ReadonlyArray<StackItem<T>>): StackPart<T>
 export const stackOpen = (ids: readonly string[], open: ReadonlySet<string>) =>
   ids.some((id) => open.has(id));
 
-/**
- * The words of the blocks for the chat's language (Runtime.chatLanguage: what the
- * user writes). AGT-564: never from the newest text, which may be a command.
- */
-export const stackLang = (language: string): StackLang =>
-  language === "Russian" ? "ru" : language === "Spanish" ? "es" : "en";
+/** «2 messages», «1 message». */
+export const messagesLabel = (n: number): string => `${n} ${n === 1 ? "message" : "messages"}`;
 
-/** «5 сообщений», «2 mensajes», «1 message». Russian plurals: 1, 2–4, 5+ (11–14 → many). */
-export function messagesLabel(n: number, lang: StackLang): string {
-  if (lang === "ru") {
-    const d = n % 10;
-    const dd = n % 100;
-    const w =
-      d === 1 && dd !== 11
-        ? "сообщение"
-        : d >= 2 && d <= 4 && (dd < 12 || dd > 14)
-          ? "сообщения"
-          : "сообщений";
-    return `${n} ${w}`;
-  }
-  if (lang === "es") return `${n} ${n === 1 ? "mensaje" : "mensajes"}`;
-  return `${n} ${n === 1 ? "message" : "messages"}`;
-}
-
-/** «Forge, Architect»; three or more: «Forge, Architect и ещё 2». */
-export function namesLabel(names: readonly string[], lang: StackLang): string {
+/** «Forge, Architect»; three or more: «Forge, Architect and 2 more». */
+export function namesLabel(names: readonly string[]): string {
   const uniq = [...new Set(names.filter(Boolean))];
   if (uniq.length <= 2) return uniq.join(", ");
-  const more = uniq.length - 2;
-  const and =
-    lang === "ru" ? `и ещё ${more}` : lang === "es" ? `y ${more} más` : `and ${more} more`;
-  return `${uniq.slice(0, 2).join(", ")} ${and}`;
+  return `${uniq.slice(0, 2).join(", ")} and ${uniq.length - 2} more`;
 }
 
 /**
@@ -86,38 +60,19 @@ export function agentNames(names: readonly string[]): string {
   return uniq.length <= 3 ? uniq.join(", ") : `${uniq.slice(0, 3).join(", ")} +${uniq.length - 3}`;
 }
 
-/**
- * AGT-556 (was AGT-504 «Agents · 7»): the block holds everything that is not
- * the user's conversation, so its word is «Activity», in the chat's language.
- */
-export const activityCount = (n: number, lang: StackLang): string =>
-  `${lang === "ru" ? "Работа" : lang === "es" ? "Actividad" : "Activity"} · ${n}`;
+/** AGT-556: the block holds everything that is not the user's conversation. */
+export const activityCount = (n: number): string => `Activity · ${n}`;
 
-/** «5 событий», «2 eventos», «1 event»: the block's size for a screen reader. */
-export function eventsLabel(n: number, lang: StackLang): string {
-  if (lang === "ru") {
-    const d = n % 10;
-    const dd = n % 100;
-    const w =
-      d === 1 && dd !== 11
-        ? "событие"
-        : d >= 2 && d <= 4 && (dd < 12 || dd > 14)
-          ? "события"
-          : "событий";
-    return `${n} ${w}`;
-  }
-  if (lang === "es") return `${n} ${n === 1 ? "evento" : "eventos"}`;
-  return `${n} ${n === 1 ? "event" : "events"}`;
-}
+/** «2 events», «1 event»: the block's size for a screen reader. */
+export const eventsLabel = (n: number): string => `${n} ${n === 1 ? "event" : "events"}`;
 
-/** The fixed words of the stack in the chat's language. */
-export function stackWords(lang: StackLang) {
-  return lang === "ru"
-    ? { fold: "Свернуть", failed: "сбой", between: "между агентами", notSent: "не доставлено" }
-    : lang === "es"
-      ? { fold: "Plegar", failed: "fallo", between: "entre agentes", notSent: "no entregado" }
-      : { fold: "Fold", failed: "failed", between: "between agents", notSent: "not delivered" };
-}
+/** The fixed words of the stack. */
+export const STACK_WORDS = {
+  fold: "Collapse",
+  failed: "failed",
+  between: "between agents",
+  notSent: "not delivered",
+};
 
 /**
  * The stack's time span: «14:02–14:31» (24-hour locales), «7:51–9:44 PM»

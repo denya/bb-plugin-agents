@@ -27,7 +27,6 @@ import {
 import { caseCandidate, observe, resource, timed } from "./caseQuota.ts";
 import { chainAfter, linkKey } from "./fallback.ts";
 import { sha256 } from "./ids.ts";
-import { expectedLanguage } from "./language.ts";
 import { classifyFailure } from "./limits.ts";
 import { pauseReason } from "./pause.ts";
 import { cachedProbes, probeApprovalValid, probeStopped } from "./probes.ts";
@@ -267,17 +266,17 @@ const caseRun = (rt: Runtime, slug: string, t: Task) =>
     .routines.routines.find((r) => r.id === t.routine?.id)
     ?.action.brief.includes("[Case update");
 
-const CAUSES: Record<Cause | "file" | "model" | "text", [string, string]> = {
-  material: ["не хватило материала", "not enough material"],
-  pages: ["просмотрены не все страницы", "not every page was read"],
-  answer: ["нет ответа по форме", "no answer in the required form"],
-  tool: ["проверяющий вышел за пределы материала", "the check went outside its material"],
-  timeout: ["нет ответа вовремя", "no answer in time"],
-  failed: ["сбой проверки", "the check failed"],
-  lost: ["запуск проверки не подтверждён", "the start was not confirmed"],
-  file: ["файл страницы пропал или изменился", "a page file is gone or changed"],
-  model: ["нет модели, которой можно показать страницы", "no model may see the pages"],
-  text: ["текст для проверки не сохранён", "the text to check was not saved"],
+const CAUSES: Record<Cause | "file" | "model" | "text", string> = {
+  material: "not enough material",
+  pages: "not every page was read",
+  answer: "no answer in the required form",
+  tool: "the check went outside its material",
+  timeout: "no answer in time",
+  failed: "the check failed",
+  lost: "the start was not confirmed",
+  file: "a page file is gone or changed",
+  model: "no model may see the pages",
+  text: "the text to check was not saved",
 };
 /**
  * AGT-561: the line of the run's report on what ended unchecked, or null. Counts and
@@ -285,7 +284,6 @@ const CAUSES: Record<Cause | "file" | "model" | "text", [string, string]> = {
  */
 export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | null {
   if (!caseRun(rt, slug, t)) return null;
-  const at = expectedLanguage(t) === "Russian" ? 0 : 1;
   return transaction(rt.store.root, (j) => {
     const run = runKey(slug, t);
     const aside = setAside(j, run);
@@ -301,19 +299,15 @@ export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | nul
     for (const s of checks) {
       const by = s.dropped?.by;
       const cause = s.insufficient?.cause ?? (by === "file" || by === "model" ? by : "text");
-      const name = CAUSES[cause][at];
+      const name = CAUSES[cause];
       causes.set(name, (causes.get(name) ?? 0) + 1);
     }
     const why = [...causes].map(([name, n]) => `${name}: ${n}`).join("; ");
     const parts = [
-      checks.length
-        ? at
-          ? `${checks.length} check(s) (${why})`
-          : `проверок ${checks.length} (${why})`
-        : "",
-      drafts ? (at ? `${drafts} draft(s) held back` : `черновиков придержано ${drafts}`) : "",
+      checks.length ? `${checks.length} check(s) (${why})` : "",
+      drafts ? `${drafts} draft(s) held back` : "",
     ].filter(Boolean);
-    return parts.length ? `${at ? "Not checked" : "Не проверено"}: ${parts.join(", ")}.` : null;
+    return parts.length ? `Not checked: ${parts.join(", ")}.` : null;
   });
 }
 
@@ -330,12 +324,8 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
     const run = runKey(slug, t);
     const aside = setAside(j, run);
     const settled = tacit && !!t.routine?.probe;
-    const ru = expectedLanguage(t) === "Russian";
     const entries = j.runs?.[run] ?? (settled ? {} : null);
-    if (!entries)
-      return ru
-        ? "Запуск не записал, чем закончилась проверка сообщений."
-        : "The run did not record how its check of the messages ended.";
+    if (!entries) return "The run did not record how its check of the messages ended.";
     if (t.routine?.probe && !settled) {
       const events = p?.pending?.approval?.events;
       if (
@@ -345,9 +335,7 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
           return !parts || !entries[keyFor(parts[1]!, parts[2]!, parts[3]!)];
         })
       )
-        return ru
-          ? "Запуск не записал итог по части сообщений."
-          : "The run did not record an outcome for some of the messages.";
+        return "The run did not record an outcome for some of the messages.";
     }
     const ids = Object.values(entries)
       .flat()

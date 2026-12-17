@@ -102,7 +102,7 @@ import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import {
-  chatLabels,
+  CHAT_LABELS,
   conversationLanguage,
   draftProblem,
   draftResult,
@@ -3654,10 +3654,7 @@ export class Runtime {
                   record.tasks.tasks,
                   !!prefix,
                   checked,
-                  (title) => {
-                    const language = this.chatLanguage(slug);
-                    return `${title} · ${language === "Russian" ? "в работе" : language === "Spanish" ? "en curso" : "in progress"}`;
-                  },
+                  (title) => `${title} · in progress`,
                 );
                 if (filtered === null) {
                   needsCheck = true;
@@ -3811,7 +3808,7 @@ export class Runtime {
           kind: "notice",
           level: "error",
           text: loginLanguage
-            ? chatLabels(loginLanguage).login
+            ? CHAT_LABELS.login
             : `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
           action: "retry-front-desk",
           ...(loginLanguage ? { loginLanguage } : {}),
@@ -4277,7 +4274,7 @@ export class Runtime {
       key: idempotencyKey,
       payload: {
         title: scrub(record.agent.name).slice(0, 80),
-        body: pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
+        body: pushTemplate("failed", scrub(task.title)),
         ...(threadId ? { threadId } : {}),
         idempotencyKey,
       },
@@ -4314,16 +4311,10 @@ export class Runtime {
         : undefined;
     if (failure) {
       key = failure.key;
-      const language = this.chatLanguage(slug);
-      const next =
-        language === "Russian"
-          ? "Проверьте, что уже сделано, затем нажмите «Повторить»."
-          : language === "Spanish"
-            ? "Comprueba lo que ya se hizo y pulsa Reintentar."
-            : "Check what already ran, then choose Retry.";
+      const next = "Check what already ran, then choose Retry.";
       extra = {
         ...extra,
-        text: [pushTemplate(language, "failed", task.title), extra.text || task.result?.text, next]
+        text: [pushTemplate("failed", task.title), extra.text || task.result?.text, next]
           .filter(Boolean)
           .join("\n\n"),
       };
@@ -4699,7 +4690,7 @@ export class Runtime {
           // The run failed: coverage by other work must not count it as quiet.
           if (task.routine) delete task.routine.covered;
           parsed.status = "failed";
-          parsed.text = `Не завершено / Incomplete: ${blocking}`;
+          parsed.text = `Incomplete: ${blocking}`;
           parsed.files = [];
           delete parsed.details;
           delete parsed.sources;
@@ -4708,10 +4699,7 @@ export class Runtime {
           task.caseWait.told = true;
           const own = pending.filter((p) => p.route === "local").length;
           const updates = pending.filter((p) => !p.step).length;
-          const line =
-            expectedLanguage(task) === "Russian"
-              ? `Не подтверждено за ${CASE_WAIT_MS / 60000}\u00a0минут: проверок в этом запуске ${own}, обновлений в тредах дел ${updates}.`
-              : `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${own} check(s) of this run, ${updates} update(s) in case threads.`;
+          const line = `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${own} check(s) of this run, ${updates} update(s) in case threads.`;
           if (parsed.status === "nothing") parsed.status = "done";
           const report = task.caseWait.report;
           parsed.text = [...new Set([report?.text, parsed.text, line])]
@@ -4763,9 +4751,9 @@ export class Runtime {
       // AGT-559: a step the user already allowed (or answered) is never a second question.
       const refused = quiet ? null : refusedAfterYes(task, taken.blocked);
       const env = refused
-        ? refusedEnvelope(plain, refused, expectedLanguage(task))
+        ? refusedEnvelope(plain, refused)
         : blocked
-          ? blockedEnvelope(plain, blocked, expectedLanguage(task))
+          ? blockedEnvelope(plain, blocked)
           : plain;
       if (!quiet && (env.status === "done" || env.status === null)) {
         const reply = task.draftLanguage ? (draftResult(o.text) ?? draftResult(env.text)) : null;
@@ -4789,10 +4777,7 @@ export class Runtime {
         }
         if (correction) {
           env.status = "failed";
-          env.text =
-            language === "Russian"
-              ? "Не удалось подтвердить язык черновика. Результат отклонён."
-              : correction;
+          env.text = "The language of the draft could not be confirmed. The result was rejected.";
           env.files = [];
           delete env.details;
           delete env.sources;
@@ -5773,17 +5758,10 @@ export class Runtime {
     if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
     const eventKey = this.waitKey(task);
     if (this.store.hasKey(slug, eventKey)) return;
-    const language = this.chatLanguage(slug);
-    const text =
-      language === "Russian"
-        ? "Жду резервную модель."
-        : language === "Spanish"
-          ? "Esperando un modelo alternativo."
-          : "Waiting for a fallback model.";
     await this.append(slug, {
       kind: "notice",
       level: "info",
-      text: `«${scrub(task.title)}»: ${text}`,
+      text: `«${scrub(task.title)}»: Waiting for a fallback model.`,
       eventKey,
     });
   }
@@ -5793,18 +5771,10 @@ export class Runtime {
   }
   private async switchNotice(slug: string, task: Task, note: string) {
     if (this.store.hasKey(slug, this.switchKey(task))) return;
-    const language = this.chatLanguage(slug);
-    const model = scrub(task.modelLabel || task.model);
-    const progress =
-      language === "Russian"
-        ? `Продолжаю на модели ${model}.`
-        : language === "Spanish"
-          ? `Continúo con el modelo ${model}.`
-          : scrub(note);
     await this.append(slug, {
       kind: "notice",
       level: "info",
-      text: `«${scrub(task.title)}»: ${progress}`,
+      text: `«${scrub(task.title)}»: ${scrub(note)}`,
       eventKey: this.switchKey(task),
     });
   }
@@ -6680,15 +6650,9 @@ export class Runtime {
     if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
     const eventKey = `${task.ref}:${task.revision}:waiting-for-model`;
     if (this.store.hasKey(slug, eventKey)) return;
-    const language = this.chatLanguage(slug);
     const auth = task.recovery?.cause === "auth";
     const title = scrub(task.title, this.titleOf(slug), this.noteIdOf(slug));
-    const text =
-      language === "Russian"
-        ? `«${title}» пока не выполнено. ${auth ? "Требуется повторный вход, доступного резерва нет." : "Сейчас нет доступной модели."} Продолжу автоматически, когда появится доступ.`
-        : language === "Spanish"
-          ? `«${title}» está pendiente. ${auth ? "La sesión caducó y no hay alternativa disponible." : "No hay modelos disponibles."} Continuaré automáticamente cuando haya acceso.`
-          : `“${title}” is pending. ${auth ? "Sign-in expired and no fallback is available." : "No model is available."} I’ll resume automatically when access returns.`;
+    const text = `“${title}” is pending. ${auth ? "Sign-in expired and no fallback is available." : "No model is available."} I’ll resume automatically when access returns.`;
     const waiting = this.store.view(slug).find((e) => e.eventKey === this.waitKey(task));
     if (waiting?.kind === "notice" && !waiting.settled)
       await this.store.patch(slug, waiting.id, { settled: true });
@@ -6723,11 +6687,7 @@ export class Runtime {
         return;
       }
       if (this.disposed) return;
-      await this.sendPush(
-        slug,
-        delivery,
-        pushTemplate(this.chatLanguage(slug), "failed", scrub(task.title)),
-      );
+      await this.sendPush(slug, delivery, pushTemplate("failed", scrub(task.title)));
       return;
     }
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
@@ -6739,8 +6699,7 @@ export class Runtime {
     if (isSandbox(slug, this.store.get(slug))) return;
     const clean = scrub(text, this.titleOf(slug));
     let body = notForUser(clean) ? "" : pushBody(clean);
-    if (!body && opts.template)
-      body = pushTemplate(this.chatLanguage(slug), opts.template, scrub(task.title));
+    if (!body && opts.template) body = pushTemplate(opts.template, scrub(task.title));
     if (!body) return;
     await this.sendPush(
       slug,
@@ -6972,7 +6931,7 @@ export class Runtime {
   /**
    * AGT-406 (SPEC v1 C, v1.1): the result of the user's own work woke the desk;
    * the desk's reply is the push. A desk that said nothing, failed or was cut
-   * short gives one push in the chat's language instead.
+   * short gives one push instead.
    */
   private async pushWakeEnd(
     slug: string,
@@ -8017,8 +7976,8 @@ export class Runtime {
       const kind = interaction.payload.kind;
       const type: NeedsYou["type"] = kind === "approval" ? "approval" : "native-question";
       const text = describeInteraction(interaction);
-      // The line the chat shows, in the chat's language (B-078).
-      const ask = cardAsk(interaction as CardLike, this.chatLanguage(info.slug));
+      // The line the chat shows (B-078).
+      const ask = cardAsk(interaction as CardLike);
       // B-144 / B-165 W5: a provider's approval card in work another agent
       // asked for goes to that agent (it approves technical steps; the
       // question check keeps money, people and privacy the user's). Decided

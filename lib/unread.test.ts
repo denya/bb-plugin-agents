@@ -480,7 +480,7 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
   });
   expect(lastPublic([own], "the list")).toEqual({ line: "Working on the list", at: null });
   const russian = { ...own, text: "Проверь список." } as PublicEntry;
-  expect(lastPublic([russian], "списком")).toEqual({ line: "Работаю над списком", at: null });
+  expect(lastPublic([russian], "списком")).toEqual({ line: "Working on списком", at: null });
   expect(lastPublic(traffic)).toEqual({ line: "", at: null });
   // A question to the user counts, as for unread.
   expect(

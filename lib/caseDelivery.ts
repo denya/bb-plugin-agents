@@ -405,7 +405,7 @@ async function saveByCandidates(
       return {
         state: "none",
         action: "none",
-        reasons: at.reasons.map((x) => ({ thread: x.thread, reason: STOP[x.code].en })),
+        reasons: at.reasons.map((x) => ({ thread: x.thread, reason: STOP[x.code] })),
       };
     at = null;
   }
@@ -434,26 +434,19 @@ async function saveByCandidates(
 async function holdNotice(rt: Runtime, slug: string, key: string) {
   const c = transaction(rt.store.root, (j) => j.cases[key]);
   if (!c?.hold) return;
-  const ru = rt.chatLanguage(slug) === "Russian";
   await rt.append(slug, {
     kind: "notice",
     level: "info",
     ...(c.stop
       ? {
-          text: ru
-            ? `Обновления по делу ждут (${c.pending.length}): ${STOP[c.stop.code].ru}. Они сохранены и уйдут сами, когда у дела появится подходящий тред.`
-            : `Case updates wait (${c.pending.length}): ${STOP[c.stop.code].en}. They are saved and go out by themselves once the case has a fitting thread.`,
+          text: `Case updates wait (${c.pending.length}): ${STOP[c.stop.code]}. They are saved and go out by themselves once the case has a fitting thread.`,
           eventKey: `case-stop:${key}:${c.stop.n}`,
         }
       : {
           text: unbound(c)
             ? c.hold === AMBIGUOUS && c.candidates?.length
-              ? ru
-                ? "Обновления по делу сохранены: ему подходят несколько тредов. Выберите один командой `bb agents routine case-bind`."
-                : "Case updates are saved: several threads fit the case. Choose one with `bb agents routine case-bind`."
-              : ru
-                ? `Обновления по делу ждут (${c.pending.length}): у дела нет постоянного треда. Следующий прогон решит, открыть его или снять обновления.`
-                : `Case updates wait (${c.pending.length}): the case has no permanent thread. The next run decides whether to open one or to take the updates out.`
+              ? "Case updates are saved: several threads fit the case. Choose one with `bb agents routine case-bind`."
+              : `Case updates wait (${c.pending.length}): the case has no permanent thread. The next run decides whether to open one or to take the updates out.`
             : c.hold,
           eventKey: `case-hold:${key}`,
         }),

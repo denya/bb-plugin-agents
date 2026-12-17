@@ -83,5 +83,5 @@ test("AGT-564: the preview shows the question, never the VERDICT line or an appr
     },
   });
   const user = entry(2, { kind: "user", text: "Покажи", sender: { kind: "user" }, ts: at(11) });
-  expect(lastPublic([asked, user, approval]).line).toBe("Нужно ваше разрешение: команда");
+  expect(lastPublic([asked, user, approval]).line).toBe("Your approval is needed: command");
 });

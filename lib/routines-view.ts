@@ -7,7 +7,7 @@
 import { listForAgent } from "./bindings.ts";
 import { cronWords, everyWords } from "./cronWords.ts";
 import { newRoutineId } from "./ids.ts";
-import { chatLabels } from "./language.ts";
+import { CHAT_LABELS } from "./language.ts";
 import { loadProbes, type ProbeView, probeLine, probeRuns24h, probeView } from "./probes.ts";
 import {
   chargesInDay,
@@ -108,11 +108,7 @@ export const CAUSE_WORDS: Record<RoutineRun["cause"], string> = {
 };
 
 /** A run's outcome in words; the note is added where it says why. */
-export function outcomeWords(
-  status: RoutineRunStatus,
-  note: string | null,
-  language = "English",
-): string {
+export function outcomeWords(status: RoutineRunStatus, note: string | null): string {
   const why = note?.trim() ? `: ${note.trim()}` : "";
   switch (status) {
     case "reserved":
@@ -122,7 +118,7 @@ export function outcomeWords(
     case "reported":
       return note === "stopped" ? "stopped" : "result in chat";
     case "quiet":
-      return chatLabels(language).quiet;
+      return CHAT_LABELS.quiet;
     case "failed":
       return `failed${why}`;
     case "skipped":
@@ -270,7 +266,6 @@ export async function routinesView(
     rt.bb.log.warn(`routines view: probes: ${errMessage(err)}`),
   );
   const cards = cardsByTask(rt, slug);
-  const language = rt.chatLanguage(slug);
   const all = rt.store
     .slugs()
     .reduce((n, s) => n + chargesInDay(rt.store.get(s)?.routines.charges ?? [], now), 0);
@@ -280,7 +275,7 @@ export async function routinesView(
     when: whenWords(Date.parse(x.firedAt), tz, now),
     cause: CAUSE_WORDS[x.cause],
     status: x.status,
-    outcome: outcomeWords(x.status, x.note, language),
+    outcome: outcomeWords(x.status, x.note),
     anchor: x.task && x.status !== "quiet" ? (cards.get(x.task) ?? null) : null,
   });
   return {

@@ -337,7 +337,6 @@ export const rpcContract = defineRpcContract({
         firstId: z.string().nullable(),
         firstTs: z.string().nullable(),
       }),
-      language: z.string(),
     }),
     tags: ({ slug }) => [`chat:${slug}`],
   },

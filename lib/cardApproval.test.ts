@@ -147,7 +147,7 @@ test("3: a short command with a backtick: a valid code span, no cut word; cardBa
   const c = card(command);
   const line = describeInteraction(c as never);
   expect(line).toBe("approval: run ``echo `date` && rm -rf ~/Documents/x``");
-  expect(cardAsk(c as never, "English")).toContain("``echo `date` && rm -rf ~/Documents/x``");
+  expect(cardAsk(c as never)).toContain("``echo `date` && rm -rf ~/Documents/x``");
   const detail = cardDetail(c as never);
   expect(detail).toContain(`\nFull command: ${command}`);
   expect(cardBans(extractApprovalDetail(c as never)?.detail)).toEqual(["destroy"]);

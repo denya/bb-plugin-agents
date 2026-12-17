@@ -53,35 +53,16 @@ export function notForUser(text: string): boolean {
 
 export type PushTemplate = "done" | "failed" | "stopped" | "paused";
 
-const TEMPLATES: Record<string, Record<PushTemplate, (title: string) => string>> = {
-  Russian: {
-    done: (t) => `Готово: «${t}»`,
-    failed: (t) => `Не получилось: «${t}»`,
-    stopped: (t) => `Остановлено: «${t}»`,
-    paused: (t) => `Регулярная задача на паузе: «${t}»`,
-  },
-  Spanish: {
-    done: (t) => `Listo: «${t}»`,
-    failed: (t) => `No salió: «${t}»`,
-    stopped: (t) => `Detenido: «${t}»`,
-    paused: (t) => `Tarea periódica en pausa: «${t}»`,
-  },
-  English: {
-    done: (t) => `Done: “${t}”`,
-    failed: (t) => `Didn't work out: “${t}”`,
-    stopped: (t) => `Stopped: “${t}”`,
-    paused: (t) => `Routine paused: “${t}”`,
-  },
+const TEMPLATES: Record<PushTemplate, (title: string) => string> = {
+  done: (t) => `Done: “${t}”`,
+  failed: (t) => `Didn't work out: “${t}”`,
+  stopped: (t) => `Stopped: “${t}”`,
+  paused: (t) => `Routine paused: “${t}”`,
 };
 
-/** D: the fallback line in the chat's language (Russian, Spanish, else English). */
-export function pushTemplate(language: string, kind: PushTemplate, title: string): string {
-  const set = (TEMPLATES[language] ?? TEMPLATES.English) as Record<
-    PushTemplate,
-    (title: string) => string
-  >;
-  return pushBody(set[kind](title.trim().slice(0, 140)));
-}
+/** D: the plugin's own fallback line. */
+export const pushTemplate = (kind: PushTemplate, title: string): string =>
+  pushBody(TEMPLATES[kind](title.trim().slice(0, 140)));
 
 /** E: one push per event; the most recent keys are kept. */
 export class PushKeys {

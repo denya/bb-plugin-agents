@@ -10,7 +10,7 @@ import { markCarried } from "./chatReturn.ts";
 import { circleDecision, reachable } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
-import { chatLabels, conversationLanguage } from "./language.ts";
+import { CHAT_LABELS } from "./language.ts";
 import { alignSync } from "./notes.ts";
 import { answerLink, answerPage } from "./oneAnswer.ts";
 import { answeredAsks, cardResult, markSuperseded } from "./peerLine.ts";
@@ -132,16 +132,6 @@ export function lastPublic(
   workingTitle = "",
 ): { line: string; at: string | null } {
   const foldedReplies = answeredAsks(entries);
-  const labels = () =>
-    chatLabels(
-      conversationLanguage(
-        entries
-          .filter((e) => e.kind === "user" && e.sender.kind === "user")
-          .slice(-50)
-          .map((e) => e.text ?? ""),
-        "",
-      ),
-    );
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (!e || !countsForUnread(e) || foldedReplies.has(e.id)) continue;
@@ -149,13 +139,13 @@ export function lastPublic(
     // AGT-564: an approval says what it asks for, not «approval: run `…`».
     const asks = e.choice?.detail;
     const text = asks
-      ? labels().choice.approval.asks(labels().choice.approval.subject[asks.subjectKind])
+      ? CHAT_LABELS.choice.approval.asks(CHAT_LABELS.choice.approval.subject[asks.subjectKind])
       : splitResultDetails(e.text ?? "").text;
     const line = previewLine(text);
     if (line) return { line, at: e.ts };
   }
   if (!workingTitle) return { line: "", at: null };
-  return { line: plainLine(labels().workingOn(workingTitle)), at: null };
+  return { line: plainLine(CHAT_LABELS.workingOn(workingTitle)), at: null };
 }
 
 function lastWorkCompleted(entries: readonly PublicEntry[]): string | null {
@@ -1028,8 +1018,6 @@ export function chatList(
   starred: string[];
   read: ReadState;
   unread: UnreadSummary;
-  /** AGT-564: the chat's language, from the user's own messages: one for every page. */
-  language: string;
 } {
   // AGT-556 (D8): after the earlier results of one work are marked, so only
   // the newest return of a work can still need the agent's answer.
@@ -1089,7 +1077,6 @@ export function chatList(
     starred: record.starred.items.map((i) => i.key),
     read,
     unread: unreadSummary(all, read),
-    language: rt.chatLanguage(input.slug),
   };
 }
 

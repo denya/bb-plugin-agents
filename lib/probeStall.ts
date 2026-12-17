@@ -55,7 +55,7 @@ export function nextStartAt(tries: number, at: number): number {
 }
 
 type Words = Record<StartCause, string>;
-const EN: Words = {
+const WORDS: Words = {
   limit: "the model is at its usage limit",
   account: "no model account is available; if your sign-in expired, sign in again",
   plan: "its workplace could not be prepared",
@@ -64,36 +64,15 @@ const EN: Words = {
   setup: "its preparation failed",
   unconfirmed: "it is unclear whether an earlier run of these messages started",
 };
-const RU: Words = {
-  limit: "лимит модели исчерпан",
-  account: "нет доступного аккаунта модели; если вход истёк, войдите снова",
-  plan: "не удалось подготовить рабочее место",
-  refused: "BB отклонил запуск",
-  lost: "BB не подтвердил запуск",
-  setup: "не удалась подготовка запуска",
-  unconfirmed: "неясно, начался ли прежний запуск по этим сообщениям",
-};
-const ES: Words = {
-  limit: "el modelo ha llegado a su límite de uso",
-  account:
-    "no hay ninguna cuenta de modelo disponible; si la sesión ha caducado, vuelve a iniciarla",
-  plan: "no se pudo preparar su espacio de trabajo",
-  refused: "BB rechazó el inicio",
-  lost: "BB no confirmó el inicio",
-  setup: "falló su preparación",
-  unconfirmed: "no está claro si una ejecución anterior de estos mensajes llegó a empezar",
-};
+export const stallWords = (cause: StartCause): string => WORDS[cause];
 
-export const stallWords = (cause: StartCause): string => EN[cause];
-
-/** The chat line and the push, in the chat's language (D-136). No names or message text. */
-export function stallText(
-  language: string,
-  x: { title: string; since: string; cause: StartCause; waiting: number; reminder: boolean },
-): string {
-  if (language === "Russian")
-    return `Рутина «${x.title}» ${x.reminder ? "всё ещё " : ""}не может начать работу с ${x.since}: ${RU[x.cause]}. Ждут сообщений: ${x.waiting}. Повторяю сам, ничего не потеряно.`;
-  if (language === "Spanish")
-    return `La rutina «${x.title}» ${x.reminder ? "sigue sin poder" : "no puede"} empezar desde ${x.since}: ${ES[x.cause]}. Mensajes en espera: ${x.waiting}. Lo reintento automáticamente; no se ha perdido nada.`;
-  return `The routine «${x.title}» ${x.reminder ? "still cannot" : "cannot"} start since ${x.since}: ${EN[x.cause]}. Messages waiting: ${x.waiting}. It is retried automatically; nothing is lost.`;
+/** The chat line and the push. No names or message text. */
+export function stallText(x: {
+  title: string;
+  since: string;
+  cause: StartCause;
+  waiting: number;
+  reminder: boolean;
+}): string {
+  return `The routine «${x.title}» ${x.reminder ? "still cannot" : "cannot"} start since ${x.since}: ${WORDS[x.cause]}. Messages waiting: ${x.waiting}. It is retried automatically; nothing is lost.`;
 }

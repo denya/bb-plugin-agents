@@ -11,7 +11,7 @@ import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
-import { chatLabels } from "./chatLanguage.ts";
+import { CHAT_LABELS } from "./chatLanguage.ts";
 import { approvedStepOf } from "./choices.ts";
 import {
   bindPlace,
@@ -3434,7 +3434,7 @@ export async function expireApprovals(rt: Runtime, slug: string, now = Date.now(
     const why = `an approval waited ${Math.round(APPROVAL_WAIT_MS / 3_600_000)} h unanswered${asked ? ` (${asked})` : ""}. Retry starts it again.`;
     try {
       await stopBlocked(rt, slug, task, why);
-      // AGT-406: the chat line stays as it is; the push is a line in the chat's language.
+      // AGT-406: the chat line stays as it is; the push is a line.
       await rt.notify(slug, task, "", "needs_you", { template: "stopped" });
     } catch (err) {
       rt.bb.log.warn(`approval expiry ${task.ref}: ${errMessage(err)}`);
@@ -3590,7 +3590,7 @@ export async function retryTask(
       mode: "auto",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: workerText(rt, text, chatLabels(agentLanguage(rt, slug, text)).retry),
+      input: workerText(rt, text, CHAT_LABELS.retry),
     });
     await markRevived(rt, slug, task);
     return { state: task.state };

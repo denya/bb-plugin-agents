@@ -1,7 +1,7 @@
 import eld from "eld/extrasmall";
 
 // Keep the detector and its model out of the chat bundle.
-export { chatLabels, conversationLanguage, detectLanguage, languageOf } from "./chatLanguage.ts";
+export { CHAT_LABELS, conversationLanguage, detectLanguage, languageOf } from "./chatLanguage.ts";
 
 /** The language a task's result is due in: the latest follow-up's, else the brief's line. */
 export function expectedLanguage(task: { language?: string; brief: string }): string | null {

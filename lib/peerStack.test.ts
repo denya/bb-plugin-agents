@@ -1,12 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  groupStacks,
-  messagesLabel,
-  namesLabel,
-  spanLabel,
-  stackLang,
-  stackOpen,
-} from "./peerStack.ts";
+import { groupStacks, messagesLabel, namesLabel, spanLabel, stackOpen } from "./peerStack.ts";
 
 const m = (id: string) => ({ kind: "member" as const, id, row: id });
 const o = (row: string) => ({ kind: "other" as const, row });
@@ -58,28 +51,10 @@ test("the open set survives growth at either end", () => {
   expect(stackOpen(["c", "d"], open)).toBe(false);
 });
 
-test("labels: Russian plurals, names, span, language", () => {
-  expect([1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map((n) => messagesLabel(n, "ru"))).toEqual(
-    [
-      "1 сообщение",
-      "2 сообщения",
-      "4 сообщения",
-      "5 сообщений",
-      "11 сообщений",
-      "12 сообщений",
-      "14 сообщений",
-      "21 сообщение",
-      "22 сообщения",
-      "25 сообщений",
-      "101 сообщение",
-      "111 сообщений",
-    ],
-  );
-  expect(messagesLabel(1, "en")).toBe("1 message");
-  expect(messagesLabel(3, "es")).toBe("3 mensajes");
-  expect(namesLabel(["Forge", "Architect", "Forge"], "ru")).toBe("Forge, Architect");
-  expect(namesLabel(["A", "B", "C", "D"], "ru")).toBe("A, B и ещё 2");
-  expect(namesLabel(["A", "B", "C"], "en")).toBe("A, B and 1 more");
+test("labels: plural, names, span", () => {
+  expect([1, 2, 21].map(messagesLabel)).toEqual(["1 message", "2 messages", "21 messages"]);
+  expect(namesLabel(["Forge", "Architect", "Forge"])).toBe("Forge, Architect");
+  expect(namesLabel(["A", "B", "C", "D"])).toBe("A, B and 2 more");
   const ru = { locale: "ru-RU", timeZone: "UTC" };
   const us = { locale: "en-US", timeZone: "UTC" };
   expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:31:00Z", ru)).toBe("14:02–14:31");
@@ -92,11 +67,12 @@ test("labels: Russian plurals, names, span, language", () => {
   );
   expect(pm(spanLabel("2026-12-01T09:05:00Z", "2026-12-01T09:05:30Z", us))).toBe("9:05 AM");
   expect(spanLabel("bad", "2026-12-01T14:31:00Z", ru)).toBe("14:31");
-  expect(["Russian", "Spanish", "English"].map(stackLang)).toEqual(["ru", "es", "en"]);
 });
 
 test("AGT-504 test 16: a run of agent talk is one line «Agents · N»; anything for the user splits it", async () => {
-  const { activityCount, agentNames, eventsLabel, groupStacks } = await import("./peerStack.ts");
+  const { activityCount, agentNames, eventsLabel, groupStacks, STACK_WORDS } = await import(
+    "./peerStack.ts"
+  );
   const m = (id: string) => ({ kind: "member" as const, id, row: id });
   const run = [m("a1"), m("a2"), m("a3"), m("a4"), m("a5"), m("a6"), m("a7")];
   expect(groupStacks(run)).toEqual([
@@ -104,17 +80,10 @@ test("AGT-504 test 16: a run of agent talk is one line «Agents · N»; anything
   ]);
   const split = groupStacks([m("a1"), m("a2"), { kind: "other", row: "user" }, m("a3"), m("a4")]);
   expect(split.map((p) => p.kind)).toEqual(["stack", "row", "stack"]);
-  // AGT-556: the block holds all activity, and its word follows the chat's language.
-  expect(activityCount(7, "en")).toBe("Activity · 7");
-  expect(activityCount(16, "ru")).toBe("Работа · 16");
-  expect(activityCount(2, "es")).toBe("Actividad · 2");
-  expect([1, 2, 5, 11, 21].map((n) => eventsLabel(n, "ru"))).toEqual([
-    "1 событие",
-    "2 события",
-    "5 событий",
-    "11 событий",
-    "21 событие",
-  ]);
+  // AGT-574: its word is English in every chat.
+  expect(activityCount(7)).toBe("Activity · 7");
+  expect([1, 4].map(eventsLabel)).toEqual(["1 event", "4 events"]);
+  expect(STACK_WORDS.fold).toBe("Collapse");
   expect(agentNames(["Forge", "Scout", "Forge", "Architect", "Hub", "Chief"])).toBe(
     "Forge, Scout, Architect +2",
   );

@@ -49,10 +49,8 @@ const MAX_TITLE = 200;
  * BB starts no thread without a message, so the plugin writes the first one itself. It holds
  * nothing of the client's: the updates come by the queue, one at a time, each exactly once.
  */
-const firstLine = (ru: boolean) =>
-  ru
-    ? "Это постоянный тред одного дела. Обновления по делу плагин Agents будет присылать сюда сам, каждое с пометкой «[Case update». Сейчас делать ничего не нужно: не открывай файлы и чаты, ответь одной строкой, что тред готов."
-    : "This is the permanent thread of one case. The Agents plugin sends the case's updates here by itself, each marked «[Case update». Nothing is to be done now: open no files or chats, answer in one line that the thread is ready.";
+const FIRST_LINE =
+  "This is the permanent thread of one case. The Agents plugin sends the case's updates here by itself, each marked «[Case update». Nothing is to be done now: open no files or chats, answer in one line that the thread is ready.";
 
 /** Every thread of the case's section that names the client. */
 async function clientThreads(rt: Runtime, c: CaseState) {
@@ -99,7 +97,7 @@ export async function openCase(
       (f) => f.probe && routines.find((r) => r.id === f.routine)?.threadSendTargets !== undefined,
     )
   )
-    throw new Error(`Not opened: a new thread would not do, ${STOP.target.en}.`);
+    throw new Error(`Not opened: a new thread would not do, ${STOP.target}.`);
   if (!(await briefSections(rt, from)).has(c.section))
     throw new Error("Not opened: the case's section is not one the routine names.");
 
@@ -113,7 +111,7 @@ export async function openCase(
     });
   const bind = (found: Found, opened: boolean): Opened =>
     change((live, j) => {
-      if (!bindPlaceOf(j, key, live, found.place)) throw new Error(`Not bound: ${STOP.taken.en}.`);
+      if (!bindPlaceOf(j, key, live, found.place)) throw new Error(`Not bound: ${STOP.taken}.`);
       live.candidates = [...new Set([found.t.id, ...(live.candidates ?? [])])];
       return { key, thread: found.t.id, opened, ready: found.ready, pending: live.pending.length };
     });
@@ -185,7 +183,7 @@ export async function openCase(
       permissionMode: mode.permissionMode,
       ...(mode.sessionOptions ? { sessionOptions: mode.sessionOptions } : {}),
       pluginMetadata: { role: "case-root", caseKey: key, agent: slug, ticket },
-      input: [{ type: "text", text: firstLine(rt.chatLanguage(slug) === "Russian"), mentions: [] }],
+      input: [{ type: "text", text: FIRST_LINE, mentions: [] }],
     });
     thread = created.id;
   } catch (err) {
@@ -257,14 +255,11 @@ export async function releaseCase(
     c.due = 0;
     return { key, released: [...facts].map((f) => f.id), texts: [...facts].map(short) };
   });
-  const ru = rt.chatLanguage(slug) === "Russian";
   const n = out.released.length;
   await rt.append(slug, {
     kind: "notice",
     level: "info",
-    text: ru
-      ? `Обновления по делу сняты с очереди, не доставлены (${n}): ${RELEASE[a.reason].ru}. Их можно вернуть.`
-      : `Case updates taken out of the queue, not delivered (${n}): ${RELEASE[a.reason].en}. They can be put back.`,
+    text: `Case updates taken out of the queue, not delivered (${n}): ${RELEASE[a.reason]}. They can be put back.`,
     details: out.texts.join("\n\n"),
     eventKey: `case-release:${out.key}:${at}`,
   });

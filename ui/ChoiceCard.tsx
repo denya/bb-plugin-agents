@@ -7,11 +7,11 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ApprovalDetail } from "../lib/approvalFormat.ts";
-import type { chatLabels } from "../lib/chatLanguage.ts";
+import type { CHAT_LABELS } from "../lib/chatLanguage.ts";
 import type { ChoiceView } from "../lib/types.ts";
 import { timeLabel } from "./format.ts";
 
-type Labels = ReturnType<typeof chatLabels>["choice"];
+type Labels = (typeof CHAT_LABELS)["choice"];
 
 type Pick = number | { text: string } | "dismiss" | "later";
 
@@ -240,7 +240,7 @@ export function ChoiceCard({
       setBusy(null);
     }
   };
-  // AGT-564: the plugin's own two buttons of an approval, in the chat's language.
+  // AGT-564: the plugin's own two buttons of an approval.
   const approvalLabel = (label: string) =>
     !choice.detail
       ? label

@@ -143,7 +143,6 @@ test("AGT-564: every page has the chat's language and knows a newer result beyon
   expect(older.entries.map((e) => [e.id, e.superseded])).toEqual([[first?.id as string, true]]);
   const newest = chatList(rt, { slug: "s", limit: 1 });
   expect(newest.entries[0]?.superseded).toBeUndefined();
-  expect([older.language, newest.language]).toEqual(["Russian", "Russian"]);
   // The mark is the page's own: the stored entry does not change.
   expect(rt.store.view("s").some((e) => e.superseded)).toBe(false);
 });

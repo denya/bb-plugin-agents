@@ -4,8 +4,7 @@
  * the thread stands in BB's list. Pure.
  */
 import type { ApprovalDetail } from "./approvalFormat.ts";
-import { chatLabels } from "./chatLanguage.ts";
-import { expectedLanguage } from "./language.ts";
+import { CHAT_LABELS } from "./chatLanguage.ts";
 import { plainLine } from "./plainLine.ts";
 import type { Task } from "./types.ts";
 import { shownResult } from "./verdictLine.ts";
@@ -19,17 +18,13 @@ export interface ThreadHead {
   label: string;
   text: string;
   why?: string;
-  /** The language of its words and buttons. */
-  language: string;
 }
 
 export function threadHead(task: Task): ThreadHead {
-  const language = expectedLanguage(task) ?? "";
-  const words = chatLabels(language).head;
+  const words = CHAT_LABELS.head;
   const why = task.matter?.shown && task.matter.keep;
   const head = {
     about: task.title,
-    language,
     ...(why ? { why: `${words.why}: ${why}` } : {}),
   };
   const q = task.needsYou;
