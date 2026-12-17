@@ -110,6 +110,7 @@ import {
   type StackSummary,
   stackQueuedLabel,
   stackSummary,
+  workCountLabel,
 } from "../lib/runningBar.ts";
 import { splitResultDetails } from "../lib/turns.ts";
 import type {
@@ -1238,6 +1239,8 @@ function PeerLine({
   tag,
   tagLabel,
   solo,
+  mark,
+  waits,
   summary,
   whole,
   ts,
@@ -1259,6 +1262,10 @@ function PeerLine({
   tagLabel?: string | undefined;
   /** AGT-556: the agent's own note: its name alone, no arrow to anyone. */
   solo?: boolean | undefined;
+  /** AGT-579: what became of the agent's own request: «cancelled», «not sent». */
+  mark?: string | undefined;
+  /** AGT-579: the request has not gone out yet, and why; a line of its own, so a phone shows it. */
+  waits?: string | undefined;
   summary: string;
   /** AGT-556: a card pointer («AGT-1 · Changes needed») is never cut; the name gives way. */
   whole?: boolean | undefined;
@@ -1279,7 +1286,7 @@ function PeerLine({
         aria-expanded={open}
         title={open ? "Fold" : "Show the whole message"}
         onClick={onToggle}
-        className="flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className={`flex min-h-8 w-full min-w-0 items-center gap-x-1.5 rounded-md px-1 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${waits ? "flex-wrap py-1" : ""}`}
       >
         <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-3 shrink-0" />
         {avatar ? (
@@ -1312,6 +1319,9 @@ function PeerLine({
             {tagLabel ?? FOLD_TAG[tag] ?? tag}
           </span>
         ) : null}
+        {mark ? (
+          <span className="shrink-0 rounded bg-secondary px-1 text-[11px]">{mark}</span>
+        ) : null}
         <span className={whole ? "grow whitespace-nowrap shrink-0" : "min-w-0 flex-1 truncate"}>
           {open ? "" : summary}
         </span>
@@ -1320,6 +1330,12 @@ function PeerLine({
         ) : null}
         {/* AGT-501: the time at every width, at the right edge. */}
         <TimeStamp ts={ts} />
+        {waits ? (
+          <span className="flex min-w-0 basis-full items-start gap-1 pl-[18px] text-[11px] leading-4">
+            <Icon name="Clock" className="mt-0.5 size-3 shrink-0" />
+            <span className="line-clamp-2 min-w-0 break-words">{waits}</span>
+          </span>
+        ) : null}
       </button>
       {children}
     </div>
@@ -1638,6 +1654,7 @@ function RunningBar({
   if (!first) return null;
   const { statuses, now } = use(ChatActivity);
   const summary = stackSummary(items);
+  const countLabel = workCountLabel(summary.count - summary.waiting, summary.waiting);
   const toggle = (next: boolean) => {
     onResize?.();
     setExpanded(next);
@@ -1688,7 +1705,7 @@ function RunningBar({
                 onClick={() => toggle(false)}
                 className="flex h-7 w-full items-center gap-2 border-b border-border px-2.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground hover:bg-state-hover"
               >
-                <span>{items.length} working</span>
+                <span>{countLabel}</span>
                 <span className="ml-auto flex items-center gap-1">
                   Collapse
                   <Icon name="ChevronUp" className="size-3.5" />
@@ -1749,6 +1766,9 @@ function RunningRow({
   const phaseBadge = runningPhaseBadge(i.state, activity?.phase, !!i.waitsFor);
   // The collapsed stack's line stands for several works: no single note or Stop on it.
   const note = stack ? null : i.note;
+  // AGT-579: work that waits for other work has not started on its model; what
+  // it waits for takes that place, on two lines where one is too narrow.
+  const model = i.waitsFor && note ? "" : i.modelLabel;
   const body = (
     <>
       <Icon
@@ -1786,20 +1806,23 @@ function RunningRow({
             </span>
           ) : null}
         </span>
-        {i.modelLabel || phaseBadge || note ? (
+        {model || phaseBadge || note ? (
           <span className="flex min-w-0 items-center gap-[5px] text-[11px] leading-[14px] text-muted-foreground/80">
-            {i.modelLabel ? <span className="min-w-0 truncate">{i.modelLabel}</span> : null}
+            {model ? <span className="min-w-0 truncate">{model}</span> : null}
             {phaseBadge ? (
               <span
                 className={`shrink-0 whitespace-nowrap font-medium ${phaseBadge.warn ? "text-warning-text" : "text-muted-foreground"}`}
               >
-                {i.modelLabel ? `· ${phaseBadge.label}` : phaseBadge.label}
+                {model ? `· ${phaseBadge.label}` : phaseBadge.label}
               </span>
             ) : null}
             {/* AGT-556: why it was restarted or moved to another model, after the model. */}
             {note ? (
-              <span className="min-w-0 flex-1 truncate" title={note}>
-                {i.modelLabel || phaseBadge ? `· ${note}` : note}
+              <span
+                className={`min-w-0 flex-1 ${i.waitsFor ? "line-clamp-2 break-words" : "truncate"}`}
+                title={note}
+              >
+                {model || phaseBadge ? `· ${note}` : note}
               </span>
             ) : null}
           </span>
@@ -1816,7 +1839,7 @@ function RunningRow({
         <button
           type="button"
           aria-expanded="false"
-          aria-label={`Expand: ${stack.count} working`}
+          aria-label={`Expand: ${workCountLabel(stack.count - stack.waiting, stack.waiting)}`}
           onClick={onExpand}
           className={`${bodyClass} text-left hover:bg-state-hover`}
         >
@@ -1949,28 +1972,44 @@ function CardAsk({
 // ----- what waits on the user (lib/waiting.ts) ------------------------------------------------
 
 function Notice({
+  slug,
   entry,
   onAction,
+  open = false,
+  onToggle,
 }: {
+  slug: string;
   entry: NoticeEntry;
+  /** AGT-580: `entry.details` are shown, under the line. */
+  open?: boolean;
+  onToggle?: () => void;
   onAction: (e: NoticeEntry & { editApply?: boolean }) => void;
 }) {
   const copy = entry.loginLanguage ? CHAT_LABELS : null;
-  return (
+  const tall = !!entry.details || !!entry.action || !!copy;
+  const line = (
     <div
       // B-177: the text wraps (a URL too) and the buttons move under it on a narrow column.
-      className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${shownLevel(entry) === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
+      className={`${entry.details ? "" : "my-2 "}flex flex-wrap items-start gap-x-2 gap-y-1 text-xs ${shownLevel(entry) === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
     >
       <Icon
         name={shownLevel(entry) === "error" ? "AlertCircle" : "Info"}
-        className="size-3.5 shrink-0"
+        // The first line of the text, with the button's height beside it when there is one.
+        className={`${tall ? "mt-[9px]" : "mt-px"} size-3.5 shrink-0`}
       />
-      <span className="min-w-[12rem] flex-1 break-words [overflow-wrap:anywhere]">
+      <span
+        className={`${tall && !entry.details ? "py-2" : ""} min-w-[12rem] flex-1 break-words [overflow-wrap:anywhere]`}
+      >
         {entry.details ? (
-          <details>
-            <summary className="cursor-pointer">{entry.text}</summary>
-            <div className="mt-1 whitespace-pre-wrap">{entry.details}</div>
-          </details>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={onToggle}
+            className="flex min-h-8 w-full items-start gap-1.5 rounded-md py-2 text-left hover:underline [overflow-wrap:anywhere]"
+          >
+            <Icon name={open ? "ChevronDown" : "ChevronRight"} className="mt-0.5 size-3 shrink-0" />
+            <span className="min-w-0">{entry.text}</span>
+          </button>
         ) : entry.settled ? (
           `${entry.text.replace(/\.$/, "")}: answered.`
         ) : (
@@ -2010,6 +2049,18 @@ function Notice({
             Discard
           </Button>
         </span>
+      ) : null}
+    </div>
+  );
+  if (!entry.details) return line;
+  // AGT-580: what the agent wrote is not the error: its usual colour, size and markup.
+  return (
+    <div className="my-2">
+      {line}
+      {open ? (
+        <div className="mt-1 min-w-0 pl-[22px] text-sm leading-6 text-foreground [overflow-wrap:anywhere]">
+          <RichText slug={slug} text={entry.details} vis={undefined} />
+        </div>
       ) : null}
     </div>
   );
@@ -3026,6 +3077,11 @@ export function AgentChat({
     // opened): the list must not land again and carry what they pressed away
     // from under the finger. The height is compared one frame later, which is
     // before the observer below hears of the change.
+    // AGT-580: the list learns a row's new height a frame late (ChatRows places the
+    // rows itself), so the pressed row's own height counts as well.
+    const heightOf = (row: HTMLElement | null) =>
+      content.getBoundingClientRect().height +
+      (row?.closest("[data-chat-key]")?.getBoundingClientRect().height ?? 0);
     let pressFrame = 0;
     // The height before the first press of a frame: a second click in the same
     // frame (a label passing its click on) must not measure after the first.
@@ -3035,13 +3091,13 @@ export function AgentChat({
       // AGT-126: the row they pressed, kept in place first while what loads above it grows.
       const row =
         ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-entry]") : null;
-      if (pressBefore === null) pressBefore = content.getBoundingClientRect().height;
+      if (pressBefore === null) pressBefore = heightOf(row);
       cancelAnimationFrame(pressFrame);
       pressFrame = requestAnimationFrame(() => {
         const before = pressBefore;
         pressBefore = null;
         if (before === null || !following.current) return;
-        if (!pressChangedContent(before, content.getBoundingClientRect().height)) return;
+        if (!pressChangedContent(before, heightOf(row))) return;
         following.current = null;
         ownScrollUntil.current = 0;
         atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
@@ -3067,12 +3123,12 @@ export function AgentChat({
       const row =
         ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-entry]") : null;
       if (!row || !el.contains(row)) return;
-      const before = content.getBoundingClientRect().height;
+      const before = heightOf(row);
       const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
       const at = Date.now();
       cancelAnimationFrame(holdFrame);
       holdFrame = requestAnimationFrame(() => {
-        if (!pressChangedContent(before, content.getBoundingClientRect().height)) return;
+        if (!pressChangedContent(before, heightOf(row))) return;
         pressedRow.current = { node: row, offset, at };
         keepHeld(el);
       });
@@ -3568,6 +3624,7 @@ export function AgentChat({
       rows.push(
         <div key={e.id} data-entry={e.id} data-unread={isUnread ? "1" : undefined}>
           <Notice
+            slug={slug}
             entry={{
               id: e.id,
               ts: e.ts,
@@ -3647,6 +3704,18 @@ export function AgentChat({
                   : undefined
           }
           solo={note}
+          mark={
+            e.kind === "relay" && e.dropped
+              ? e.dropped === "cancelled"
+                ? "cancelled"
+                : "not sent"
+              : undefined
+          }
+          waits={
+            e.kind === "relay" && e.unsent
+              ? `not sent yet${e.unsent.waitsFor ? ` · waits for «${e.unsent.waitsFor}»` : ""}`
+              : undefined
+          }
           summary={open ? "" : summary}
           whole={!!pointer}
           ts={e.ts}
@@ -4064,14 +4133,19 @@ export function AgentChat({
       // ask for something, or report an error, show.
       // AGT-556: one that only informs is activity; an error or a pending
       // action stays in sight (lib/chatTier.ts hides the settled ones).
-      if (tier === "activity") {
-        meta({ summary: e.text });
-        rows.push(
-          <div key={e.id} data-entry={e.id}>
-            <Notice entry={e} onAction={onNotice} />
-          </div>,
-        );
-      } else rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
+      if (tier === "activity") meta({ summary: e.text });
+      // AGT-580: `data-entry` is what holds a pressed row in place while it opens.
+      rows.push(
+        <div key={e.id} data-entry={e.id}>
+          <Notice
+            slug={slug}
+            entry={e}
+            onAction={onNotice}
+            open={opened.has(e.id)}
+            onToggle={() => toggleFold(e.id)}
+          />
+        </div>,
+      );
     }
     const pending = waiting.find(
       (i) => i.entryId === e.id && i.type !== "choice" && i.type !== "step",

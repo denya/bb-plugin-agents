@@ -1,6 +1,7 @@
 // Agent-level operations shared by RPC (page) and CLI.
 
 import { randomBytes } from "node:crypto";
+import { withUnsent } from "./after.ts";
 import { buildAgentCard } from "./agentCard.ts";
 import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agentSkills.ts";
 import { markMissing } from "./artifacts.ts";
@@ -130,6 +131,7 @@ function previewLine(text: string): string {
 export function lastPublic(
   entries: readonly PublicEntry[],
   workingTitle = "",
+  started = true,
 ): { line: string; at: string | null } {
   const foldedReplies = answeredAsks(entries);
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -145,7 +147,8 @@ export function lastPublic(
     if (line) return { line, at: e.ts };
   }
   if (!workingTitle) return { line: "", at: null };
-  return { line: plainLine(CHAT_LABELS.workingOn(workingTitle)), at: null };
+  const label = started ? CHAT_LABELS.workingOn : CHAT_LABELS.waitingToStart;
+  return { line: plainLine(label(workingTitle)), at: null };
 }
 
 function lastWorkCompleted(entries: readonly PublicEntry[]): string | null {
@@ -175,7 +178,9 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const running = tasks.filter(
     (t) => t.state === "running" || t.state === "starting" || t.state === "queued",
   );
-  const last = lastPublic(entries, plainLine(running.at(-1)?.title ?? ""));
+  // AGT-579: work that only waits is not what the agent works on.
+  const started = running.filter((t) => t.state !== "queued").at(-1);
+  const last = lastPublic(entries, plainLine((started ?? running.at(-1))?.title ?? ""), !!started);
   return {
     slug,
     name: record.agent.name,
@@ -1021,9 +1026,13 @@ export function chatList(
 } {
   // AGT-556 (D8): after the earlier results of one work are marked, so only
   // the newest return of a work can still need the agent's answer.
-  const raw = markCarried(
-    markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug))),
-    rt.store.require(input.slug).exchanges.items,
+  const { items } = rt.store.require(input.slug).exchanges;
+  const raw = withUnsent(
+    markCarried(
+      markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug))),
+      items,
+    ),
+    items,
   );
   const all = answerPage(raw);
   let start: number;
@@ -1112,6 +1121,8 @@ export interface TaskView {
   queued?: { count: number; since: string; text: string } | null;
   /** AGT-577: the title of the work this queued one starts after. */
   waitsFor?: string;
+  /** AGT-579: that work ended without a result: the agent decides what happens to this one. */
+  waitEnded?: true;
   /** A routed message into the user's thread. */
   routed: {
     threadId: string;
@@ -1158,7 +1169,9 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
         ? (t.recoveryNote ?? null)
         : null,
     queued: OPEN_STATES.includes(t.state) ? (t.queuedTells ?? null) : null,
-    ...(t.state === "queued" && t.after ? { waitsFor: t.after.title } : {}),
+    ...(t.state === "queued" && t.after
+      ? { waitsFor: t.after.title, ...(t.after.ended ? { waitEnded: true as const } : {}) }
+      : {}),
     whereLabel: whereLabel(t, (id) => rt.projectName(id)),
     createdAt: t.createdAt,
     startedAt: t.startedAt,

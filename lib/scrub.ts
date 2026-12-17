@@ -37,7 +37,7 @@ function dropUlids(text: string): string {
         "",
       )
       // Brackets that held only ids.
-      .replace(/\([ \t]*(?:\uE000[ \t,;]*)+\)/g, "")
+      .replace(/[ \t]*\([ \t]*(?:\uE000[ \t,;]*)+\)/g, "")
       // A list separator next to an id.
       .replace(/[ \t]*[,;][ \t]*\uE000(?=[ \t]*(?:[)\],;.]|$))/gm, "")
       .replace(/\uE000[ \t]*[,;][ \t]*/g, "")
@@ -47,6 +47,19 @@ function dropUlids(text: string): string {
   );
 }
 
+/** Where an id was removed: the tidy-up touches only these places (AGT-579: code keeps its `()`). */
+const GAP = "\uE001";
+
+/** What a removal leaves behind: brackets that held only ids, doubled spaces, a space before a full stop. */
+const closeGaps = (text: string): string =>
+  text
+    .replace(/\([ \t]*(?:ref[ \t]*)?(?:\uE001[ \t,;]*)+\)|\[[ \t]*(?:\uE001[ \t,;]*)+\]/g, GAP)
+    .replace(/\uE001(?:[ \t]*\uE001)+/g, GAP)
+    .replace(/(^|\n)([ \t]*)\uE001[ \t]*/g, "$1$2")
+    .replace(/[ \t]*\uE001(?=[ \t]*(?:[,.;:!?]|$))[ \t]*/gm, "")
+    .replace(/([ \t])\uE001[ \t]+/g, "$1")
+    .replace(/\uE001/g, "");
+
 const NOTE_REF = /\bn_[a-z0-9]{6}\b/g;
 
 export function scrub(
@@ -54,20 +67,14 @@ export function scrub(
   titleOf: (ref: string) => string | null = () => null,
   isNote: (id: string) => boolean = () => false,
 ): string {
-  let out = dropUlids(text.replace(THREAD_MENTION, "")).replace(TASK_REF, (ref) => {
+  let out = dropUlids(text.replace(THREAD_MENTION, GAP)).replace(TASK_REF, (ref) => {
     const title = titleOf(ref);
-    return title ? `«${title}»` : "";
+    return title ? `«${title}»` : GAP;
   });
   // Only ids of this agent's existing notes; ordinary words stay.
-  out = out.replace(NOTE_REF, (id) => (isNote(id) ? "" : id));
-  for (const pattern of INTERNAL) out = out.replace(pattern, "");
-  // Tidy what removal leaves behind: empty brackets, doubled spaces.
-  return out
-    .replace(/\(\s*(ref)?\s*\)/g, "")
-    .replace(/\[\s*\]/g, "")
-    .replace(/(\S)[ \t]{2,}(?=\S)/g, "$1 ")
-    .replace(/ +([,.;:!?])/g, "$1")
-    .trim();
+  out = out.replace(NOTE_REF, (id) => (isNote(id) ? GAP : id));
+  for (const pattern of INTERNAL) out = out.replace(pattern, GAP);
+  return closeGaps(out).trim();
 }
 
 /** B-170: token shapes that never reach a chat or an agent's tool result in full. */

@@ -18,6 +18,7 @@ import {
   positionIn,
   stepTarget,
 } from "../lib/reorder.ts";
+import { workCountLabel } from "../lib/runningBar.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { LastReplyDate, WorkCompletedDate } from "./AgentActivityDates.tsx";
 import {
@@ -171,7 +172,7 @@ function OverviewRow({
           ) : null}
           {agent.running > 0 ? (
             <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground">
-              {agent.running} working
+              {workCountLabel(agent.activity.working, agent.activity.waiting)}
             </span>
           ) : null}
           {agent.asks > 0 ? (
@@ -282,11 +283,12 @@ export function AgentsOverview({
     refocus.current = null;
   });
   const needs = live.reduce((n, a) => n + a.needsYou, 0);
-  const running = live.reduce((n, a) => n + a.running, 0);
+  const working = live.reduce((n, a) => n + a.activity.working, 0);
+  const waiting = live.reduce((n, a) => n + a.activity.waiting, 0);
   const asks = live.reduce((n, a) => n + a.asks, 0);
   const summary = [
     needs ? `${needs} wait${needs === 1 ? "s" : ""} on you` : "",
-    running ? `${running} working` : "",
+    workCountLabel(working, waiting),
     asks ? `${asks} ask${asks === 1 ? "s" : ""} you` : "",
   ]
     .filter(Boolean)

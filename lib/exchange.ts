@@ -227,6 +227,7 @@ async function returnToOwner(
   const detail = opts.detail ? ` (${short(opts.detail, 300)})` : "";
   const waited = reason === "after-ended" ? item.deferred?.after : undefined;
   if (waited) {
+    await markDropped(rt, owner, item.id, "not-sent");
     // It never went out: the whole of it comes back, so that nothing has to be recalled.
     await queueReturn(rt, owner, {
       asker: owner,
@@ -2228,6 +2229,19 @@ async function deliverUpdate(
   return { state: "merged", note: `Merged into open request ${item.id}${tail}` };
 }
 
+/** AGT-579: the request's line in its asker's chat says it was taken back or never went out. */
+export async function markDropped(
+  rt: Runtime,
+  owner: string,
+  id: string,
+  dropped: "cancelled" | "not-sent",
+): Promise<void> {
+  for (const e of rt.store.view(owner))
+    if (e.kind === "relay" && e.dir === "out" && e.exchange === id && !e.dropped)
+      await rt.store.patch(owner, e.id, { dropped });
+  rt.signal(owner, "delivery");
+}
+
 /** AGT-295 §3.7: deferred requests whose window came go out; after 24 h one returns (cap). */
 async function sendDeferred(rt: Runtime, now: number): Promise<void> {
   const out: { owner: string; item: ExchangeItem; send: unknown }[] = [];
@@ -2245,6 +2259,7 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
           i.resolution = "returned";
           i.reason = "cap";
           i.resolvedAt = now;
+          await markDropped(rt, owner, i.id, "not-sent");
           await rt.append(owner, {
             kind: "notice",
             level: "info",
@@ -2273,6 +2288,8 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
       await rt.store.saveExchanges(owner);
     });
   }
+  // The chat's «not sent yet» goes with the wait (AGT-579).
+  for (const owner of new Set(out.map((o) => o.owner))) rt.signal(owner, "delivery");
   for (const { owner, item, send } of out)
     await rt
       .chatSend(item.to, send as Parameters<Runtime["chatSend"]>[1])

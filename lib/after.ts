@@ -5,7 +5,7 @@ import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
-import type { ExchangeItem, Task } from "./types.ts";
+import type { ExchangeItem, PublicEntry, Task } from "./types.ts";
 
 /** Works and requests of one agent that may wait at once; they take no place in its queue. */
 export const MAX_WAITING = 3;
@@ -34,6 +34,20 @@ export const waitsForLine = (after: Pick<After, "title">, max = 60) =>
 
 export const isWaiting = (t: Pick<Task, "state" | "after">) => t.state === "queued" && !!t.after;
 export const isHeldAsk = (i: ExchangeItem) => isLive(i) && !!i.deferred?.after;
+
+/** AGT-579: marks the agent's own requests that have not gone out yet, for the chat page. */
+export function withUnsent(
+  entries: readonly PublicEntry[],
+  items: readonly ExchangeItem[],
+): PublicEntry[] {
+  const held = new Map(items.filter((i) => isLive(i) && i.deferred).map((i) => [i.id, i.deferred]));
+  if (!held.size) return [...entries];
+  return entries.map((e) => {
+    const wait = e.kind === "relay" && e.dir === "out" ? held.get(e.exchange) : undefined;
+    if (!wait) return e;
+    return { ...e, unsent: wait.after ? { waitsFor: scrub(wait.after.title) } : {} } as PublicEntry;
+  });
+}
 
 /** A result that carries other people's text, or how its work began: never a clean word. */
 export interface Dirty {

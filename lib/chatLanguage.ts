@@ -105,6 +105,7 @@ export const CHAT_LABELS = {
     failed: "failed",
   },
   workingOn: (title: string) => `Working on ${title}`,
+  waitingToStart: (title: string) => `Waiting to start: ${title}`,
   login: "Sign in from BB Settings, then retry your message.",
   signIn: "Sign in again",
   retry: "Retry",

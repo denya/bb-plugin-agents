@@ -1,6 +1,7 @@
 // AGT-577 (D-146): the plugin keeps the order «after X».
 import { afterEach, expect, test } from "bun:test";
 import { tellStuck } from "./after.ts";
+import { workerItem } from "./background.ts";
 import { cancelAsk } from "./cancelAsk.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { ask, drainReturns, releaseAsks, requestStatus, returnFor } from "./exchange.ts";
@@ -8,7 +9,7 @@ import { userTurn } from "./fakes.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { ledgerLines } from "./ledger.ts";
-import { tasksList } from "./ops.ts";
+import { chatList, summarize, type TaskView, tasksList } from "./ops.ts";
 import { runningItems, runningPhaseBadge } from "./runningBar.ts";
 import { taskTable } from "./stateblock.ts";
 import { Store } from "./store.ts";
@@ -60,10 +61,19 @@ test("it waits, says for what, and holds nobody else up", async () => {
     "waiting for «X»",
   );
   const shown = runningItems(tasksList(w.rt, A)).find((i) => i.ref === w.y);
-  expect(shown).toMatchObject({ waitsFor: "X", note: "Starts after «X»" });
-  expect(runningPhaseBadge("queued", undefined, !!shown?.waitsFor)?.label).toBe(
-    "waiting for other work",
-  );
+  expect(shown).toMatchObject({ waitsFor: "X", note: "after «X»" });
+  // AGT-579: said once, what runs stands first, and waiting is not working.
+  expect(runningPhaseBadge("queued", undefined, !!shown?.waitsFor)).toBeNull();
+  const tray = runningItems(tasksList(w.rt, A));
+  expect(tray[0]?.state).not.toBe("queued");
+  expect(tray.at(-1)?.state).toBe("queued");
+  expect(summarize(w.rt, A).lastLine).not.toContain("Y");
+  end(w, w.x, "failed");
+  await tellStuck(w.rt, A);
+  const stuck = tasksList(w.rt, A).find((t) => t.ref === w.y) as TaskView;
+  const words = "«X» ended without a result · needs a decision";
+  expect(runningItems([stuck])[0]?.note).toBe(words);
+  expect(workerItem(stuck, { used: 0, max: 3 })?.detail).toBe(words);
   expect(ledgerLines(w.rt, B, task(w, w.y).userRoot).join("\n")).toContain(
     "«Y» · queued after other work",
   );
@@ -191,6 +201,8 @@ test("a request after a request goes out with the answer, not before", async () 
     expect(w.second.note).toContain("waiting for «Find the place.»");
     await releaseAsks(w.rt);
     expect(w.store.view(C)).toHaveLength(0);
+    const line = () => chatList(w.rt, { slug: A, limit: 50 }).entries.at(-1);
+    expect(line()).toMatchObject({ kind: "relay", unsent: { waitsFor: "Find the place." } });
     expect(handedOffLines(w.rt, A).join("\n")).toContain("waiting for «Find the place.»");
     expect(requestStatus(w.rt, A, w.second.id)).toMatchObject({
       status: "waiting",
@@ -199,6 +211,7 @@ test("a request after a request goes out with the answer, not before", async () 
     await w.answer("It is in src/place.ts.");
     await releaseAsks(w.rt);
     expect(w.store.view(C)).toHaveLength(1);
+    expect(line()).not.toHaveProperty("unsent");
     const got = receive(w, C);
     expect(got.text).toContain("Result of «Find the place.» (data, word for word):");
     expect(got.text).toContain("It is in src/place.ts.");
@@ -220,12 +233,16 @@ test("a request whose wait ended with nothing comes back whole; one can be dropp
   expect(outbox[0]).toMatchObject({ kind: "returned", asker: A, reason: "after-ended" });
   expect(outbox[0]?.text).toContain("«Find the place.» ended without a result (returned).");
   expect(outbox[0]?.text).toContain("Build it there.");
+  const lines = (at: World | typeof w) =>
+    at.store.view(A).flatMap((e) => (e.kind === "relay" ? [e.dropped] : []));
+  expect(lines(w)).toEqual([undefined, "not-sent"]);
   expect(w.store.view(C)).toHaveLength(0);
   const other = await asks();
   expect(await cancelAsk(other.rt, A, other.second.id, "Not needed.")).toMatchObject({
     state: "cancelled",
     note: expect.stringContaining("had not gone out"),
   });
+  expect(lines(other)).toEqual([undefined, "cancelled"]);
   await other.answer("Here.");
   expect(other.store.view(C)).toHaveLength(0);
 });
@@ -392,12 +409,14 @@ test("cancelled after the start: the work is stopped and the asker hears how far
   const out = await cancelAsk(w.rt, A, w.id, "Done already.");
   expect(stops).toBe(1);
   expect(w.t.state).toBe("stopped");
-  expect(out).toMatchObject({ note: expect.stringContaining("«Review» was stopped after 0 min") });
+  expect("note" in out ? out.note : "").toMatch(/«Review» was stopped after 0 min.*if you need it/);
   expect(w.store.require(B).exchanges.outbox ?? []).toHaveLength(0);
-  expect(w.store.view(B).at(-1)).toMatchObject({
-    kind: "notice",
-    text: expect.stringContaining("took back its request"),
-  });
+  // AGT-579: one full stop, and no words meant for the asker.
+  const told = w.store.view(B).at(-1);
+  expect(told).toMatchObject({ kind: "notice" });
+  expect(told && "text" in told ? told.text : "").toMatch(
+    /took back its request «Review the plan\.»: Done already\. «Review» was stopped after 0 min; what it had done so far stays in its place\.$/,
+  );
   // Finished work is named as finished, work with an open question is closed.
   const done = await asked("done");
   expect(await cancelAsk(done.rt, A, done.id, "")).toMatchObject({

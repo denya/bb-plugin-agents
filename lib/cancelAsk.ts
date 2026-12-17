@@ -2,7 +2,7 @@
 // What has not started is taken off; what runs is stopped; the asker hears which.
 import { cardIo } from "./cardComment.ts";
 import { delegateWorkOfTurn } from "./delegate.ts";
-import { applyEvent, exchangeOfTurn } from "./exchange.ts";
+import { applyEvent, exchangeOfTurn, markDropped } from "./exchange.ts";
 import { sha256 } from "./ids.ts";
 import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
@@ -16,6 +16,8 @@ const short = (text: string, max = 80) => {
   const s = scrub(text).replace(/\s+/g, " ").trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 };
+/** A reason in the agent's own words may end with its own full stop. */
+const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 const nameOf = (rt: Runtime, slug: string) => rt.store.get(slug)?.agent.name ?? slug;
 
 /** The running turn serves a request its asker has taken back: no new work for it. */
@@ -77,6 +79,7 @@ export async function cancelAsk(
         delete now.pendingCardUpdates;
         await rt.store.saveExchanges(from);
       }
+      await markDropped(rt, from, item.id, "cancelled");
       return { item, sent };
     },
   );
@@ -141,6 +144,12 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
         text: `«${by}» took this request back before you read it. There is nothing to do: reply [[silent]].`,
       });
   const done: string[] = [];
+  // The same, as the receiver's own chat says it: «you» there is not the asker.
+  const here: string[] = [];
+  const say = (forAsker: string, own = forAsker) => {
+    done.push(forAsker);
+    here.push(own);
+  };
   const usersTurn = (id: string | null | undefined) =>
     !!id && entries.some((e) => e.id === id && e.kind === "user" && e.sender.kind === "user");
   for (const t of record.tasks.tasks) {
@@ -148,7 +157,7 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
     if (t.reviewQueue?.some((p) => p.instruction?.review?.id === item.id)) {
       t.reviewQueue = t.reviewQueue.filter((p) => p.instruction?.review?.id !== item.id);
       await rt.store.saveTasks(to);
-      done.push(`a review in ${title} was taken off the queue`);
+      say(`a review in ${title} was taken off the queue`);
     }
     const own = t.exchange?.id === item.id && t.exchange.asker === from;
     const held = t.pendingTell;
@@ -171,16 +180,16 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
     if (!own) {
       if (heldFor?.id !== item.id) continue;
       await dropHeld();
-      if (!t.pendingTell) done.push(`a follow-up that waited for ${title} will not be sent`);
+      if (!t.pendingTell) say(`a follow-up that waited for ${title} will not be sent`);
       continue;
     }
     if (!IN_WORK.includes(t.state)) {
       await dropHeld();
-      if (t.state === "done" || t.state === "review") done.push(`${title} had already finished`);
+      if (t.state === "done" || t.state === "review") say(`${title} had already finished`);
       continue;
     }
     if (usersTurn(t.tellTurn) || heldUser) {
-      done.push(`${title} goes on, because the user has written to it since`);
+      say(`${title} goes on, because the user has written to it since`);
       continue;
     }
     await dropHeld();
@@ -198,43 +207,46 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
         ? {}
         : await stopTask(rt, to, t.ref, { keepOthersRows: true, waiting: true });
       if (kept?.length)
-        done.push(`the user's own message waiting in ${title} was kept and still goes to it`);
+        say(`the user's own message waiting in ${title} was kept and still goes to it`);
       if (others && t.revision !== revision) {
         delete t.cancelled;
         await rt.store.saveTasks(to);
-        done.push(`${title} was stopped for you and goes on with another agent's request`);
+        say(
+          `${title} was stopped for you and goes on with another agent's request`,
+          `${title} goes on with another agent's request`,
+        );
         continue;
       }
       if (t.state === "starting") {
         // Kept on disk: a restart before its thread appears must not let it run.
         await rt.store.saveTasks(to);
-        done.push(`${title} was just being started; it is stopped as soon as it appears`);
+        say(`${title} was just being started; it is stopped as soon as it appears`);
         continue;
       }
       delete t.cancelled;
       await rt.store.saveTasks(to);
       if (IN_WORK.includes(t.state)) throw new Error("it is still running");
       const ended = t.state === "done" || t.state === "review";
-      done.push(
-        ended
-          ? `${title} finished in the meantime; its result comes to you`
-          : started
-            ? `${title} was stopped after ${ran} min; what it had done so far stays in its place, ask «${nameOf(rt, to)}» if you need it`
-            : `${title} was taken off the queue and never started`,
-      );
+      const stopped = `${title} was stopped after ${ran} min; what it had done so far stays in its place`;
+      if (ended)
+        say(
+          `${title} finished in the meantime; its result comes to you`,
+          `${title} finished in the meantime; its result goes to «${by}»`,
+        );
+      else if (started) say(`${stopped}, ask «${nameOf(rt, to)}» if you need it`, stopped);
+      else say(`${title} was taken off the queue and never started`);
     } catch (err) {
       delete t.exchangeReturned;
       delete t.cancelled;
       await rt.store.saveTasks(to);
-      done.push(
-        `${title} could not be stopped (${short(err instanceof Error ? err.message : String(err), 120)}); cancel again to try once more`,
-      );
+      const failed = `${title} could not be stopped (${short(err instanceof Error ? err.message : String(err), 120)})`;
+      say(`${failed}; cancel again to try once more`, failed);
     }
   }
   await rt.append(to, {
     kind: "notice",
     level: "info",
-    text: `«${by}» took back its request «${short(item.text)}»${reason ? `: ${reason}` : ""}.${done.length ? ` ${done.join("; ")}.` : ""}`,
+    text: `«${by}» took back its request «${short(item.text)}»${reason ? `: ${sentence(reason)}` : "."}${here.length ? ` ${here.join("; ")}.` : ""}`,
     eventKey: `${item.id}:cancelled`,
   });
   const asks = record.exchanges.items

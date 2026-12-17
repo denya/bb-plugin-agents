@@ -13,7 +13,7 @@ export interface RunningItem {
   state: TaskView["state"];
   queued: number;
   queuedText: string | null;
-  /** AGT-577: the work this one starts after. */
+  /** AGT-577: the work this one starts after; the note says it. */
   waitsFor?: string;
   /** B-146/B-147: why it was restarted or moved to another model (AGT-556: shown in the tray). */
   note: string | null;
@@ -21,11 +21,23 @@ export interface RunningItem {
 
 const LIVE: readonly TaskView["state"][] = ["running", "starting", "queued"];
 
-/** Live work of this agent (not messages routed into the user's threads), newest first. */
+/** AGT-579: what waiting work waits for, or that it waits in vain; "" when it waits for nothing. */
+export function waitNote(t: Pick<TaskView, "waitsFor" | "waitEnded">): string {
+  if (!t.waitsFor) return "";
+  return t.waitEnded
+    ? `«${t.waitsFor}» ended without a result · needs a decision`
+    : `after «${t.waitsFor}»`;
+}
+
+/** Live work of this agent (not messages routed into the user's threads): what runs, then what waits, newest first. */
 export function runningItems(tasks: readonly TaskView[] | undefined): RunningItem[] {
   return (tasks ?? [])
     .filter((t) => LIVE.includes(t.state) && !t.routed)
-    .sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt))
+    .sort(
+      (a, b) =>
+        Number(a.state === "queued") - Number(b.state === "queued") ||
+        (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt),
+    )
     .map((t) => ({
       ref: t.ref,
       title: t.title,
@@ -35,7 +47,7 @@ export function runningItems(tasks: readonly TaskView[] | undefined): RunningIte
       state: t.state,
       queued: t.queued?.count ?? 0,
       queuedText: t.queued?.text ?? null,
-      note: t.recoveryNote ?? (t.waitsFor ? `Starts after «${t.waitsFor}»` : null),
+      note: waitNote(t) || t.recoveryNote || null,
       ...(t.waitsFor ? { waitsFor: t.waitsFor } : {}),
     }));
 }
@@ -51,6 +63,8 @@ export function queuedLabel(n: number): string {
 export interface StackSummary {
   /** Work items in the bar. */
   count: number;
+  /** AGT-579: how many of them have not started. */
+  waiting: number;
   /** Messages waiting in all of them together. */
   queuedTotal: number;
   /** How many of them have a message waiting. */
@@ -61,7 +75,9 @@ export interface StackSummary {
  * AGT-438: what the collapsed stack shows on its one line. The queue of every
  * item counts, so a hidden line never hides a waiting message (D-046).
  */
-export function stackSummary(items: readonly Pick<RunningItem, "queued">[]): StackSummary {
+export function stackSummary(
+  items: readonly Pick<RunningItem, "queued" | "state">[],
+): StackSummary {
   let queuedTotal = 0;
   let queuedWorkers = 0;
   for (const i of items) {
@@ -70,7 +86,15 @@ export function stackSummary(items: readonly Pick<RunningItem, "queued">[]): Sta
       queuedWorkers += 1;
     }
   }
-  return { count: items.length, queuedTotal, queuedWorkers };
+  const waiting = items.filter((i) => i.state === "queued").length;
+  return { count: items.length, waiting, queuedTotal, queuedWorkers };
+}
+
+/** AGT-579: "1 working · 2 waiting": work that waits is not counted as working. */
+export function workCountLabel(working: number, waiting: number): string {
+  return [working > 0 ? `${working} working` : "", waiting > 0 ? `${waiting} waiting` : ""]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /**
@@ -105,10 +129,10 @@ export function workStateWord(
 export function runningPhaseBadge(
   state: TaskView["state"] | undefined,
   phase: Parameters<typeof workStateWord>[1],
-  waits = false,
+  waitsForWork = false,
 ): { label: string; warn: boolean } | null {
-  if (state === "queued")
-    return { label: waits ? "waiting for other work" : "waiting for a slot", warn: false };
+  // AGT-579: the note says what it waits for; a badge would say it twice.
+  if (state === "queued") return waitsForWork ? null : { label: "waiting for a slot", warn: false };
   if (phase === "quiet" || phase === "retrying") return { label: phase, warn: true };
   if (phase === "checking") return { label: "checking", warn: false };
   return null;

@@ -36,7 +36,12 @@ describe("scrub", () => {
     const keep = `UTF-8 AGT-438 vm@0.1.10 2026-12-10 #ff8800 deadbeef 36e443e https://x.test/c/${A} /tmp/${A}/a.md id=${A} ABCDEFGHJKMNPQRSTVWXYZABCD`;
     expect(scrub(keep)).toBe(keep);
   });
-  test("keeps code indentation", () => {
+  test("AGT-579: code stays as written; only the place of a removed id is tidied", () => {
+    const code =
+      "```ts\nconst a: string[] = [];  // none\nrun() ; b ? c : d\ncat .env\n```\n- [ ] todo";
+    expect(scrub(code)).toBe(code);
+    expect(scrub("run() in thr_9x8y , then [env_77] f()")).toBe("run() in, then f()");
+    expect(scrub(`a (t_zzz999, t_zzz998) b (${A}) c()`)).toBe("a b c()");
     expect(scrub("```\n    indented\n```")).toBe("```\n    indented\n```");
   });
 });

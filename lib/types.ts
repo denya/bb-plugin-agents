@@ -1008,6 +1008,13 @@ export interface RelayEntry extends ChatBase {
   edit?: true;
   /** AGT-504 §4.6: the answer or result of a request the user made: shown open, never agent talk. */
   forUser?: true;
+  /** AGT-579: this agent's request was taken back, or never went out. */
+  dropped?: "cancelled" | "not-sent";
+  /**
+   * AGT-579: this agent's request has not gone out yet, and what it waits for.
+   * Set on the page's copy only (lib/after.ts withUnsent), never stored.
+   */
+  unsent?: { waitsFor?: string };
 }
 
 export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | RelayEntry | PatchEntry;

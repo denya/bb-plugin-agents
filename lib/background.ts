@@ -2,6 +2,7 @@
 // right now. Pure, so the grouping is tested; ui/BackgroundPanel.tsx draws it.
 
 import type { TaskView } from "./ops.ts";
+import { waitNote, workCountLabel } from "./runningBar.ts";
 
 /** The routine fields the panel needs (a subset of routines.list). */
 export interface RoutineLite {
@@ -90,7 +91,9 @@ export function workerItem(t: TaskView, slots: { used: number; max: number }): W
         ? `Waits for our previous message in «${t.routed.title}»`
         : `Waits for «${t.routed.title}» to finish its turn`
       : t.waitsFor
-        ? `Waits for «${t.waitsFor}»`
+        ? t.waitEnded
+          ? waitNote(t)
+          : `Waits for «${t.waitsFor}»`
         : slots.used >= slots.max
           ? `Waits for a free slot · ${slots.used} of ${slots.max} busy`
           : "Waits to start";
@@ -159,10 +162,10 @@ export function background(
   return out;
 }
 
-/** The header toggle's words: "3 working · 1 asks you · 1 needs you", or "" when idle. */
-export function toggleLabel(running: number, needsYou: number, asks = 0): string {
+/** The header toggle's words: "3 working · 2 waiting · 1 asks you · 1 needs you", or "" when idle. */
+export function toggleLabel(working: number, needsYou: number, asks = 0, waiting = 0): string {
   return [
-    running > 0 ? `${running} working` : "",
+    workCountLabel(working, waiting),
     asks > 0 ? `${asks} ask${asks === 1 ? "s" : ""} you` : "",
     needsYou > 0 ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "",
   ]

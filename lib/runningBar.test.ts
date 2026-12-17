@@ -6,23 +6,30 @@ import {
   runningPhaseBadge,
   stackQueuedLabel,
   stackSummary,
+  workCountLabel,
   workStateLine,
   workStateWord,
 } from "./runningBar.ts";
 
 test("AGT-438: the stack sums the queue of every item, hidden ones included", () => {
-  expect(stackSummary([])).toEqual({ count: 0, queuedTotal: 0, queuedWorkers: 0 });
-  expect(stackSummary([{ queued: 0 }])).toEqual({ count: 1, queuedTotal: 0, queuedWorkers: 0 });
-  expect(stackSummary([{ queued: 0 }, { queued: 2 }])).toEqual({
+  const run = (queued: number) => ({ queued, state: "running" as const });
+  const wait = { queued: 0, state: "queued" as const };
+  expect(stackSummary([])).toEqual({ count: 0, waiting: 0, queuedTotal: 0, queuedWorkers: 0 });
+  expect(stackSummary([run(0), run(2)])).toEqual({
     count: 2,
+    waiting: 0,
     queuedTotal: 2,
     queuedWorkers: 1,
   });
-  expect(stackSummary([{ queued: 1 }, { queued: 0 }, { queued: 2 }])).toEqual({
+  expect(stackSummary([run(1), wait, run(2)])).toEqual({
     count: 3,
+    waiting: 1,
     queuedTotal: 3,
     queuedWorkers: 2,
   });
+  // AGT-579: work that waits is not counted as working.
+  expect(workCountLabel(1, 2)).toBe("1 working · 2 waiting");
+  expect(workCountLabel(0, 2)).toBe("2 waiting");
   // AGT-556: why a work was restarted travels with its tray line.
   const live = { ref: "a", title: "t", threadId: null, modelLabel: "M", state: "running" };
   const at = { createdAt: "2026-12-03T10:00:00Z", startedAt: null, routed: null };
@@ -33,9 +40,9 @@ test("AGT-438: the stack sums the queue of every item, hidden ones included", ()
     ] as never).map((i) => i.note),
   ).toEqual(["restarted on another model", null]);
   // The stack's queue label.
-  expect(stackQueuedLabel(stackSummary([{ queued: 0 }, { queued: 0 }]))).toBe("");
-  expect(stackQueuedLabel(stackSummary([{ queued: 0 }, { queued: 2 }]))).toBe(queuedLabel(2));
-  expect(stackQueuedLabel(stackSummary([{ queued: 1 }, { queued: 0 }, { queued: 2 }]))).toBe(
+  expect(stackQueuedLabel(stackSummary([run(0), run(0)]))).toBe("");
+  expect(stackQueuedLabel(stackSummary([run(0), run(2)]))).toBe(queuedLabel(2));
+  expect(stackQueuedLabel(stackSummary([run(1), run(0), run(2)]))).toBe(
     "3 messages wait in 2 workers",
   );
 });

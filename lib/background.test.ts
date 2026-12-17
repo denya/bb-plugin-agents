@@ -182,6 +182,7 @@ describe("header toggle and countdown", () => {
     expect(toggleLabel(0, 1, 2)).toBe("2 ask you · 1 needs you");
     expect(toggleLabel(2, 1)).toBe("2 working · 1 needs you");
     expect(toggleLabel(0, 2)).toBe("2 need you");
+    expect(toggleLabel(1, 0, 0, 2)).toBe("1 working · 2 waiting");
   });
   test("until words", () => {
     const now = Date.parse("2026-11-30T10:00:00.000Z");

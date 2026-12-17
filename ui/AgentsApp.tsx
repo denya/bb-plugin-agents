@@ -73,7 +73,12 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   const agent = useCurrentAgent(subPath);
   const bgOpen = useBackgroundOpen();
   if (!agent) return <span className="font-medium">Agents</span>;
-  const status = toggleLabel(agent.running, agent.needsYou, agent.asks);
+  const status = toggleLabel(
+    agent.activity.working,
+    agent.needsYou,
+    agent.asks,
+    agent.activity.waiting,
+  );
   return (
     <span className="flex min-w-0 items-center gap-1.5 sm:gap-2">
       <button
