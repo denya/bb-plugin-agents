@@ -82,6 +82,10 @@ test("a turn that broke off, a limit and an unmarked or older report stay failur
     expect(at(turn([item("agentMessage", notice)], echo(notice)))).toBe("failed");
   const short = "Sent the form.\nSTATUS: done";
   expect(at(turn([item("agentMessage", short)], echo(short)), null)).toBe("completed");
+  // A short report the model wrote itself counts; the events tell (`markWritten`).
+  const own = { ...turn([item("agentMessage", "Sent.")], echo("Sent.")), written: true };
+  expect(at(own)).toBe("completed");
+  expect(at({ ...turn(whole, echo(REPORT)), written: false })).toBe("failed");
   expect(at(turn(whole, echo(REPORT)), null)).toBe("failed");
   expect(at(turn(whole, echo(REPORT)), { ...DONE, rev: 1 })).toBe("failed");
   // And the failed end is told as before.

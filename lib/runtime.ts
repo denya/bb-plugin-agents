@@ -182,7 +182,7 @@ import {
   turnWork,
   workOf,
 } from "./reply.ts";
-import { reportedEnd } from "./reportedEnd.ts";
+import { answeredEnd, markWritten, reportedEnd, writtenEnd } from "./reportedEnd.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision, resetLimit } from "./reset.ts";
@@ -3354,6 +3354,12 @@ export class Runtime {
       const last = outcomes[outcomes.length - 1];
       if (last && last.status === "failed" && !last.error) last.error = failure.error;
     }
+    await markWritten(outcomes, () =>
+      this.listEvents(threadId, cursor, ["item/started"], 20_000).catch((err) => {
+        this.bb.log.warn(`started items of ${threadId}: ${errMessage(err)}`);
+        return null;
+      }),
+    );
     let bgRows: EventRowLike[] | undefined;
     for (const outcome of outcomes) {
       if (info.role === "front-desk" && record.agent.frontDesk.threadId !== threadId) break;
@@ -3519,12 +3525,14 @@ export class Runtime {
   private async onFrontDeskOutcome(
     slug: string,
     threadId: string,
-    o: TurnOutcome,
+    ended: TurnOutcome,
     who: { solicited: boolean; mixed: boolean; turnEntryId?: string | null } = {
       solicited: true,
       mixed: false,
     },
   ): Promise<void> {
+    // AGT-576: a whole answer outranks the provider's late error.
+    const o = answeredEnd(ended);
     const fd = this.store.require(slug).agent.frontDesk;
     if (
       fd.threadId !== threadId ||
@@ -3830,12 +3838,19 @@ export class Runtime {
               ).length
           : 0;
         const loginLanguage = dead === "login" ? this.chatLanguage(slug) : null;
+        // AGT-576: what the agent wrote before another error cut the turn stays readable.
+        const wrote = scrub(
+          withoutVis(maskSecrets(writtenEnd(o) ?? "")),
+          this.titleOf(slug),
+          this.noteIdOf(slug),
+        );
         await this.append(slug, {
           kind: "notice",
           level: "error",
           text: loginLanguage
             ? CHAT_LABELS.login
             : `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
+          ...(wrote ? { details: wrote } : {}),
           action: "retry-front-desk",
           ...(loginLanguage ? { loginLanguage } : {}),
           ...(turnKey ? { retryEntry: turnKey } : {}),

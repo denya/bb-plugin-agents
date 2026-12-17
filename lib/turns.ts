@@ -32,6 +32,9 @@ export interface TurnOutcome {
   lastText?: string | null;
   /** A failed turn: nothing ran after that message, so it can be the final report (AGT-576). */
   endedOnText?: boolean;
+  /** A failed turn: that message's item, and whether the model wrote it (`markWritten`). */
+  lastItem?: string;
+  written?: boolean;
   /** B-192: an interrupted turn the host daemon's restart cut (BB: "retry to continue"). */
   hostRestart?: boolean;
   retrySource?: string;
@@ -99,6 +102,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       category: string | null;
       genericProviderError?: boolean;
       endedOnText?: boolean;
+      lastItem?: string | undefined;
       start: number | null;
       usage?: TurnUsage | null;
     }
@@ -157,6 +161,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       if (typeof item.text === "string") {
         turn.text = item.text;
         turn.endedOnText = true;
+        turn.lastItem = typeof item.id === "string" ? item.id : undefined;
       }
       continue;
     }
@@ -202,6 +207,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           errorCategory: auth ? "authentication" : credits ? "insufficient-credits" : category,
           lastText: turn.text,
           ...(turn.endedOnText ? { endedOnText: true } : {}),
+          ...(turn.lastItem ? { lastItem: turn.lastItem } : {}),
           seq: row.seq,
           ...ran,
           ...usage,
@@ -240,6 +246,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           errorCategory: turn.category,
           lastText: turn.text,
           ...(turn.endedOnText ? { endedOnText: true } : {}),
+          ...(turn.lastItem ? { lastItem: turn.lastItem } : {}),
         });
       }
     }
