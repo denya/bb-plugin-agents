@@ -311,6 +311,13 @@ test("AGT-324: the three bans are rules in every worker's brief, for a super del
     expect(text).toContain("the user's private data made");
     expect(text).toContain("a destructive delete");
   }
+  // AGT-107 (D-139): a worker may delegate parts; its threads stay under the agent's limits.
+  const rules = WORKER_RULES.replace(/\s+/g, " ");
+  expect(rules).not.toContain("do not start other threads or delegate");
+  expect(rules).toContain("You may use subagents, start threads for parts of the task");
+  expect(rules).toContain("It gets no rights you lack");
+  expect(rules).toContain("--parent-self --visibility hidden --parent-notifications off");
+  expect(rules).toContain("Never certify your own work");
   expect(authorisedLine([])).toContain("Pre-approved extra actions");
   expect(authorisedLine(["npm publish"])).toContain("«npm publish»");
 });
