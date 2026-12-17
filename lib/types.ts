@@ -765,6 +765,16 @@ interface ChatBase {
    * Set on the page's copy only (lib/chatReturn.ts markCarried), never stored.
    */
   returnShown?: { as: "hidden" | "line"; by: string } | { as: "reading" };
+  /**
+   * AGT-574: a reply about the user's own request that was stored as an internal
+   * note. It shows as a message. Set on reading only (lib/audience.ts), never stored.
+   */
+  ownNote?: true;
+  /**
+   * AGT-574: a result card stored as folded whose reply is not in sight below it:
+   * it shows in full. Set on the page's copy only (lib/chatReturn.ts), never stored.
+   */
+  uncarried?: true;
   reportRoot?: string;
   id: string;
   ts: string;
@@ -981,6 +991,8 @@ export interface RelayEntry extends ChatBase {
   edit?: true;
   /** AGT-504 §4.6: the answer or result of a request the user made: shown open, never agent talk. */
   forUser?: true;
+  /** AGT-574: the turn on the user's message passed it to `peer` and said nothing: this line says so. */
+  handOff?: true;
 }
 
 export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | RelayEntry | PatchEntry;

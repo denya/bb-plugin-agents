@@ -59,7 +59,10 @@ function holds(reply: AgentEntry, returned: string): boolean {
 
 /** A reply of the agent to the user that can stand for a result: no question card, no answer to an agent. */
 const toUser = (e: PublicEntry): e is AgentEntry =>
-  e.kind === "agent" && (e.audience === "user" || !e.audience) && !e.answers && !e.choice;
+  e.kind === "agent" &&
+  (e.audience === "user" || !e.audience || !!e.ownNote) &&
+  !e.answers &&
+  !e.choice;
 
 /** A return that stays a full message today: an answer or result of the user's own request. */
 function openReturn(e: PublicEntry): e is PublicEntry & { kind: "user"; text: string } {
@@ -73,11 +76,13 @@ export function markCarried(
   exchanges: readonly ExchangeItem[],
 ): PublicEntry[] {
   const roots = new Map(exchanges.map((x) => [x.id, reportId(x)]));
-  // The agent's answer per request root; a later one replaces an earlier one.
-  const reports = new Map<string, { entry: AgentEntry; at: number }>();
+  // The agent's answers per request root, oldest first (AGT-574: one per turn).
+  const reports = new Map<string, Array<{ entry: AgentEntry; at: number }>>();
   for (const [at, e] of entries.entries())
-    if (e.kind === "agent" && e.audience === "user" && e.reportRoot)
-      reports.set(e.reportRoot, { entry: e, at });
+    if (e.kind === "agent" && (e.audience === "user" || e.ownNote) && e.reportRoot)
+      reports.set(e.reportRoot, [...(reports.get(e.reportRoot) ?? []), { entry: e, at }]);
+  // Work whose reply stands below the current entry.
+  const told = new Set<string>();
   const out = [...entries];
   // From the end: what follows each return up to the user's next message.
   let userAfter = false;
@@ -93,17 +98,24 @@ export function markCarried(
     }
     if (toUser(e)) {
       any = e;
+      if (e.about) told.add(e.about);
       if (!e.reportRoot) plain = e;
+      continue;
+    }
+    // AGT-574: a folded result whose reply is not below it would be nowhere in sight.
+    if (e.kind === "task" && e.compact === "on" && !any && !told.has(e.task)) {
+      out[i] = { ...e, uncarried: true };
       continue;
     }
     if (!openReturn(e) || e.sender.kind !== "agent") continue;
     const root = roots.get(e.sender.exchange.id);
-    const found = root ? reports.get(root) : undefined;
+    const found = (root && reports.get(root)) || [];
     // An answer above that does not hold this return was written before it
     // came: a late result whose turn failed must not stay in the block only.
-    const report = found && (found.at > i || holds(found.entry, e.text)) ? found.entry : undefined;
-    // An answer marked with the request's root, wherever it stands: a late
-    // return replaces it in place, so it can be above the return.
+    // The answer that holds it wins, wherever it stands: older logs replaced an
+    // answer in place, above the return.
+    const report = (found.find((r) => holds(r.entry, e.text)) ?? found.find((r) => r.at > i))
+      ?.entry;
     // A request whose record is gone has no root: the reply right after it.
     const reply = report ?? (root ? plain : any);
     let shown: PublicEntry["returnShown"];

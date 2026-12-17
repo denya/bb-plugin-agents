@@ -246,9 +246,10 @@ test("acceptance 19: a question and a failure in the same chain stay in sight", 
 });
 
 test("the desk is told that the user reads its reply only", async () => {
-  // Both replies to a return carry it: the first answer and the one that replaces it.
+  // Every reply to a return carries it: one with branches open, the last, a later one.
   const runtime = await Bun.file(new URL("./runtime.ts", import.meta.url)).text();
-  expect(runtime.match(/\$\{DESK_RETURN_RULE\}/g)).toHaveLength(2);
+  expect(runtime.match(/\$\{DESK_RETURN_RULE\}/g)).toHaveLength(3);
+  expect(runtime).not.toContain("REPLACES");
   expect(DESK_RETURN_RULE).toContain("The user sees only your reply");
   expect(DESK_RETURN_RULE).toContain("once and whole");
   expect(DESK_RETURN_RULE).toContain(

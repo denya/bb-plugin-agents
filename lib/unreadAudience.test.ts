@@ -76,7 +76,7 @@ test("old replies are classified before pagination, including a local check with
   expect(peerFold(history[1] as PublicEntry)?.peer).toBe("desk");
 });
 
-test("separate user turns do not merge; only a settled group can publish", async () => {
+test("separate user turns do not merge; the user’s own request is answered at once (AGT-574)", async () => {
   const { rt } = await fakeRuntime({});
   const r = rt.store.require("s");
   const exchange = { ...x, asker: "s" };
@@ -99,12 +99,13 @@ test("separate user turns do not merge; only a settled group can publish", async
     { id: "x_two", reportRoot, state: "sent", wake: true } as ExchangeItem,
   );
   const target = () => deskAudience(r, "s", "c_000002", false);
-  expect(target().audience).toBe("internal");
+  // Another branch is still open: the answer is the user's all the same.
+  expect(target()).toEqual({ audience: "user", reportRoot });
   expect(deskAudience(r, "s", "c_000003", false).audience).toBe("user");
   const branch = r.exchanges.items.at(-1) as ExchangeItem;
   branch.state = "resolved";
   expect(target()).toEqual({ audience: "user", reportRoot });
-  expect(deskAudience(r, "s", "c_000002", true).audience).toBe("internal");
+  expect(deskAudience(r, "s", "c_000002", true).audience).toBe("user");
   expect(deskAudience(r, "team", "c_000002", false).audience).toBe("internal");
   expect(deskAudience(JSON.parse(JSON.stringify(r)), "s", "c_000002", false)).toEqual(target());
 });

@@ -226,6 +226,7 @@ export function peerFold(
   if (e.kind === "agent") {
     if (e.choice) return null;
     // AGT-556 (D5.3): the agent's own note, not a message from «another thread».
+    if (e.ownNote) return null;
     if (e.audience === "internal" && !e.answers) return { from: "self", tag: "note", title: null };
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;

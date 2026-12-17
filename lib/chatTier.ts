@@ -60,6 +60,7 @@ export function oneLineResult(e: TaskEntry): boolean {
   if (e.event !== "result" && e.event !== "review" && e.event !== "failed") return false;
   if (e.link || e.cardId) return false;
   if (internalWork(e)) return true;
+  if (e.uncarried) return false;
   return e.event !== "failed" && (e.compact === "pending" || e.compact === "on");
 }
 
@@ -129,6 +130,7 @@ export function chatTier(e: PublicEntry, ctx: TierContext = {}): ChatTier {
     return shownLevel(e) === "error" || e.action || e.loginLanguage ? "talk" : "activity";
   }
   if (isRequestReturn(e)) return "activity";
+  if (e.kind === "relay" && e.handOff) return "talk";
   if (peerFold(e, ctx.answered)) return "activity";
   if (e.kind === "task") return taskTier(e, ctx);
   return "talk";

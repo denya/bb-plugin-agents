@@ -49,6 +49,27 @@ export function reportState(record: AgentRecord, root: string) {
   return { branches, pending };
 }
 
+/**
+ * AGT-574: the root of a report is the user's own message in this chat, also
+ * through the wakes of work that was started on the result of earlier work.
+ */
+export function ownRequest(
+  root: string | null | undefined,
+  tasks: readonly Task[],
+  isOwn: (id: string) => boolean,
+): boolean {
+  const seen = new Set<string>();
+  for (let at = root; at && !seen.has(at); ) {
+    if (isOwn(at)) return true;
+    seen.add(at);
+    const ref = wakeRefOf(at);
+    const task = ref && tasks.find((t) => t.ref === ref);
+    if (!task || task.exchange || task.routine) return false;
+    at = task.tellTurn ?? task.turn ?? null;
+  }
+  return false;
+}
+
 // Resolve legacy links before pagination. Never infer ownership from message text.
 export function addressedHistory(
   entries: PublicEntry[],
@@ -67,8 +88,10 @@ export function addressedHistory(
   }
   const byId = new Map(exchanges.map((x) => [x.id, x]));
   let onReturn = false;
+  const own = new Set<string>();
   return entries.map((e, index) => {
     if (e.kind === "user") {
+      if (e.sender.kind === "user") own.add(e.id);
       onReturn = e.sender.kind === "agent" && !!e.sender.returnOf;
       if (e.sender.kind === "user") {
         returned.clear();
@@ -80,6 +103,16 @@ export function addressedHistory(
       }
     }
     if (e.kind === "task" && e.returnedTo) returned.add(e.task);
+    // AGT-574: a reply about the user's own request that was stored as a note
+    // while other work was open. Shown as the message it is; not counted unread.
+    if (
+      e.kind === "agent" &&
+      e.audience === "internal" &&
+      !e.answers &&
+      !e.choice &&
+      ownRequest(e.reportRoot, tasks, (id) => own.has(id))
+    )
+      return { ...e, ownNote: true as const };
     if (e.kind === "agent" && !e.audience) {
       // A linked local check was still an interim update when a sibling
       // request was open at publication. Later arrivals do not change this.
@@ -148,11 +181,20 @@ export function deskAudience(
   const foreign =
     x &&
     (x.asker !== slug || !!item?.parent || (peer && !peer.returnOf) || (owner && owner !== slug));
-  if (foreign || peer?.returnOf?.kind === "verdict" || peer?.returnOf?.kind === "question")
+  if (foreign) return { audience: "internal" as const, reportRoot: root ?? undefined };
+  // AGT-574 (the owner, 17.12: «уже есть ответ, но я не вижу этот ответ»): what
+  // the agent says about the user's own request is a message to the user, also
+  // while other agents or workers still work on it.
+  const own = ownRequest(root, record.tasks.tasks, (id) =>
+    record.chat.some((e) => e.id === id && e.kind === "user" && e.sender.kind === "user"),
+  );
+  if (!own && (peer?.returnOf?.kind === "verdict" || peer?.returnOf?.kind === "question"))
     return { audience: "internal" as const, reportRoot: root ?? undefined };
   if (!root) return { audience: "user" as const };
   const { branches, pending } = reportState(record, root);
   if (!x && !branches.some((b) => !b.forTask && b.wake)) return { audience: "user" as const };
+  if (own) return { audience: "user" as const, reportRoot: root };
+  // Work nobody asked for in this chat (a routine's) reports once, at the end.
   // Once a report exists, an update of that same report is allowed even
   // when this turn also started a follow-up. Foreign turns exited above.
   const revising =

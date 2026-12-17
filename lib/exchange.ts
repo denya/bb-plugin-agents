@@ -2255,14 +2255,15 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     // AGT-215: a front desk gets the answer or result whole, as a worker does (AGT-208).
     const text = d.late ? `${LATE_PREFIX}${r.text}` : r.text;
     const deskText = await rt.store.handoffText(r.asker, text);
-    // Keep an existing report complete even if the late turn stays silent,
-    // a worker is closed, or the ping gets coalesced with another return.
-    if (d.late && !r.receipt) {
+    // A late return that wakes nobody joins the newest report's details. One
+    // that does is in the reply to it (AGT-574: a shown reply is not rewritten).
+    if (d.late && !r.receipt && !d.wake) {
       const summary = rt.store
         .view(r.asker)
-        .find(
+        .filter(
           (e) => e.kind === "agent" && e.audience === "user" && e.reportRoot === reportId(item),
-        );
+        )
+        .at(-1);
       if (summary?.kind === "agent") {
         const notes = await reportSources(
           reportState(rt.store.require(r.asker), reportId(item)).branches,

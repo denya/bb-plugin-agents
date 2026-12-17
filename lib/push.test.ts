@@ -342,19 +342,23 @@ test("AGT-523: a local check on a return stays quiet, then one summary with both
   record.tasks.tasks.push(t);
   (a.rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
   await a.result(late, "STATUS: done\nLate check");
-  // The same turn opens a follow-up while correcting the published answer.
+  // The same turn opens a follow-up: a new message, the first one as it was (AGT-574).
   branch.state = "sent";
   a.rt.noteStep("s");
   await a.deskTurn("w2", "Both reviewed. The limitation has been resolved.");
   expect(a.rt.store.entry("s", first.id)).toMatchObject({
+    text: "Both reviewed. One limitation remains.",
+    details: first.details,
+  });
+  expect(page().entries[0]).toMatchObject({
     text: "Both reviewed. The limitation has been resolved.",
     details: expect.stringContaining("Late supporting evidence"),
   });
-  expect(page().unread.count).toBe(0);
+  expect(page().unread.count).toBe(1);
   expect(a.pushes).toHaveLength(1);
   expect(
     a.rt.store.view("s").filter((e) => e.kind === "agent" && e.audience === "user"),
-  ).toHaveLength(1);
+  ).toHaveLength(2);
   expect(record.agent.readCursor).toBe(first.id);
   branch.delivered = [
     "x_build:answer#card:receipt",
