@@ -155,8 +155,10 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
     const heldUser = !!held?.ownerContinuation || usersTurn(held?.instruction?.turn);
     const heldFor = held?.instruction?.review ?? held?.instruction?.exchange;
     // Left there, it would start the work again as soon as a place frees.
+    // A follow-up of somebody else's request is not this one's to take.
+    const others = !!heldFor && heldFor.id !== item.id;
     const dropHeld = async () => {
-      if (!held || heldUser || held.submitted) return;
+      if (!held || heldUser || others || held.submitted) return;
       t.pendingTell = null;
       await rt.store.saveTasks(to);
       await rt.append(to, {
@@ -187,6 +189,7 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
     // The asker hears it from this very call, not as a failed result too.
     t.exchangeReturned = t.revision;
     t.cancelled = true;
+    const { revision } = t;
     try {
       // Work that only asks something in its text has no turn to stop: it is closed.
       const asksOnly = t.state === "needs_you" && !t.needsYou?.interactionId;
@@ -196,7 +199,15 @@ async function stopFor(rt: Runtime, from: string, item: ExchangeItem, reason: st
         : await stopTask(rt, to, t.ref, { keepOthersRows: true, waiting: true });
       if (kept?.length)
         done.push(`the user's own message waiting in ${title} was kept and still goes to it`);
+      if (others && t.revision !== revision) {
+        delete t.cancelled;
+        await rt.store.saveTasks(to);
+        done.push(`${title} was stopped for you and goes on with another agent's request`);
+        continue;
+      }
       if (t.state === "starting") {
+        // Kept on disk: a restart before its thread appears must not let it run.
+        await rt.store.saveTasks(to);
         done.push(`${title} was just being started; it is stopped as soon as it appears`);
         continue;
       }

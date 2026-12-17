@@ -506,6 +506,9 @@ test("a cancelled work stays stopped from every state it may wait in", async () 
   expect(await cancelAsk(doubt.rt, A, doubt.id, "")).toMatchObject({
     note: expect.stringContaining("stopped as soon as it appears"),
   });
+  const again = new Store(doubt.root);
+  await again.loadAll();
+  expect(again.task(B, doubt.ref)?.cancelled).toBe(true);
   await doubt.rt.attachWorker(B, doubt.t, "thr_late");
   for (let i = 0; i < 50 && doubt.t.state !== "stopped"; i++) await Bun.sleep(2);
   expect(late).toEqual(["thr_late"]);
@@ -528,6 +531,15 @@ test("a follow-up held in other work for a cancelled request is not sent", async
     note: expect.stringContaining("a follow-up that waited for «Other» will not be sent"),
   });
   expect(o).toMatchObject({ state: "done", pendingTell: null });
+  // Another request's follow-up held in the cancelled work stays.
+  const own = await asked("running");
+  stoppable(own);
+  const theirs = { ...own.t.exchange, id: "x_other", asker: C };
+  Object.assign(own.t, {
+    pendingTell: { text: "For C.", files: [], from: C, at: "1", instruction: { exchange: theirs } },
+  });
+  await cancelAsk(own.rt, A, own.id, "");
+  expect(own.t).toMatchObject({ state: "stopped", pendingTell: { text: "For C." } });
 });
 
 test("a line that looks like a pointer reads no file; a routine's words stay a routine's", async () => {
