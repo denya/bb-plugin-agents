@@ -7,7 +7,15 @@ import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { type After, endOf, isHeldAsk, resultOf, waitFor, waitsForLine } from "./after.ts";
+import {
+  type After,
+  type Dirty,
+  endOf,
+  isHeldAsk,
+  resultOf,
+  waitFor,
+  waitsForLine,
+} from "./after.ts";
 import { isTainted } from "./ask.ts";
 import {
   assignmentBlock,
@@ -23,6 +31,7 @@ import {
   wordsBlock,
 } from "./assignment.ts";
 import { exchangeRoot, reportId, reportState } from "./audience.ts";
+import { cancelledRequest } from "./cancelAsk.ts";
 import {
   type CardCommentView,
   cardIo,
@@ -230,6 +239,14 @@ async function returnToOwner(
       ...(item.origin ? { origin: item.origin } : {}),
       ...(item.tainted ? { tainted: true } : {}),
     });
+    if (item.boardCard)
+      void cardIo()
+        .comment(
+          item.boardCard,
+          `NOT SENT\nThe request of «${nameOfSlug(rt, owner)}» to «${who}» waited for «${waited.title}», which ended without a result.`,
+          nameOfSlug(rt, owner),
+        )
+        .catch((e: unknown) => rt.bb.log.warn(`not sent ${item.id}: ${String(e)}`));
     return;
   }
   const text = `Not done: «${short(item.text)}». «${who}» ${WHY[reason]}${detail}. Tried: ${tried.join(", ")}.${opts.pointer ? ` «${nameOfSlug(rt, opts.pointer)}» can do it.` : ""}`;
@@ -278,7 +295,7 @@ function requestMetric(rt: Runtime, owner: string, fx: Effect, item: ExchangeIte
  * the effects that stay there. Returns the effects for the caller to run the
  * rest (a delivery, a nudge to the receiver). Null when there is no such item.
  */
-async function applyEvent(
+export async function applyEvent(
   rt: Runtime,
   owner: string,
   id: string,
@@ -1328,6 +1345,8 @@ async function askOnce(
     if (!args.request.trim()) return { refused: "Give a short reason when returning the request." };
     return returnOffTopic(rt, from, args.request, args.agent, now);
   }
+  const cancelled = opts.direct || opts.worker || opts.handoff ? null : cancelledRequest(rt, from);
+  if (cancelled) return { refused: cancelled };
   if (!args.agent?.trim()) return { refused: "Name the agent you want to ask." };
   const to = findAgent(rt, args.agent);
   // AGT-295 §3.1: explicit, or inherited from the work; never guessed from text.
@@ -1651,7 +1670,7 @@ async function askOnce(
           .join("\n"),
         shown: await shownTailBlock(rt, from, requestContext),
       };
-      const comment = `REQUEST\n${joinParts(parts)}`;
+      const comment = `REQUEST${wait && "going" in wait.end ? `\nNot sent yet: «${other.name}» gets it when «${wait.after.title}» ends.` : ""}\n${joinParts(parts)}`;
       // The previous reply stands in the card comment only.
       const cardMessage = (pointer: string, of = parts) =>
         deskText(rt, from, { ...of, shown: "" }, pointer);
@@ -1713,7 +1732,8 @@ async function askOnce(
         const open = rt.store
           .require(from)
           .exchanges.items.find(
-            (i) => i.to === to && i.boardCard === card && isLive(i) && sameSource(i),
+            (i) =>
+              i.to === to && i.boardCard === card && isLive(i) && !isHeldAsk(i) && sameSource(i),
           );
         if (open) {
           const pointer = await saveUpdate(open);
@@ -1770,7 +1790,12 @@ async function askOnce(
           : rt.store
               .require(from)
               .exchanges.items.filter(
-                (i) => i.to === to && isLive(i) && sameSource(i) && (i.boardCard ?? null) === card,
+                (i) =>
+                  i.to === to &&
+                  isLive(i) &&
+                  !isHeldAsk(i) &&
+                  sameSource(i) &&
+                  (i.boardCard ?? null) === card,
               )
               .at(-1);
         if (open) return open;
@@ -1958,7 +1983,7 @@ async function askOnce(
       return {
         state: "deferred",
         ...ref(item.id),
-        note: `Not sent yet: ${waitsForLine(after)}. It goes to «${nameOfSlug(rt, item.to)}» by itself when that ends, with the result; if that ends without one, it comes back to you. Go on; do not wait. To drop it: agents_task_stop with ref "${item.id}".`,
+        note: `Not sent yet: ${waitsForLine(after)}. It goes to «${nameOfSlug(rt, item.to)}» by itself when that ends, with the result; if that ends without one, it comes back to you. Go on; do not wait. To drop it: agents_ask with cancel: "${item.id}".`,
       };
   }
   if (hold) {
@@ -2267,7 +2292,7 @@ export async function releaseAsks(rt: Runtime, now = Date.now()): Promise<void> 
         for (const i of [...rt.store.require(owner).exchanges.items].filter(isHeldAsk)) {
           const d = i.deferred as NonNullable<ExchangeItem["deferred"]>;
           const after = d.after as After;
-          const end = await endOf(rt, owner, after.ref);
+          const end = await endOf(rt, owner, after);
           if ("going" in end) continue;
           if ("ended" in end) {
             after.ended = end.ended;
@@ -2277,6 +2302,8 @@ export async function releaseAsks(rt: Runtime, now = Date.now()): Promise<void> 
           await carryResult(rt, owner, i, after, end, now);
           delete d.after;
           d.until = Math.max(d.until, now);
+          // Its time with the receiver begins now: no reminder for the wait.
+          i.askedAt = new Date(d.until).toISOString();
           await rt.store.saveExchanges(owner);
         }
       })
@@ -2291,7 +2318,7 @@ async function carryResult(
   owner: string,
   item: ExchangeItem,
   after: After,
-  end: { result: string; tainted?: true },
+  end: { result: string; dirty?: Dirty },
   now: number,
 ): Promise<void> {
   const send = item.deferred?.send as Parameters<Runtime["chatSend"]>[1] | null;
@@ -2299,11 +2326,15 @@ async function carryResult(
   const before = item.updates;
   addUpdate(item, `«${after.title}» has ended; its result came with this request.`, now, found);
   // A result from a turn that read other text takes the approval off what carries it.
-  if (end.tainted && !item.tainted) {
+  if (end.dirty) {
     item.tainted = true;
-    if (send?.sender?.kind === "agent") send.sender.exchange.tainted = true;
-    if (item.sentText)
-      item.sentText = item.sentText.replace(USER_SOURCE_HEADING, USER_REFERENCE_HEADING);
+    item.origin = end.dirty.origin ?? "agent";
+    if (send?.sender?.kind === "agent")
+      Object.assign(send.sender.exchange, { tainted: true, origin: item.origin });
+    const plain = (text: string) => text.replace(USER_SOURCE_HEADING, USER_REFERENCE_HEADING);
+    if (item.sentText) item.sentText = plain(item.sentText);
+    if (item.cardPointer) item.cardPointer = plain(item.cardPointer);
+    if (send) send.text = plain(send.text);
   }
   if (!send) return;
   const text = (block: string) =>
@@ -2329,14 +2360,6 @@ async function carryResult(
           text(await resultOf(rt, owner, after, end.result, "exchanges")),
         );
   if (item.boardCard) item.cardPointer = send.text;
-}
-
-/** agents_task_stop on a request that has not gone out. Inside the asker's queue. */
-export async function dropHeldAsk(rt: Runtime, slug: string, id: string): Promise<boolean> {
-  const item = rt.store.require(slug).exchanges.items.find((i) => i.id === id && isHeldAsk(i));
-  if (!item) return false;
-  await applyEvent(rt, slug, id, { type: "withdraw" });
-  return true;
 }
 
 // ----- returns -------------------------------------------------------------------
@@ -2509,6 +2532,8 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
           at: new Date().toISOString(),
           ...(d?.late ? { late: true as const } : {}),
           ...(r.failed ? { failed: true as const } : {}),
+          ...(r.origin ? { origin: r.origin } : {}),
+          ...(r.tainted ? { tainted: true as const } : {}),
         });
       await rt.store.saveExchanges(r.asker);
     }

@@ -25,6 +25,7 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
+import { cancelAsk } from "./lib/cancelAsk.ts";
 import { readCardPreview } from "./lib/cardComment.ts";
 import { caseDispatch, caseSender, sweepCases } from "./lib/caseDelivery.ts";
 import {
@@ -59,7 +60,6 @@ import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.
 import {
   ask,
   drainReturns,
-  dropHeldAsk,
   findAgent,
   requestStatus,
   requestTimers,
@@ -1283,14 +1283,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   tool({
     name: "agents_task_stop",
     mutates: true,
-    description:
-      "Stop running, queued or waiting work. Also drops a request of yours that waits for other work (after) and has not been sent: pass its id as ref.",
+    description: "Stop running, queued or waiting work.",
     labels: ["Stopping work", "Stopped work"],
     parameters: z.object({ ref: z.string() }),
-    run: async (slug, args) =>
-      (await dropHeldAsk(rt, slug, args.ref))
-        ? { state: "dropped, never sent" }
-        : stopTask(rt, slug, args.ref, { byUser: userCommandTurn(rt, slug) }),
+    run: (slug, args) => stopTask(rt, slug, args.ref, { byUser: userCommandTurn(rt, slug) }),
   });
   tool({
     name: "agents_task_close",
@@ -1418,6 +1414,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       request: agentRequestText.describe(
         "What you need from it; long content goes into the card. The plugin adds the user's words and what they answer.",
       ),
+      cancel: z
+        .string()
+        .max(40)
+        .optional()
+        .describe(
+          "Take back your own open request: its id; the reason goes in request. Work for it that has not started never starts, running work is stopped, and the answer says which. Never send a cancellation as another request: that only adds to the assignment",
+        ),
       about: z.string().optional().describe("ref of a result of yours that you pass on"),
       wake: z.boolean().optional().describe("default true: wake me with its answer and results"),
       card: z
@@ -1458,7 +1461,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "When this turn is not the user's message (a wake, a result) but the user approved this work earlier in your chat: a piece of that message, word for word. The plugin finds the user's message (last 24 h) and quotes it whole, so the other agent takes it as the user's approval.",
         ),
     }),
-    run: (slug, args) => ask(rt, slug, args, { returnId: true }),
+    run: (slug, { cancel, ...args }) =>
+      cancel ? cancelAsk(rt, slug, cancel, args.request) : ask(rt, slug, args, { returnId: true }),
   });
   tool({
     name: "agents_request_status",

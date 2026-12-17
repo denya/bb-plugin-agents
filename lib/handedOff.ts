@@ -65,6 +65,7 @@ function line(rt: Runtime, item: ExchangeItem): string {
     parts.push(
       isLive(item) ? `no answer yet (asked ${hhmm(asked)})` : `closed (${item.resolution ?? "?"})`,
     );
+  if (isLive(item) && !after) parts.push(`id ${item.id}`);
   return `- to «${name}», «${short(item.text, 70)}» (${hhmm(asked)}): ${parts.join("; ")}`;
 }
 

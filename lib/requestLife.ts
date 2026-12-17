@@ -303,10 +303,11 @@ export function dueEvents(items: readonly RequestCore[], now: number): [string, 
  */
 export function reaskRefusal(
   returned: Pick<RequestCore, "to" | "root" | "visited" | "reason">,
-  rootItems: readonly Pick<RequestCore, "to" | "root">[],
+  rootItems: readonly Pick<RequestCore, "to" | "root" | "reason">[],
   to: string,
 ): string | null {
-  const inRoot = rootItems.filter((i) => i.root === returned.root);
+  // One that never went out (what it waited for had no result) is no try.
+  const inRoot = rootItems.filter((i) => i.root === returned.root && i.reason !== "after-ended");
   if (inRoot.length >= MAX_ROOT_REQUESTS)
     return `this matter already went out ${inRoot.length} times`;
   if (returned.visited.includes(to)) {

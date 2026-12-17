@@ -5,7 +5,7 @@ import { showWorkCard } from "./workTitle.ts";
 
 import { resolve } from "node:path";
 import { z } from "zod";
-import { fileRef, isWaiting, resultOf, waitFor, waitsForLine } from "./after.ts";
+import { giveResult, isWaiting, waitFor, waitsForLine } from "./after.ts";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
 import {
@@ -22,6 +22,7 @@ import {
   wordsBlock,
 } from "./assignment.ts";
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
+import { cancelledRequest } from "./cancelAsk.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
@@ -1209,6 +1210,8 @@ async function startTaskInner(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
+  const cancelled = cancelledRequest(rt, slug);
+  if (cancelled) throw new Error(cancelled);
   const ctx = workerHandoffContext(rt, slug);
   requireWorkInstruction(rt, slug, args.brief, ctx);
   // AGT-133: no new work under the emergency pause.
@@ -1278,7 +1281,8 @@ async function startTaskInner(
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
-    if (known && wait && known.ref !== wait.after.ref)
+    // A matter's next word goes into its thread at once; only a finished one keeps the order.
+    if (known && wait && !(known.ref === wait.after.ref && "result" in wait.end))
       throw new Error(
         `Not started: the matter «${matterTitle}» goes on in its own work ${known.ref}, and \`after\` cannot hold a message to it. Leave out \`matter\`, or pass it on with agents_task_tell when «${wait.after.title}» has ended.`,
       );
@@ -1590,8 +1594,7 @@ async function startTaskInner(
     closedAt: null,
   };
   if (args.keep) keepMatter(task, args.keep);
-  if (wait && "result" in wait.end)
-    task.brief = `${task.brief}\n\n${await resultOf(rt, slug, wait.after, wait.end.result, fileRef(rt, task))}`;
+  if (wait && "result" in wait.end) await giveResult(rt, slug, task, wait.after, wait.end);
   else if (wait) task.after = wait.after;
   const waits = task.after
     ? {

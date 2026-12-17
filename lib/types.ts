@@ -1421,6 +1421,9 @@ export interface ExchangeReply {
   at: string;
   late?: true;
   failed?: true;
+  /** AGT-577: how it came back (PendingReturn): a result handed on keeps it. */
+  origin?: ExchangeRef["origin"];
+  tainted?: true;
 }
 
 /** B-142: a worker's question routed to an agent. */

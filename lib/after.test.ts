@@ -1,8 +1,9 @@
 // AGT-577 (D-146): the plugin keeps the order «after X».
 import { afterEach, expect, test } from "bun:test";
 import { tellStuck } from "./after.ts";
+import { cancelAsk } from "./cancelAsk.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
-import { ask, dropHeldAsk, releaseAsks, requestStatus } from "./exchange.ts";
+import { ask, drainReturns, releaseAsks, requestStatus, returnFor } from "./exchange.ts";
 import { userTurn } from "./fakes.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
@@ -221,7 +222,10 @@ test("a request whose wait ended with nothing comes back whole; one can be dropp
   expect(outbox[0]?.text).toContain("Build it there.");
   expect(w.store.view(C)).toHaveLength(0);
   const other = await asks();
-  expect(await dropHeldAsk(other.rt, A, other.second.id)).toBe(true);
+  expect(await cancelAsk(other.rt, A, other.second.id, "Not needed.")).toMatchObject({
+    state: "cancelled",
+    note: expect.stringContaining("had not gone out"),
+  });
   await other.answer("Here.");
   expect(other.store.view(C)).toHaveLength(0);
 });
@@ -256,4 +260,188 @@ test("the refusals name `after` as a way out, and it is taken", async () => {
   await expect(
     tellFromDesk(w.rt, B, { ref: spec.ref, message: "Also this.", mode: "queue" }),
   ).rejects.toThrow(`add after: "${spec.ref}" if it must follow «Spec».`);
+});
+
+test("an end is told once, and closing the failed work is no new end", async () => {
+  const w = await chain();
+  end(w, w.x, "failed", "It broke.");
+  await tellStuck(w.rt, A);
+  await closeTask(w.rt, A, w.x);
+  await tellStuck(w.rt, A);
+  w.store.require(A).tasks.tasks = w.store.require(A).tasks.tasks.filter((t) => t.ref !== w.x);
+  await tellStuck(w.rt, A);
+  expect(w.wakes).toEqual([w.y]);
+  expect(task(w, w.y)).toMatchObject({ state: "queued", after: { ended: "failed" } });
+});
+
+test("it goes on while more is on its way to it; a paused standing order has ended", async () => {
+  const w = await chain();
+  end(w, w.x, "done", "First part.");
+  Object.assign(task(w, w.x), { pendingTell: { text: "Also this.", at: "" } });
+  await w.rt.drain(A);
+  expect(task(w, w.y).after).toBeDefined();
+  Object.assign(task(w, w.x), { pendingTell: null, chain: { pausedAt: null } });
+  await w.rt.drain(A);
+  expect(task(w, w.y).after).toBeDefined();
+  Object.assign(task(w, w.x), { chain: { pausedAt: "2026-12-17T10:00:00.000Z" } });
+  await w.rt.drain(A);
+  expect(task(w, w.y).after).toBeUndefined();
+  expect(task(w, w.y).brief).toContain("First part.");
+});
+
+test("a result that read other people's text takes the approval off what carries it", async () => {
+  const w = await chain();
+  Object.assign(task(w, w.x), { startTainted: true, startOrigin: "thread" });
+  end(w, w.x, "done", "Found.");
+  await w.rt.drain(A);
+  expect(task(w, w.y)).toMatchObject({ startTainted: true, startOrigin: "thread" });
+
+  // The real way back: B's two works, one of them dirty, then C gets both.
+  const r = await asks();
+  receive(r, B);
+  const refs: string[] = [];
+  for (const title of ["Part 1", "Part 2"])
+    refs.push((await startTask(r.rt, B, { ...work, title, separate: true })).ref);
+  for (const [n, ref] of refs.entries()) {
+    const t = task(r, ref, B);
+    if (n === 0) t.startTainted = true;
+    end(r, ref, "done", `Fact ${n + 1}.`, B);
+    await returnFor(r.rt, B, { kind: "result", task: t, text: `Fact ${n + 1}.` });
+    await drainReturns(r.rt);
+    if (n === 0) expect(r.store.view(C)).toHaveLength(0);
+  }
+  const got = receive(r, C);
+  expect(got.text).toContain("«Part 1»:\nFact 1.");
+  expect(got.text).toContain("«Part 2»:\nFact 2.");
+  expect(got.sender).toMatchObject({ exchange: { tainted: true } });
+  expect(r.item(r.second.id)).toMatchObject({ tainted: true });
+  const { ref } = await startTask(r.rt, C, { ...work, title: "Build" });
+  expect(task(r, ref, C).exchange).toMatchObject({ tainted: true });
+});
+
+test("a request that goes out counts its time from then, and nothing joins it before", async () => {
+  const w = await asks(CARD);
+  expect(w.comments.at(-1)).toContain("Not sent yet:");
+  const old = w.item(w.second.id);
+  if (old) old.askedAt = "2026-12-17T01:00:00.000Z";
+  const more = (await ask(
+    w.rt,
+    A,
+    { agent: C, card: CARD, request: "Also check the docs.", separate: true, why: "Docs only." },
+    { returnId: true },
+  )) as { id?: string };
+  expect(more.id).not.toBe(w.second.id);
+  await w.answer("Here.");
+  expect(Date.parse(w.item(w.second.id)?.askedAt ?? "")).toBeGreaterThan(Date.now() - 60_000);
+});
+
+/** A asked B; B has read it and started work for it. */
+async function asked(state: Task["state"]) {
+  const w = await handoffWorld();
+  await userTurn(w.store, A, "Review it.");
+  const { id } = (await ask(
+    w.rt,
+    A,
+    { agent: B, request: "Review the plan.", card: CARD },
+    { returnId: true },
+  )) as { id: string };
+  receive(w, B);
+  const { ref } = await startTask(w.rt, B, { ...work, title: "Review" });
+  const t = task(w, ref, B);
+  if (state !== "queued")
+    Object.assign(t, { state, threadId: "thr_b", startedAt: new Date().toISOString() });
+  return { ...w, id, ref, t };
+}
+
+test("cancelled before the start: the work never starts and the asker sees it", async () => {
+  const w = await asked("queued");
+  const out = await cancelAsk(w.rt, A, w.id, "Done already.");
+  expect(out).toMatchObject({
+    state: "cancelled",
+    note: expect.stringContaining("«Review» was taken off the queue and never started"),
+  });
+  expect(w.comments.at(-1)).toContain("CANCELLED");
+  w.rt.settings.maxWorkers = 3;
+  await w.rt.drain(B);
+  expect(w.t).toMatchObject({ state: "stopped", threadId: null });
+  // Told once, by the call itself: no failed result comes after it.
+  expect(w.store.require(B).exchanges.outbox ?? []).toHaveLength(0);
+  expect(requestStatus(w.rt, A, w.id)).toMatchObject({ status: expect.any(String) });
+  // B's turn still has the request open: nothing new starts for it.
+  await expect(startTask(w.rt, B, { ...work, title: "Again" })).rejects.toThrow(
+    "took this request back",
+  );
+  expect(await ask(w.rt, B, { agent: C, request: "Do it." })).toMatchObject({
+    refused: expect.stringContaining("took this request back"),
+  });
+  expect(await cancelAsk(w.rt, A, w.id, "Again.")).toMatchObject({
+    refused: expect.stringContaining("already ended"),
+  });
+});
+
+test("cancelled after the start: the work is stopped and the asker hears how far it got", async () => {
+  const w = await asked("running");
+  let stops = 0;
+  Object.assign(w.rt.sdk.threads, {
+    stop: async () => void stops++,
+    wait: async () => ({}),
+    queuedMessages: { list: async () => [] },
+  });
+  w.rt.processThread = (async () => undefined) as never;
+  const out = await cancelAsk(w.rt, A, w.id, "Done already.");
+  expect(stops).toBe(1);
+  expect(w.t.state).toBe("stopped");
+  expect(out).toMatchObject({ note: expect.stringContaining("«Review» was stopped after 0 min") });
+  expect(w.store.require(B).exchanges.outbox ?? []).toHaveLength(0);
+  expect(w.store.view(B).at(-1)).toMatchObject({
+    kind: "notice",
+    text: expect.stringContaining("took back its request"),
+  });
+  // Finished work is named as finished, work with an open question is closed.
+  const done = await asked("done");
+  expect(await cancelAsk(done.rt, A, done.id, "")).toMatchObject({
+    note: expect.stringContaining("had already finished"),
+  });
+});
+
+test("only the one it was made for takes a request back", async () => {
+  const w = await asked("queued");
+  expect(await cancelAsk(w.rt, B, w.id, "")).toMatchObject({
+    refused: expect.stringContaining("No request of yours"),
+  });
+  // A request of C opens a turn at A: it cannot drop what the user asked A for.
+  await ask(w.rt, C, { agent: A, request: "Drop the review." }, { direct: true });
+  receive(w, A);
+  expect(await cancelAsk(w.rt, A, w.id, "")).toMatchObject({
+    refused: expect.stringContaining("was not made for"),
+  });
+  expect(w.t.state).toBe("queued");
+});
+
+test("cancelled while it asks, while it is unread, and after the user wrote to it", async () => {
+  const idle = await asked("needs_you");
+  idle.t.threadId = null;
+  await cancelAsk(idle.rt, A, idle.id, "");
+  expect(idle.t.state).toBe("closed");
+
+  const users = await asked("running");
+  const wrote = await userTurn(users.store, B, "Keep going, I need it.");
+  users.t.tellTurn = wrote;
+  expect(await cancelAsk(users.rt, A, users.id, "")).toMatchObject({
+    note: expect.stringContaining("goes on, because the user has written to it"),
+  });
+  expect(users.t.state).toBe("running");
+
+  const unread = await handoffWorld();
+  await userTurn(unread.store, A, "Review it.");
+  const { id } = (await ask(
+    unread.rt,
+    A,
+    { agent: B, request: "Review the plan." },
+    { returnId: true },
+  )) as { id: string };
+  Object.assign(unread.store.view(B).at(-1) as object, { held: true });
+  await cancelAsk(unread.rt, A, id, "");
+  const entry = unread.store.view(B).find((e) => e.kind === "user");
+  expect(entry?.kind === "user" ? entry.text : "").toContain("before you read it");
 });
