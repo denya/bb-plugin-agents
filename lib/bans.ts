@@ -96,57 +96,6 @@ export function ownPath(
   return cwdOwn || OWN_NAME.test(p.slice(home.length + 1));
 }
 
-/** A simple command and the operators around it ("" at the ends). */
-interface Segment {
-  text: string;
-  before: string;
-  after: string;
-}
-
-/** Splits a shell command into simple commands (; && || | & newline), outside quotes. */
-function segments(cmd: string): Segment[] {
-  const out: Segment[] = [];
-  let cur = "";
-  let op = "";
-  let q: string | null = null;
-  const flush = () => {
-    if (!cur.trim()) return;
-    const last = out.at(-1);
-    if (last) last.after = op;
-    out.push({ text: cur.trim(), before: op, after: "" });
-    op = "";
-  };
-  for (let i = 0; i < cmd.length; i++) {
-    const c = cmd[i] as string;
-    if (q) {
-      if (c === "\\" && q === '"') {
-        cur += c + (cmd[i + 1] ?? "");
-        i++;
-        continue;
-      }
-      if (c === q) q = null;
-      cur += c;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      q = c;
-      cur += c;
-      continue;
-    }
-    if (c === ";" || c === "\n" || c === "|" || c === "&") {
-      flush();
-      cur = "";
-      op += c;
-      continue;
-    }
-    cur += c;
-  }
-  flush();
-  const last = out.at(-1);
-  if (last && !cur.trim()) last.after = op;
-  return out;
-}
-
 /** `eval`, `source`, `.`: text becomes commands of this very shell. */
 const RUNS_TEXT = /(?<![\w./-])(eval|source)(?![\w./-])|(^|[;&|\s])\.\s/;
 
@@ -344,8 +293,6 @@ class ShellVars {
   }
 }
 
-const tokens = (seg: string) => seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
-
 /** Wrappers' options that take the next word as their value. */
 const WRAPPER_VALUE: Record<string, RegExp> = {
   sudo: /^-[ughpCTUrt]$/,
@@ -497,48 +444,98 @@ const base = (t: string | undefined) => unquote(t ?? "").replace(/^.*\//, "");
 const args = (toks: string[]) => toks.slice(1).filter((t) => !t.startsWith("-"));
 const DELETER = /^(rm|rmdir|shred|unlink|trash|srm)$/;
 
-/** Commands that only read local files or print: they send, publish and delete nothing. */
+/**
+ * Commands that only read local files or print, whatever their words are: they send,
+ * publish, write and delete nothing. One that can with some option is in `readsOnly`.
+ */
 const READER =
-  /^(cd|ls|cat|head|tail|wc|cmp|diff|grep|rg|stat|file|du|cut|tr|uniq|jq|shasum|basename|dirname|realpath|readlink|pwd|echo|printf|true|test|\[|done|fi)$/;
+  /^(cd|ls|cat|head|tail|wc|cmp|diff|grep|stat|du|cut|tr|jq|shasum|basename|dirname|realpath|readlink|pwd|echo|true|test|\[|done|fi)$/;
+
+/** The word without its variables: what is left when they are empty. */
+const unset = (t: string) => t.replace(/\$(\{\w+\}|\w+|[@*#?!$-])/g, "");
+/** A variable decides whether the word is an option, or which one. */
+const hiddenOption = (w: Word) => !w.lit && w.t.includes("$") && /^-/.test(unset(w.t));
+
+/** One simple command only reads. Its words are without quotes, as the shell gives them. */
+function readsOnly(part: Part): boolean {
+  if (part.group || part.inner.length || part.heredocs.length) return false;
+  if (part.writes.some((w) => w.t !== "/dev/null")) return false;
+  const words = [...part.words];
+  while (/^(do|then|else)$/.test(words[0]?.t ?? "")) words.shift();
+  const cmd = words.shift()?.t;
+  if (cmd === undefined) return true;
+  const rest = words.map((w) => w.t);
+  const options = (from: number) => rest.slice(from).some((t) => t.startsWith("-"));
+  if (words.some(hiddenOption) || rest.some((t) => /^--(pre|hostname-bin|output)/.test(t)))
+    return false;
+  switch (cmd) {
+    case "for":
+      // Each value stays one word and no option; PATH (zsh: `path`) says what `ls` is.
+      return (
+        /^([a-z]\w*|[A-Z])$/.test(rest[0] ?? "") &&
+        !/path$/.test(rest[0] ?? "") &&
+        rest[1] === "in" &&
+        !options(2) &&
+        !rest.slice(2).some((t) => !t || /\s/.test(t))
+      );
+    case "rg":
+      return true;
+    case "launchctl":
+      return /^(print|list)$/.test(rest[0] ?? "");
+    case "printf": // -v sets a variable
+      return !options(0);
+    case "uniq": // a second file is written
+      return rest.every((t) => /^-[\w=-]+$/.test(t));
+    case "file": // -C writes a file
+      return rest.every((t) => !t.startsWith("-") || /^(-[biI]|--brief|--mime-type)$/.test(t));
+    case "sed":
+      return (
+        rest[0] === "-n" &&
+        /^(\d+|\$)(,(\d+|\$))?p$/.test(rest[1] ?? "") &&
+        // Outside single quotes `$p` is a variable.
+        (!!words[1]?.lit || !rest[1]?.includes("$")) &&
+        !options(2)
+      );
+    case "sqlite3":
+      // Without its SQL on the line it takes commands from its input.
+      return (
+        rest[0] === "-readonly" &&
+        rest.length > 2 &&
+        !options(1) &&
+        words.slice(2).every((w) => w.lit || !w.t.includes("$")) &&
+        !/(^|["'\s])\.[a-z]|load_extension|writefile|edit\s*\(|\bvacuum\b/i.test(
+          rest.slice(1).join("\n"),
+        )
+      );
+  }
+  return READER.test(cmd);
+}
 
 /**
  * AGT-559: every part of the command is a known reader, so a name in it («cmp
  * scripts/telegram-probe.py») is only a file that is read, never a script that sends.
  * Fails closed: a substitution, a heredoc, a write to a file, a variable set or run as a
  * command, or any command not listed here leaves the command to the checks below.
+ * AGT-582: the parts and words are the shell's own (parseShell), never cut from the text:
+ * a redirection on a new line or a quote inside a word hid a command or an option.
  */
 function readOnly(command: string): boolean {
   // Quoted text aside: what could hide or run another command is never a plain read.
   const bare = command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "Q");
-  if (/["'\\()]|\$Q|<<|(^|\s)#/.test(bare) || /`|\$\(|\$\{\w*[^\w}]/.test(command)) return false;
-  const text = command.replace(
-    /\s?[012]?>&[12](?=[\s;|&]|$)|\s[012&]?>\s?\/dev\/null(?=[\s;|&]|$)/g,
-    " ",
-  );
-  return segments(text).every(({ text: seg }) => {
-    const toks = tokens(seg);
-    while (/^(do|then|else)$/.test(toks[0] ?? "")) toks.shift();
-    const [cmd, ...rest] = toks;
-    if (!cmd) return true;
-    const plain = seg.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
-    if (plain.includes(">") || rest.some((t) => /^--(pre|hostname-bin|output)/.test(unquote(t))))
-      return false;
-    if (cmd === "for") return /^\w+$/.test(rest[0] ?? "") && rest[1] === "in";
-    if (cmd === "launchctl") return /^(print|list)$/.test(rest[0] ?? "");
-    if (cmd === "sed")
-      return (
-        rest[0] === "-n" &&
-        /^['"]?[\d,$]+p['"]?$/.test(rest[1] ?? "") &&
-        !rest.slice(2).some((t) => unquote(t).startsWith("-"))
-      );
-    if (cmd === "sqlite3")
-      return (
-        rest[0] === "-readonly" &&
-        !rest.slice(1).some((t) => unquote(t).startsWith("-")) &&
-        !/(^|["'\s])\.[a-z]|load_extension|writefile|edit\s*\(/i.test(seg)
-      );
-    return READER.test(cmd);
-  });
+  if (
+    /["'\\()]|\$Q|<<|(^|[\s;&|])#/.test(bare) ||
+    /`|\$\(|\$\{\w*[^\w}]|\$\{?(_(?!\w)|IFS)/.test(command)
+  )
+    return false;
+  // Braces may spell out an option (`{--pre,x}`) unless plain text stands before them.
+  const braced = bare.replace(/\$\{/g, "$").match(/[^\s;&|]*\{/g) ?? [];
+  if (braced.some((t) => !/^(?!Q)[\w./~]/.test(t))) return false;
+  // A pattern at the start of a word may name a file called like an option of `rg`.
+  if (/\brg\b/.test(bare) && /\s([*?]|\[\S)/.test(bare)) return false;
+  // `2>&1` writes to no file.
+  const text = command.replace(/((?<=[ \t;|&])[012])?>&[12](?=[\s;|&]|$)/g, " ");
+  const { parts, odd } = parseShell(text);
+  return !odd && parts.every(readsOnly);
 }
 
 /** What a command inside another one is given by it. */

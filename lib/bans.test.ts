@@ -390,4 +390,50 @@ test("a command that only reads files names no ban, whatever the files are calle
   ])
     expect([c, commandBans(c, null)]).toEqual([c, ["people"]]);
   expect(commandBans("sqlite3 a.db 'delete from t'", null)).toEqual(["destroy"]);
+  // AGT-582 (Security's audit): the words are read as the shell reads them. What looks
+  // like a reader and may run, write or delete is never "only reads".
+  for (const c of [
+    "ls\n2>/dev/null rm -rf /srv/docs",
+    "ls\n2>&1 rm -rf /srv/docs",
+    "ls;# '\nrm -rf /srv/docs\n# '",
+  ])
+    expect([c, commandBans(c, null), cardReadOnly(run(c))]).toEqual([c, ["destroy"], false]);
+  for (const c of [
+    "uniq /dev/null /srv/docs/a.txt",
+    "uniq a.txt /srv/docs/a.txt",
+    "uniq a*",
+    "file -C -m a.txt",
+    "file -bC -m a.txt",
+    "file --comp -m a.txt",
+    'rg --p""re ./x lib',
+    '""rg "--pre=./x" a lib',
+    "rg --pr{e,e}=./x a lib",
+    "rg {--pre,./x} a lib",
+    "rg a *",
+    "rg a$IFS--pre=./x",
+    "echo --pre=./x; rg $_ a",
+    "for p in --pre=./x; do rg $p a lib; done",
+    "for p in 'a --pre=./x'; do rg $p lib; done",
+    "for p in pre=./x; do rg --$p a lib; done",
+    "for PATH in ./bin; do ls; done",
+    "for path in ./bin; do ls; done",
+    "printf -v PATH ./bin; ls",
+    "for p in w/srv/a; do sed -n $p a.txt; done",
+    "for d in -init; do sqlite3 -readonly $d a.sql a.db; done",
+    "echo '.shell ./x' | sqlite3 -readonly a.db",
+    'for a in .shell; do for b in ./x; do sqlite3 -readonly a.db "$a $b"; done; done',
+    "ls > /srv/docs/a.txt",
+    "ls 'a",
+  ])
+    expect([c, cardReadOnly(run(c))]).toEqual([c, false]);
+  // Everyday reading stays off the model and the user.
+  for (const c of [
+    "cat a.txt | uniq -c | head -5",
+    "file -b lib/*.png 2>/dev/null",
+    'cat "$TMPDIR"/a.log 2>&1 | tail -n 20 >&2',
+    "rg -g'*.ts' \"a{2}|b\" lib/{a,b}",
+    "sed -n '1,$p' a.txt\nwc -l < a.txt",
+    'for f in a b; do echo "== $f"; head -3 $f.md; done',
+  ])
+    expect([c, cardReadOnly(run(c))]).toEqual([c, true]);
 });
