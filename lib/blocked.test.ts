@@ -213,6 +213,7 @@ test("AGT-574: a card opened with the former Russian words still takes the tap",
   if (!c) throw new Error("no choice");
   c.action = "открыть доступ к api.example.com";
   c.options = c.options.map((o, i) => ({ ...o, label: i ? "Не надо" : "Разрешить" }));
-  await tapChoice(w.rt, A, id, 0);
+  Object.assign(t.needsYou ?? {}, { action: c.action, options: c.options.map((o) => o.label) });
+  expect(await tapChoice(w.rt, A, id, 0)).toMatchObject({ ok: true });
   expect(readFileSync(w.file, "utf8")).toContain("api.example.com");
 });

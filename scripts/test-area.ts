@@ -18,7 +18,7 @@ const areas = {
   ui: "composer* chat* panel runningBar menu* sidebar* sectionMove stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine resultPreview peerStack taskMention switcherKey circles threadsByAgent uploadCard digestNudge vis uiRpcInput",
   cli: "cli* readOnlyCommand doctor tasks agentSkills pluginSkills presets",
   release:
-    "release* cleanTree guard privacy language* plainLine pure branchCheck errorText localLinks maskSecrets metrics approvalExpiry houseStatus",
+    "release* cleanTree guard privacy english language* plainLine pure branchCheck errorText localLinks maskSecrets metrics approvalExpiry houseStatus",
 };
 
 const e2e = ["route-flow", "routineCross", "superDelegate", "chain", "turnRun", "deskProvider"];
