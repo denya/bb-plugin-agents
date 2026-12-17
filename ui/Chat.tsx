@@ -1532,15 +1532,20 @@ function StatusLine({
   }
   // A finished or waiting line. AGT-556: running work has no line in the chat:
   // the tray above the composer shows it, with Stop (lib/chatTier.ts).
-  const label = entry.askedBy
-    ? "question asked"
-    : entry.event === "stopped"
-      ? stoppedLabel
-      : settled
-        ? `${entry.needsType === "approval" ? "approval" : "question"} · ${settledLabel}`
-        : entry.needsType === "approval"
-          ? "approval needed"
-          : "question in the work";
+  // AGT-574: the agent passed the user's request to its worker and said nothing.
+  const label = entry.handOff
+    ? entry.event === "queued"
+      ? "queued for a worker"
+      : "passed to a worker"
+    : entry.askedBy
+      ? "question asked"
+      : entry.event === "stopped"
+        ? stoppedLabel
+        : settled
+          ? `${entry.needsType === "approval" ? "approval" : "question"} · ${settledLabel}`
+          : entry.needsType === "approval"
+            ? "approval needed"
+            : "question in the work";
   // B-146/B-147: why it was stopped.
   const note = entry.event === "stopped" ? entry.text : null;
   const openable = Boolean(entry.thread || task?.threadId);
@@ -1555,7 +1560,15 @@ function StatusLine({
         suffix={`· ${label}`}
         lead={
           <Icon
-            name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
+            name={
+              entry.handOff
+                ? "ArrowRight"
+                : entry.askedBy
+                  ? "MessageSquare"
+                  : approval
+                    ? "AlertCircle"
+                    : "CircleX"
+            }
             className="size-3.5 shrink-0"
           />
         }
@@ -4024,7 +4037,7 @@ export function AgentChat({
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
           />,
         );
-      } else if (latest && e.event !== "closed") {
+      } else if ((latest || e.handOff) && e.event !== "closed") {
         if (tier === "activity")
           meta({ work: e.link?.title ?? e.title, summary: e.text ?? e.event });
         rows.push(

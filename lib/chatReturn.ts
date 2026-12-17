@@ -71,6 +71,25 @@ function openReturn(e: PublicEntry): e is PublicEntry & { kind: "user"; text: st
   return (kind === "result" || kind === "answer") && peerFold(e) === null;
 }
 
+/** AGT-574: the start of own work a silent turn on the user's message made: the newest line of that start. */
+function withHandOffs(entries: readonly PublicEntry[]): PublicEntry[] {
+  const out = [...entries];
+  const open = new Map<string, number | null>();
+  const mark = (ref: string) => {
+    const at = open.get(ref);
+    if (typeof at === "number") out[at] = { ...(out[at] as PublicEntry), handOff: true };
+    open.delete(ref);
+  };
+  for (const [i, e] of entries.entries()) {
+    if (e.kind === "user" && e.handedTo) for (const ref of e.handedTo) open.set(ref, null);
+    if (e.kind !== "task" || !open.has(e.task)) continue;
+    if (e.event === "queued" || e.event === "started") open.set(e.task, i);
+    if (e.event !== "queued") mark(e.task);
+  }
+  for (const ref of [...open.keys()]) mark(ref);
+  return out;
+}
+
 export function markCarried(
   entries: readonly PublicEntry[],
   exchanges: readonly ExchangeItem[],
@@ -83,7 +102,7 @@ export function markCarried(
       reports.set(e.reportRoot, [...(reports.get(e.reportRoot) ?? []), { entry: e, at }]);
   // Work whose reply stands below the current entry.
   const told = new Set<string>();
-  const out = [...entries];
+  const out = withHandOffs(entries);
   // From the end: what follows each return up to the user's next message.
   let userAfter = false;
   let plain: AgentEntry | null = null;
@@ -114,8 +133,12 @@ export function markCarried(
     // came: a late result whose turn failed must not stay in the block only.
     // The answer that holds it wins, wherever it stands: older logs replaced an
     // answer in place, above the return.
-    const report = (found.find((r) => holds(r.entry, e.text)) ?? found.find((r) => r.at > i))
-      ?.entry;
+    // Else the first one below it with substance: «the next step has started» does
+    // not stand for a result (AGT-574: a request has several answers now).
+    const report = (
+      found.find((r) => holds(r.entry, e.text)) ??
+      found.find((r) => r.at > i && substantiveReply(r.entry.text, e.text))
+    )?.entry;
     // A request whose record is gone has no root: the reply right after it.
     const reply = report ?? (root ? plain : any);
     let shown: PublicEntry["returnShown"];
@@ -124,7 +147,7 @@ export function markCarried(
     else if (reply && (report || substantiveReply(reply.text, e.text)))
       shown = { as: "line", by: reply.id };
     // A short reply does not stand for the result: it stays a message.
-    else if (!reply && !userAfter) shown = { as: "reading" };
+    else if (!reply && !userAfter && !found.some((r) => r.at > i)) shown = { as: "reading" };
     if (shown) out[i] = { ...e, returnShown: shown };
   }
   return out;

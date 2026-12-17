@@ -259,3 +259,40 @@ test("acceptance 28, 29: a folded result shows in full unless a visible reply st
   // The user wrote on while the agent was answering about this very work.
   expect(folded(user, reply({ audience: "user", about: "t_aaaaaa" }))).toBe(true);
 });
+
+test("CEO's decision 3: a silent start of the agent's own worker is one line in the conversation", async () => {
+  const at = "2026-12-17T10:00:00.000Z";
+  const line = (n: number, event: string, task = "t_aaaaaa") =>
+    ({ id: `c_00000${n}`, ts: at, kind: "task", event, task, title: "Ledger" }) as PublicEntry;
+  const user = (over: object) =>
+    ({ id: "c_000001", ts: at, kind: "user", sender: { kind: "user" }, ...over }) as PublicEntry;
+  const talk = (entries: PublicEntry[]) =>
+    feedPlan(markCarried(entries, []), { tasks: new Map() }).map((p) =>
+      p.kind === "row" ? p.id : p,
+    );
+  const asked = user({ handedTo: ["t_aaaaaa"] });
+  expect(talk([asked, line(2, "started"), line(3, "started", "t_bbbbbb")])).toEqual([
+    "c_000001",
+    "c_000002",
+  ]);
+  // Queued first: one line, the newest of that start; it stays once the result is in.
+  expect(talk([asked, line(2, "queued"), line(3, "started"), line(4, "result")])).toEqual([
+    "c_000001",
+    "c_000003",
+    "c_000004",
+  ]);
+  // The agent said so itself: no second line.
+  expect(talk([user({}), line(2, "started")])).toEqual(["c_000001"]);
+
+  const a = await setup();
+  a.record.tasks.tasks.push({
+    ref: "t_aaaaaa",
+    revision: 1,
+    title: "Ledger",
+    state: "running",
+    turn: a.root,
+  } as unknown as Task);
+  await a.rt.dispatched("s", "t_aaaaaa", null);
+  await a.says("[[silent]]");
+  expect(a.rt.store.entry("s", a.root)).toMatchObject({ handedTo: ["t_aaaaaa"] });
+});

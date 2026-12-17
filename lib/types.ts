@@ -775,6 +775,12 @@ interface ChatBase {
    * it shows in full. Set on the page's copy only (lib/chatReturn.ts), never stored.
    */
   uncarried?: true;
+  /**
+   * AGT-574: the turn on the user's message passed it on and said nothing, so this
+   * line says who has it: a request to another agent (a patch sets it) or the start
+   * of the agent's own worker (set on the page's copy, from UserEntry.handedTo).
+   */
+  handOff?: true;
   reportRoot?: string;
   id: string;
   ts: string;
@@ -790,6 +796,8 @@ export interface UserEntry extends ChatBase {
    * nothing: shown open, never agent talk (a patch sets it).
    */
   forUser?: true;
+  /** AGT-574: own work (task refs) this message started in a turn that said nothing. */
+  handedTo?: string[];
   sender:
     | { kind: "user" }
     | { kind: "agent-thread"; threadId: string }
@@ -991,8 +999,6 @@ export interface RelayEntry extends ChatBase {
   edit?: true;
   /** AGT-504 §4.6: the answer or result of a request the user made: shown open, never agent talk. */
   forUser?: true;
-  /** AGT-574: the turn on the user's message passed it to `peer` and said nothing: this line says so. */
-  handOff?: true;
 }
 
 export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | RelayEntry | PatchEntry;

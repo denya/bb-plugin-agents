@@ -854,8 +854,9 @@ export class Runtime {
   }
 
   /**
-   * AGT-574: the turn on the user's own message passed it to another agent and
-   * said nothing. The plugin's own line about it stays in the conversation.
+   * AGT-574: the turn on the user's own message passed it to another agent or
+   * to an own worker and said nothing. The plugin's line about it stays in the
+   * conversation.
    */
   private async handOffShown(slug: string, turnKey: string | null): Promise<void> {
     const e = turnKey ? this.store.entry(slug, turnKey) : undefined;
@@ -869,6 +870,13 @@ export class Runtime {
     for (const r of this.store.view(slug))
       if (r.kind === "relay" && r.dir === "out" && asked.has(r.exchange) && !r.handOff)
         await this.store.patch(slug, r.id, { handOff: true });
+    const record = this.store.require(slug);
+    const dispatch = record.agent.frontDesk.dispatch;
+    const refs = Object.keys((dispatch?.turn === e.id && dispatch.attempts) || {}).filter((ref) => {
+      const task = this.store.task(slug, ref);
+      return task && !internalWork(task, record);
+    });
+    if (refs.length) await this.store.patch(slug, e.id, { handedTo: refs });
   }
 
   /**

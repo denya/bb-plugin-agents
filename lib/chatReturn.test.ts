@@ -106,8 +106,8 @@ test("acceptance 15: the reply that holds the return in its details is the one a
     }),
   ];
   expect(shown(inline, 3)).toEqual({ as: "hidden", by: id(4) });
-  // A marked answer without the source in it: the return is a line of the block, never a message.
-  const bare = [...chain.slice(0, 3), reply(4, "15:27", { reportRoot: id(1), text: "Done." })];
+  // A marked answer without the source in it but with substance: a line of the block.
+  const bare = [...chain.slice(0, 3), reply(4, "15:27", { reportRoot: id(1) })];
   expect(shown(bare, 3)).toEqual({ as: "line", by: id(4) });
   expect(plan(bare)).toEqual([row(1), { kind: "block", ids: [id(2), id(3)] }, row(4)]);
   expect(peerFold(markCarried(bare, items)[2]!)?.tag).toBe("result");
@@ -255,4 +255,26 @@ test("the desk is told that the user reads its reply only", async () => {
   expect(DESK_RETURN_RULE).toContain(
     "never write «Second check», a model's name or a verdict code",
   );
+});
+
+test("AGT-574: two answers to one request: each result belongs to the one that carries it", () => {
+  const second = "The registry also needs the annex. ".repeat(20);
+  const returned = (n: number, hm: string, text: string) => ret(n, hm, { text });
+  const chain = [
+    you(1, "15:00"),
+    returned(2, "15:02", DRAFT),
+    reply(3, "15:03", { reportRoot: id(1), details: source(DRAFT) }),
+    returned(4, "15:10", second),
+    reply(5, "15:11", { reportRoot: id(1), details: source(second) }),
+  ];
+  expect(shown(chain, 2)).toEqual({ as: "hidden", by: id(3) });
+  expect(shown(chain, 4)).toEqual({ as: "hidden", by: id(5) });
+  expect(plan(chain)).toEqual([row(1), row(3), row(5)]);
+  // «The next step has started» does not stand for a result: it stays a message.
+  const thin = [
+    ...chain.slice(0, 2),
+    reply(3, "15:03", { reportRoot: id(1), text: "The next step has started." }),
+  ];
+  expect(shown(thin, 2)).toBeUndefined();
+  expect(plan(thin)).toEqual([row(1), row(2), row(3)]);
 });

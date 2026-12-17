@@ -118,6 +118,8 @@ export function chatTier(e: PublicEntry, ctx: TierContext = {}): ChatTier {
   if (ctx.waits) return "talk";
   // AGT-556 (D8): the reply's details hold this return; it shows there, once.
   if (e.returnShown?.as === "hidden") return "hidden";
+  // AGT-574: the only word about who has the user's request stays in sight.
+  if (e.handOff) return "talk";
   if (e.kind === "agent" || e.kind === "task") {
     if (e.parts) return "talk";
     if (e.choice?.state === "open" || userDecided(e.choice)) return "talk";
@@ -130,7 +132,6 @@ export function chatTier(e: PublicEntry, ctx: TierContext = {}): ChatTier {
     return shownLevel(e) === "error" || e.action || e.loginLanguage ? "talk" : "activity";
   }
   if (isRequestReturn(e)) return "activity";
-  if (e.kind === "relay" && e.handOff) return "talk";
   if (peerFold(e, ctx.answered)) return "activity";
   if (e.kind === "task") return taskTier(e, ctx);
   return "talk";
