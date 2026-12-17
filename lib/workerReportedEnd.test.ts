@@ -77,8 +77,11 @@ test("a turn that broke off, a limit and an unmarked or older report stay failur
   const interim = [item("agentMessage", "Writing it up."), item("commandExecution")];
   expect(at(turn(interim, echo("boom")))).toBe("failed");
   expect(at(turn(whole, { ...echo("x"), errorInfo: { category: "rate-limit" } }))).toBe("failed");
-  for (const notice of ["You've hit your weekly limit · resets 3am", "API Error: 529 Overloaded"])
+  // The provider's own last line is no report; the worker's STATUS: line is.
+  for (const notice of ["You've hit your weekly limit", "API Error: 529", "Prompt is too long"])
     expect(at(turn([item("agentMessage", notice)], echo(notice)))).toBe("failed");
+  const short = "Sent the form.\nSTATUS: done";
+  expect(at(turn([item("agentMessage", short)], echo(short)), null)).toBe("completed");
   expect(at(turn(whole, echo(REPORT)), null)).toBe("failed");
   expect(at(turn(whole, echo(REPORT)), { ...DONE, rev: 1 })).toBe("failed");
   // And the failed end is told as before.
