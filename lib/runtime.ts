@@ -177,6 +177,7 @@ import {
   turnWork,
   workOf,
 } from "./reply.ts";
+import { reportedEnd } from "./reportedEnd.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision, resetLimit } from "./reset.ts";
@@ -4593,7 +4594,9 @@ export class Runtime {
     await this.store.saveTasks(slug);
   }
 
-  private async onWorkerOutcome(slug: string, task: Task, o: TurnOutcome): Promise<void> {
+  private async onWorkerOutcome(slug: string, task: Task, ended: TurnOutcome): Promise<void> {
+    // AGT-576: a whole, marked report outranks the provider's late error.
+    const o = reportedEnd(task, ended);
     await this.refreshTaskEnvironment(task);
     // AGT-376 (1): a use without the browser came while this turn ran: the
     // place is let go now that the turn holding the tab has ended.

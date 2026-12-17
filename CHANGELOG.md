@@ -39,6 +39,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - **Independent document checks always end.** The checker now sees the page images of a scan, not only its recognised text, and they go to the provider of the worker that has them; when it is at its limit, to the next provider in the fallback list that can see pages (Claude Code and Codex so far). «Not enough material» is a final answer with its findings kept: the same material is not checked again and again, the run ends at once as done with a line on what is unchecked, and no draft that depends on it is written (AGT-561).
 - **A file without a caption wakes the routine.** The live Telegram stream now says that a message is a photo, document, voice note or another attachment, as the archive already did. If you run `scripts/telegram-probe-stream.py`, update and restart it before the plugin (AGT-560).
 - **A routine that cannot start tries again by itself.** When a routine woken by a message has no model, meets a limit or an expired sign-in, its messages no longer wait for you to close a failed card. The plugin tries the same run again after 1, 5, then every 15 minutes, never with two workers. The chat says so after 10 minutes and you get one push after 30. Such a jam does not pause the routine; an error that a retry cannot fix still does (AGT-568).
+- **Finished work is not shown as failed.** When the provider reports an error after a worker has written its whole report, the work is done and its full report is shown (AGT-576).
 
 ## 0.10.6 — 2026-12-16
 

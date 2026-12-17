@@ -185,7 +185,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-574 (D-140 – D-142): +18 for the visible reply (every answer a message, the hand-off line, push on
 // the first and the closing one, a return under the answer that carries it), the reset by the
 // window and the chat's own start, card work that goes on in its thread, and the English guard.
-const TEST_CEILING = 2167;
+// AGT-576: +2 for a whole report before a late provider error (lib/workerReportedEnd.test.ts).
+const TEST_CEILING = 2169;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -30,6 +30,8 @@ export interface TurnOutcome {
   usage?: TurnUsage | null;
   /** A failed turn: the last agent message it wrote (a limit text may be only there). */
   lastText?: string | null;
+  /** A failed turn: nothing ran after that message, so it can be the final report (AGT-576). */
+  endedOnText?: boolean;
   /** B-192: an interrupted turn the host daemon's restart cut (BB: "retry to continue"). */
   hostRestart?: boolean;
   retrySource?: string;
@@ -96,6 +98,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       error: string | null;
       category: string | null;
       genericProviderError?: boolean;
+      endedOnText?: boolean;
       start: number | null;
       usage?: TurnUsage | null;
     }
@@ -146,9 +149,15 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     }
     if (row.type === "item/completed") {
       const item = rec(data.item);
-      if (item.type !== "agentMessage") continue;
       if (item.parentToolCallId !== undefined && item.parentToolCallId !== null) continue;
-      if (typeof item.text === "string") turn.text = item.text;
+      if (item.type !== "agentMessage") {
+        if (item.type !== "reasoning") turn.endedOnText = false;
+        continue;
+      }
+      if (typeof item.text === "string") {
+        turn.text = item.text;
+        turn.endedOnText = true;
+      }
       continue;
     }
     if (row.type === "turn/completed") {
@@ -192,6 +201,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
               : (errorText(data) ?? turn.error),
           errorCategory: auth ? "authentication" : credits ? "insufficient-credits" : category,
           lastText: turn.text,
+          ...(turn.endedOnText ? { endedOnText: true } : {}),
           seq: row.seq,
           ...ran,
           ...usage,
@@ -229,6 +239,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           ...usage,
           errorCategory: turn.category,
           lastText: turn.text,
+          ...(turn.endedOnText ? { endedOnText: true } : {}),
         });
       }
     }
