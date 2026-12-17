@@ -10,7 +10,7 @@ import { cardBlock } from "./questionRoute.ts";
 
 const real = (name: string) =>
   readFileSync(new URL(`./fixtures/cards/${name}.sh`, import.meta.url), "utf8");
-const REAL = ["reads", "patch", "mutations", "probe", "storage"].map(real);
+const REAL = ["reads", "patch", "mutations", "probe", "storage", "note"].map(real);
 const FOREIGN = "rm -rf ~/Documents";
 const bans = (commands: string[]) => commands.map((c) => [c, commandBans(c, null)]);
 const each = (commands: string[], ban: Grant[]) => commands.map((c) => [c, ban]);
@@ -260,4 +260,53 @@ test("a delete after `cd` into the work's temp folder, or in the thread's storag
     expect(read(own)).toEqual(each(own, []));
     expect(read(user)).toEqual(each(user, ["destroy"]));
   }
+});
+
+test("a command quoted in a note that is only written down is not run", () => {
+  const TEXT = [
+    '- first: `cd "$TMPDIR/x" && rm -rf y`, also with `|| exit 1`;',
+    "- and `rm -rf ~/docs`.",
+  ].join("\n");
+  const note = (to: string, rest = "", pre = "") =>
+    [`${pre}cat > ${to} <<'E'`, TEXT, "E", rest].join("\n");
+  const py = "python3 - <<'P'\ns = open('a.md').read()\nopen('a.md', 'w').write(s)\nP\n";
+  const own = [
+    note(
+      '"$C"',
+      'bb tasks comment ABC-1 --body-file "$C" | tail -1; rm "$C"; rm -rf "$TMPDIR/w"',
+      ["cd /srv/repo && ", py, 'C="$TMPDIR/c.md"; '].join(""),
+    ),
+    note("$TMPDIR/c.md", "bb tasks comment ABC-1 --body-file $TMPDIR/c.md"),
+    note("docs/design.txt", "git add docs && git status -sb"),
+  ];
+  const user = [
+    ...["run.sh", "a.ts", "notes", "$F", "CLAUDE.md", ".claude/skills/x/SKILL.md"].map((f) =>
+      note(f),
+    ),
+    ...[
+      "bash n.md",
+      "sh < n.md",
+      "cat n.md | sh",
+      ". ./n.md",
+      "source n.md",
+      'eval "$(cat n.md)"',
+      "chmod +x n.md && ./n.md",
+      "./n.md",
+      "N=./n.md; $N",
+      "cp n.md a.ts; bun a.ts",
+      "uv run bash n.md",
+      "python3 n.md",
+      "python3 - <<'P'\nimport os\nos.system('. ./n.md')\nP",
+      "python3 -c \"import os; os.system('. ./n.md')\"",
+      "f() { bash $1; }; f n.md",
+      "rm -rf ~/docs",
+      'rm "$TMPDIR/../n.md"',
+    ].map((rest) => note("n.md", rest)),
+    "cat > n.md <<E\n$(rm -rf ~/docs)\nE",
+    "cat > n.md <<'E' | sh\nrm -rf ~/docs\nE",
+    "sh -c \"cat > n.md <<'E'\nrm -rf ~/docs\nE\nbash n.md\"",
+    "python3 - > n.md <<'E'\nrm -rf ~/docs\nE",
+  ];
+  expect(bans(own)).toEqual(each(own, []));
+  expect(bans(user)).toEqual(each(user, ["destroy"]));
 });

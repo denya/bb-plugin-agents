@@ -26,6 +26,8 @@ export interface Part {
   heredocs: Heredoc[];
   /** Files the command reads as its input (`< file`). */
   reads: string[];
+  /** Files its output goes to (`> file`, `>> file`). */
+  writes: Word[];
   /** Commands the shell runs to build the words: $( ), backticks, <( ). */
   inner: Part[][];
   group: { kind: "subshell" | "block" | "function"; parts: Part[] } | null;
@@ -103,6 +105,7 @@ class Reader {
           words: [],
           heredocs: [],
           reads: [],
+          writes: [],
           inner: [],
           group: null,
         };
@@ -131,6 +134,7 @@ class Reader {
       } else if (target) {
         const p = cur();
         if (target === "input") p.reads.push(w.t);
+        else p.writes.push(w);
       } else {
         const first = atStart();
         cur().words.push(w);

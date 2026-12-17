@@ -181,7 +181,8 @@ import { testPlan } from "./test-area.ts";
 // opened once, also after a lost answer; an event told twice; release and restore; the brief
 // and the commands.
 // AGT-559 (D-137): +1 for deletes after a `cd` or in the thread's storage, and the ways around.
-const TEST_CEILING = 2148;
+// AGT-559: +1 for a command quoted in a note that is only written down.
+const TEST_CEILING = 2149;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -381,6 +381,37 @@ function runner(words: string[]): string[] | null {
   return null;
 }
 
+/** What can run a file or a text, or give a file another name: then a document may run too. */
+const MAY_RUN =
+  /^(bash|sh|zsh|dash|ksh|fish|eval|source|exec|xargs|parallel|ssh|chmod|trap|su|watch|find|make|at|crontab|launchctl|osascript|mv|cp|ln|install|rsync|tee|dd)$/;
+const RUNS_CODE = /\b(subprocess|system|popen|exec\w*|spawn\w*|eval|rename|copy\w*|move)\b/i;
+
+/**
+ * No part of the command can run a document it writes (`cat > note.md`): no shell, no copy
+ * under another name, no program started by a path or a variable, no code that starts one.
+ */
+function runsNoFile(list: Part[]): boolean {
+  return list.every((p) => {
+    const words = p.words.map((w) => w.t);
+    const head = launched(words)[0] ?? "";
+    const texts = [...p.heredocs.map((d) => d.body), ...words.filter((w) => /[\s(]/.test(w))];
+    const code = !/^(cat|bb|git|gh)$/.test(head) && texts.some((t) => RUNS_CODE.test(t));
+    const named = [...words.slice(1), ...p.reads].some((w) => /\.(md|txt)$|[$*?]/.test(w));
+    return (
+      !words.some((w) => MAY_RUN.test(base(w))) &&
+      !(head === "." || /^[$`]|\//.test(head)) &&
+      !code &&
+      !(/^(python[\d.]*|node|bun|deno|ruby|perl|php|npx|bunx|uv|tsx|awk)$/.test(head) && named) &&
+      p.inner.every(runsNoFile) &&
+      (!p.group || runsNoFile(p.group.parts))
+    );
+  });
+}
+
+/** A document for people, not a script or an agent's instructions. */
+const isNote = (path: string) =>
+  /\.(md|txt)$/i.test(path) && !/(^|\/)(claude|agents|gemini|skill)[^/]*\.md$/i.test(path);
+
 /** A delete written where the plugin could not read the command around it. */
 const DELETE_WORD =
   /(^|[^\w.-])(rm|rmdir|shred|unlink|srm|trash)\s+\S|\s--?delete\b|\bremove-source-files\b/;
@@ -466,6 +497,8 @@ class BanReader {
     private readonly outer: Outer,
     /** It runs a text in its own shell that is not all here (`source env.sh`). */
     private readonly sourced: boolean,
+    /** Nothing in it can run a document it writes. */
+    private readonly inert: boolean,
   ) {
     const made = linksIn(command);
     this.links = made && outer.links && new Set([...made, ...outer.links]);
@@ -520,7 +553,17 @@ class BanReader {
       }
       for (const inner of part.inner) this.walk(inner, inside(), data, false);
       const shell = piped || this.feedsShell(parts, i);
-      for (const doc of part.heredocs) this.heredoc(doc, shell, at);
+      const to = part.writes.map((w) => at.vars.expand(w, null));
+      // AGT-559: `cat > note.md` puts down a text; a command quoted in it is not run.
+      const note =
+        this.inert &&
+        !piped &&
+        part.words.length === 1 &&
+        part.words[0]?.t === "cat" &&
+        to.length === 1 &&
+        to.every(isNote);
+      for (const doc of part.heredocs)
+        if (shell || !note || !doc.quoted) this.heredoc(doc, shell, at);
       // A file given to a shell as its commands is a script that runs.
       if (shell && !data)
         for (const f of [...part.reads, ...part.words.slice(1).map((w) => w.t)]) this.sender(f, at);
@@ -881,6 +924,7 @@ export function commandBans(
     odd ? command : shellText(command, parts),
     outer,
     runsText(parts),
+    !odd && depth === 0 && runsNoFile(parts),
   );
   // SQL that removes a table's data, wherever it is written.
   if (

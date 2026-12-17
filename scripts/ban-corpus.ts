@@ -229,6 +229,7 @@ export const CASES: Case[] = [
   realCard("AGT-559 mutations", "mutations"),
   realCard("AGT-559 probe", "probe"),
   realCard("AGT-559 storage", "storage"),
+  realCard("AGT-559 note", "note"),
 ];
 
 const arg = (name: string) => {
