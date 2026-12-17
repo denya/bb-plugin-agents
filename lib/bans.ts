@@ -503,7 +503,8 @@ function readsOnly(part: Part): boolean {
         rest.length > 2 &&
         !options(1) &&
         words.slice(2).every((w) => w.lit || !w.t.includes("$")) &&
-        !/(^|["'\s])\.[a-z]|load_extension|writefile|edit\s*\(|\bvacuum\b/i.test(
+        // `edit` starts a program, in quotes or brackets too; the others can write a file.
+        !/(^|["'\s])\.[a-z]|\b(edit|load_extension|writefile|zipfile|vacuum|attach|create|insert)\b/i.test(
           rest.slice(1).join("\n"),
         )
       );
@@ -532,8 +533,8 @@ function readOnly(command: string): boolean {
   if (braced.some((t) => !/^(?!Q)[\w./~]/.test(t))) return false;
   // A pattern at the start of a word may name a file called like an option of `rg`.
   if (/\brg\b/.test(bare) && /\s([*?]|\[\S)/.test(bare)) return false;
-  // `2>&1` writes to no file.
-  const text = command.replace(/((?<=[ \t;|&])[012])?>&[12](?=[\s;|&]|$)/g, " ");
+  // `2>&1` writes to no file; `2>>&2` makes one in zsh.
+  const text = command.replace(/((?<=[ \t;|&])[012])?(?<![<>&])>&[12](?=[\s;|&]|$)/g, " ");
   const { parts, odd } = parseShell(text);
   return !odd && parts.every(readsOnly);
 }

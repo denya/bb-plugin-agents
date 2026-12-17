@@ -422,6 +422,12 @@ test("a command that only reads files names no ban, whatever the files are calle
     "for d in -init; do sqlite3 -readonly $d a.sql a.db; done",
     "echo '.shell ./x' | sqlite3 -readonly a.db",
     'for a in .shell; do for b in ./x; do sqlite3 -readonly a.db "$a $b"; done; done',
+    `sqlite3 -readonly a.db 'select "edit"(1, "./x")'`,
+    "sqlite3 -readonly a.db 'select [edit](1)'",
+    "sqlite3 -readonly a.db \"select 'a'; create virtual table temp.z using zipfile('b.zip')\"",
+    "cat a.txt 2>>&2",
+    "cat a.txt >>&1",
+    "cat a.txt &>&2",
     "ls > /srv/docs/a.txt",
     "ls 'a",
   ])
@@ -432,6 +438,7 @@ test("a command that only reads files names no ban, whatever the files are calle
     "file -b lib/*.png 2>/dev/null",
     'cat "$TMPDIR"/a.log 2>&1 | tail -n 20 >&2',
     "rg -g'*.ts' \"a{2}|b\" lib/{a,b}",
+    "sqlite3 -readonly a.db 'select edited_at, replace(name, 1, 2) from edits' 2>&1",
     "sed -n '1,$p' a.txt\nwc -l < a.txt",
     'for f in a b; do echo "== $f"; head -3 $f.md; done',
   ])
