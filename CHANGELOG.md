@@ -13,6 +13,10 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.11.2 — 2026-12-19
+
+- **Workers stay on their chosen model.** Workers configured on Gemini Neon (and other providers whose usage report omits an account id) now start on their primary model when quota is available, instead of falling back early or being blocked by unrelated quota windows.
+
 ## 0.11.1 — 2026-12-19
 
 - **No repeated case updates.** When a client sends several messages in a row and a routine reports them in the same words, the case thread gets that update once. All the messages are marked as delivered, and checks still open are asked for separately.
