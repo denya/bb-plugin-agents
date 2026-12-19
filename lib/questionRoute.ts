@@ -746,7 +746,7 @@ export async function answerQuestion(
       const grade = answerGrade(rt, holder, held.owner, t);
       if (card) {
         // Only the agent that asked for the work (or a delegate) decides a card.
-        if (answerGrade(rt, holder, held.owner, t) === "data")
+        if (grade === "data")
           throw new Error(
             "Only the agent that asked for this work decides its approval card; pass it up or leave it to the user.",
           );

@@ -1680,6 +1680,8 @@ export interface TaskRoutine {
   covered?: boolean;
   /** AGT-27: started by a probe: its card offers «Not relevant». */
   probe?: true;
+  /** AGT-588: a probe was attached to the routine at task creation (or probes.json was unreadable, fail closed). */
+  hasProbe?: true;
   /** AGT-347 (D-040): the brief as it was when the probe run started (≤ 1,500 chars). */
   briefQuote?: string;
 }

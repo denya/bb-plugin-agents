@@ -68,6 +68,7 @@ import { creditLimit } from "./credits.ts";
 import {
   type ApprovalChecker,
   delegatesOf,
+  isScheduledRoutineRun,
   type QuestionChecker,
   superDelegatesOf,
   threadApprovalChecker,
@@ -1530,7 +1531,7 @@ export class Runtime {
       extra.push(
         opts.routine.probe
           ? probeWakeLine(opts.routine.title, opts.routine.briefQuote)
-          : `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
+          : `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves no outside actions: outside actions only after the user says yes in the chat.`,
       );
       // AGT-262, AGT-270: the run's result may go into the user's own threads.
       const targets = routineRec?.threadSendTargets ?? [];
@@ -8077,6 +8078,8 @@ export class Runtime {
         !task.route &&
         !task.computer &&
         (!task.exchange || task.exchange.asker === info.slug) &&
+        !task.fromRoutine &&
+        (!task.routine || isScheduledRoutineRun(this, info.slug, task)) &&
         !!this.store.require(info.slug).agent.frontDesk.threadId;
       const askedOf = toAgent ?? (toDesk ? info.slug : null);
       // AGT-519 (D-109): the whole subject travels with the card, so the user's

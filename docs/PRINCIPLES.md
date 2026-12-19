@@ -181,8 +181,10 @@ stays fast and cheap however long the topic lives.
     runs under an hour apart need the user's yes, 30 runs a day per agent and
     60 across agents by default, 12 routines per agent, three failures in a
     row pause it (a probe's start that never happened does not, see below). A run that finds nothing stays quiet.
-    Routine work runs in the provider's auto mode, and the plugin decides no
-    approval cards; the brief states the three bans.
+    Routine work runs in the provider's auto mode; technical provider approval
+    cards of an agent's own scheduled routine go to its front desk after the
+    three-ban check, while external probes, event-triggered routines, and the
+    three bans stay with the user; the brief states the three bans.
     A routine's probe can be paused on its own, and all probes stopped at once
     (plugin setting «Stop all probes»): a stopped probe reads, classifies and
     fires nothing. Anyone may stop; only the user starts again. A resume from a

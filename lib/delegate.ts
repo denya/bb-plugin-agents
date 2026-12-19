@@ -29,9 +29,11 @@ import {
   userCommandTurn,
   wakeTask,
 } from "./exchange.ts";
+import { cachedProbes } from "./probes.ts";
+import { isEventTrigger } from "./routine-time.ts";
 import type { Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
-import type { Task, UserEntry } from "./types.ts";
+import type { RoutineRun, Task, UserEntry } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
 
 export interface ApprovalContext {
@@ -232,6 +234,26 @@ export function requestersOf(owner: string, task: Task | undefined): string[] {
   return [x.asker, ...(at > 0 ? x.chain.slice(0, at) : [])].filter((s) => s !== owner);
 }
 
+const SCHEDULED_CAUSES = new Set<RoutineRun["cause"]>(["schedule", "catch-up", "manual", "panel"]);
+
+/**
+ * AGT-588 (D-148): true only for a clean run of the agent's own scheduled routine
+ * (cron/interval/once, no bound probe, valid run record with an allowed cause).
+ */
+export function isScheduledRoutineRun(rt: Runtime, owner: string, task: Task | undefined): boolean {
+  if (!task?.routine || task.fromRoutine || task.routine.probe || task.routine.hasProbe)
+    return false;
+  if (task.startOrigin || task.startTainted || task.route || task.computer || task.exchange)
+    return false;
+  const routines = rt.store.get(owner)?.routines;
+  const r = routines?.routines.find((x) => x.id === task.routine?.id);
+  if (!r || isEventTrigger(r.trigger)) return false;
+  if (cachedProbes(rt, owner)?.probes.some((p) => p.routineId === r.id)) return false;
+  const run = routines?.runs.find((x) => x.id === task.routine?.run);
+  if (!run || !SCHEDULED_CAUSES.has(run.cause)) return false;
+  return true;
+}
+
 /**
  * B-142, the grade of an answer `answerer` gives to a
  * question of `owner`'s work `task` from its running turn. "delegate" when the
@@ -252,14 +274,23 @@ export function answerGrade(
   if (e && e.sender.kind !== "user" && e.sender.kind !== "agent") return "data";
   const x = exchangeOfTurn(rt, answerer);
   if (x && !technicalOrigin(x)) return "data";
-  // B-197: a routine run's turn (or a wake of work it started) answers as data,
-  // and so does any answer about work a routine run started or that came tainted.
-  if (turnOrigin(rt, answerer) === "routine") return "data";
-  if (task?.routine || task?.fromRoutine) return "data";
   // Security 0.4.2 (medium): a wake of dirty work, or a question of dirty work, answers as data.
   const woken = wakeTask(rt, answerer);
   if (woken?.startOrigin || woken?.startTainted) return "data";
   if (task?.startOrigin || task?.startTainted) return "data";
+  // AGT-588 (D-148): an agent's own scheduled routine's provider approval card is decided by its
+  // own front desk in that run's card wake or a clean user turn (after cardBans + itemBan).
+  const ownScheduledCard =
+    answerer === owner &&
+    !!task?.needsYou?.interactionId &&
+    task.needsYou.askedOf === owner &&
+    isScheduledRoutineRun(rt, owner, task) &&
+    (!e ? woken?.ref === task.ref : e.sender.kind === "user");
+  if (ownScheduledCard) return "requester";
+  // B-197: a routine run's turn (or a wake of work it started) answers as data,
+  // and so does any answer about work a routine run started or that came tainted.
+  if (turnOrigin(rt, answerer) === "routine") return "data";
+  if (task?.routine || task?.fromRoutine) return "data";
   const tx = task?.exchange;
   if (tx && !technicalOrigin(tx)) return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";

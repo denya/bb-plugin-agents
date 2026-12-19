@@ -2121,6 +2121,9 @@ async function routineTask(
   }
   const now = iso(Date.now());
   const parts = await routineBriefParts(rt, slug, r, run.cause, payload, place);
+  const hasProbe = await loadProbes(rt, slug)
+    .then((f) => f.probes.some((p) => p.routineId === r.id))
+    .catch(() => true);
   const file = rt.store.runFilePath(slug, r.id);
   return {
     ref,
@@ -2166,6 +2169,7 @@ async function routineTask(
       ...(run.cause === "probe"
         ? { probe: true as const, briefQuote: briefQuoteOf(r.action.brief) }
         : {}),
+      ...(hasProbe ? { hasProbe: true as const } : {}),
     },
     where,
     sources: [],

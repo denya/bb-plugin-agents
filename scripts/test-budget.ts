@@ -197,7 +197,11 @@ import { testPlan } from "./test-area.ts";
 // AGT-576: +2 for the same end of the agent's own chat turn (lib/deskReportedEnd.test.ts).
 // AGT-585: +10 for one text told for several events of a run, in a case's own thread and in an
 // agent's work: one turn, other texts and runs, steps owed, a limit, an unknown outcome.
-const TEST_CEILING = 2224;
+// AGT-588 (D-148): +21 covering all 13 SPEC v2 scenarios (lib/routineCardApproval.test.ts):
+// scheduled routine auto-approval vs external probes, bound-probe routines, event triggers,
+// missing run/routine records, fromRoutine, taint/startOrigin, cross-wake, inter-agent, bans,
+// unknown turn, and non-card questions.
+const TEST_CEILING = 2245;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
