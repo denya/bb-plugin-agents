@@ -13,6 +13,10 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.11.3 — 2026-12-20
+
+- **Scheduled routines run with fewer interruptions.** An agent's own scheduled routines can now have routine technical steps approved automatically by the agent's front desk. External probes (Telegram, WhatsApp, email), cross-agent requests, and anything involving messages to people, money, publishing private data, or destructive deletes still wait for your approval.
+
 ## 0.11.2 — 2026-12-19
 
 - **Workers stay on their chosen model.** Workers configured on Gemini Neon (and other providers whose usage report omits an account id) now start on their primary model when quota is available, instead of falling back early or being blocked by unrelated quota windows.
