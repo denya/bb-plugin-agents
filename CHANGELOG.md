@@ -13,9 +13,9 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
-## Unreleased
+## 0.11.1 — 2026-12-19
 
-- **One update, one message.** When a routine tells several new messages of a client in the same words, the case thread gets that text once. Every message counts as delivered, and a check still owed is asked for alone.
+- **No repeated case updates.** When a client sends several messages in a row and a routine reports them in the same words, the case thread gets that update once. All the messages are marked as delivered, and checks still open are asked for separately.
 
 ## 0.11.0 — 2026-12-17
 
