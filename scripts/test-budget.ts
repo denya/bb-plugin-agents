@@ -195,7 +195,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-577 (D-146): +7 for the order «after X» (lib/after.test.ts); +11 for what its
 // review found (how a result came about, one wake per end) and for a request taken back from each state of its work.
 // AGT-576: +2 for the same end of the agent's own chat turn (lib/deskReportedEnd.test.ts).
-const TEST_CEILING = 2214;
+// AGT-585: +10 for one text told for several events of a run, in a case's own thread and in an
+// agent's work: one turn, other texts and runs, steps owed, a limit, an unknown outcome.
+const TEST_CEILING = 2224;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

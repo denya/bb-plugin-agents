@@ -13,6 +13,10 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## Unreleased
+
+- **One update, one message.** When a routine tells several new messages of a client in the same words, the case thread gets that text once. Every message counts as delivered, and a check still owed is asked for alone.
+
 ## 0.11.0 — 2026-12-17
 
 - **A clean chat.** Your messages and the agents' answers stay in view. Messages between agents, notes and status lines fold into one line, «Activity · N», that opens in place. What waits on you and what failed never folds. Labels, buttons and notices are in English; agents still answer in your language.

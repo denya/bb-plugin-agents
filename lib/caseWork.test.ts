@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { internalWork } from "./audience.ts";
 import { caseRows } from "./caseBinding.ts";
-import { caseDispatch } from "./caseDelivery.ts";
+import { caseDispatch, saveCaseFact } from "./caseDelivery.ts";
 import { type CaseWorld, caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
+import { caseProblem } from "./caseSteps.ts";
+import { sha256 } from "./ids.ts";
 import { newRevision } from "./taskLife.ts";
 import type { Task } from "./types.ts";
 
@@ -198,7 +200,6 @@ test("a refused send leaves the work as it was and the fact in the queue", async
 test("checks still owed after the turn: the next revision asks for them alone", async () => {
   const w = await caseWorld();
   const task = w.work("thr_work");
-  const { sha256 } = await import("./ids.ts");
   await w.save(["thr_work"], {
     steps: [{ step: "extract", input: sha256("page"), evidence: "page" }],
   });
@@ -276,4 +277,124 @@ test("the dispatch hook lets through only this revision of this work, with the r
   task.revision++;
   expect(await ask()).toBe("reject");
   expect(TITLE).toContain(HANDLE);
+});
+
+/** AGT-585: a case thread of its own, or a piece of Agents' work; `go` lets every send end. */
+async function oneText(kind: "root" | "work") {
+  const w = await caseWorld();
+  const id = `thr_${kind}`;
+  const task = kind === "work" ? w.work(id) : null;
+  if (!task) w.add(id);
+  const go = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i++) {
+      if (task) await w.rt.processThread("w", task.threadId!);
+      w.later();
+      await w.drive();
+    }
+  };
+  const text = "[Case update] The client sent their papers";
+  const save = (over: Record<string, unknown> = {}) => w.save([id], { text, ...over });
+  // The update itself, not the one line a work's thread shows above a request for its checks.
+  const full = () => w.sends.filter((s) => s.text.includes(`\n\n${text}`));
+  return { ...w, id, text, go, save, full };
+}
+const check = (page: string) => [{ step: "extract", input: sha256(page), evidence: page }];
+
+for (const kind of ["root", "work"] as const) {
+  test(`AGT-585: four events of one run with one text are one turn, all delivered (${kind})`, async () => {
+    const w = await oneText(kind);
+    for (let i = 0; i < 4; i++) await w.save();
+    const ids = w.state().pending.map((f) => f.id);
+    expect(caseProblem(w.rt, "s", w.run)).toContain("not confirmed");
+    await w.go();
+    expect(w.sends).toHaveLength(1);
+    expect(w.state()).toMatchObject({ pending: [], done: ids });
+    expect(new Set(ids).size).toBe(4);
+    expect(caseProblem(w.rt, "s", w.run)).toBeNull();
+    // Told again, they are known as delivered.
+    expect(await w.save({ event: "10|1" })).toMatchObject({ state: "confirmed" });
+  });
+
+  test(`AGT-585: other words, another source or another run are turns of their own (${kind})`, async () => {
+    const w = await oneText(kind);
+    await w.save();
+    await w.save({ text: `${w.text}.` });
+    await w.save({ source: "mail" });
+    const second = { ...w.run, ref: "t_run002", threadId: "thr_run2" } as Task;
+    second.routine = { ...w.run.routine!, run: "run2" };
+    w.store.require("s").tasks.tasks.push(second);
+    w.rt.roles.set("thr_run2", { slug: "s", role: "worker", ref: second.ref });
+    w.add("thr_run2", { originPluginId: "agents", title: "Run", sectionId: null });
+    await saveCaseFact(w.rt, "s", second, w.fact([w.id], { text: w.text }));
+    await w.go(12);
+    expect(w.full()).toHaveLength(4);
+    expect(w.state()).toMatchObject({ pending: [], done: { length: 4 } });
+  });
+
+  test(`AGT-585: a check of a later event is asked for alone, the text is not sent twice (${kind})`, async () => {
+    const w = await oneText(kind);
+    await w.save();
+    await w.save({ steps: check("page two") });
+    await w.save();
+    await w.save({ steps: check("page four") });
+    const [a, b, c, d] = w.state().pending;
+    await w.go();
+    expect(w.full()).toHaveLength(1);
+    expect(w.sends[1]!.text).toContain("Resume only the missing registered steps");
+    expect(w.sends[1]!.text).toContain(b!.steps![0]!);
+    expect(w.state().done).toEqual([a!.id, c!.id]);
+    expect(w.state().pending).toMatchObject([
+      { id: b!.id, steps: b!.steps, original: w.text },
+      { id: d!.id, steps: d!.steps, original: w.text },
+    ]);
+    expect(caseProblem(w.rt, "s", w.run)).not.toBeNull();
+    w.journal((j) => {
+      for (const s of Object.values(j.steps!))
+        s.receipt = { input: s.input, at: Date.now() } as never;
+    });
+    await w.go();
+    expect(w.full()).toHaveLength(1);
+    expect(w.state()).toMatchObject({ pending: [], done: { length: 4 } });
+    expect(caseProblem(w.rt, "s", w.run)).toBeNull();
+  });
+
+  test(`AGT-585: the first event's own check does not send the others' text again (${kind})`, async () => {
+    const w = await oneText(kind);
+    await w.save({ steps: check("page one") });
+    await w.save();
+    const [a, b] = w.state().pending;
+    await w.go();
+    expect(w.full()).toHaveLength(1);
+    expect(w.state()).toMatchObject({ pending: [{ id: a!.id, steps: a!.steps }], done: [b!.id] });
+  });
+}
+
+test("AGT-585: a limit closes none of them; after it the text goes once", async () => {
+  const w = await oneText("root");
+  w.on.send = "limit";
+  for (let i = 0; i < 3; i++) await w.save();
+  await w.drive();
+  w.on.blocked = "first";
+  await w.drive();
+  expect(w.state()).toMatchObject({ pending: { length: 3 }, done: [] });
+  expect(w.state().pending.every((f) => f.text === w.text)).toBe(true);
+  w.on.send = "answer";
+  const before = w.full().length;
+  await w.go();
+  expect(w.full()).toHaveLength(before + 1);
+  expect(w.state()).toMatchObject({ pending: [], done: { length: 3 } });
+});
+
+test("AGT-585: an unknown outcome closes none of them", async () => {
+  const w = await oneText("root");
+  w.on.send = "silent";
+  await w.save();
+  await w.save();
+  await w.go(3);
+  expect(w.state()).toMatchObject({
+    hold: expect.stringContaining("Unconfirmed outcome"),
+    pending: [{ text: w.text }, { text: w.text }],
+    done: [],
+  });
+  expect(w.sends).toHaveLength(1);
 });

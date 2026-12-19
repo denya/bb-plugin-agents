@@ -480,6 +480,37 @@ export function defer(c: CaseState, now: number, reset?: number) {
   c.due = reset ?? now + c.delay;
   c.tried = [];
 }
+/**
+ * AGT-585: one run may tell several events in the same words. The thread has read `told`, so
+ * the run's other updates with these words are delivered too: one with nothing owed is done,
+ * one with steps still owed asks for those alone.
+ */
+function settleSameText(c: CaseState, j: Journal, told: Fact) {
+  const words = told.original ?? told.text;
+  c.pending = c.pending.filter((f) => {
+    if (
+      f === told ||
+      isResume(f) ||
+      f.text !== words ||
+      f.slug !== told.slug ||
+      f.sender !== told.sender ||
+      f.source !== told.source
+    )
+      return true;
+    const missing = f.steps?.filter((id) => owed(j, id)) ?? [];
+    if (!missing.length) {
+      c.done.push(f.id);
+      return false;
+    }
+    askForSteps(f, missing);
+    return true;
+  });
+}
+function askForSteps(f: Fact, missing: string[]) {
+  f.steps = missing;
+  f.original ??= f.text;
+  f.text = RESUME_TEXT;
+}
 /** A turn ended with steps still owed: the next send asks for them alone. */
 export function resumeLater(c: CaseState, j: Journal, now: number) {
   const fact = c.pending[0];
@@ -488,9 +519,8 @@ export function resumeLater(c: CaseState, j: Journal, now: number) {
   if (c.flight && j.claims[c.flight.dest.account] === c.flight.key)
     delete j.claims[c.flight.dest.account];
   delete c.flight;
-  fact.steps = missing;
-  fact.original ??= fact.text;
-  fact.text = RESUME_TEXT;
+  askForSteps(fact, missing);
+  settleSameText(c, j, fact);
   c.due = Math.max(
     now + 20000,
     Math.min(...missing.map((id) => j.steps?.[id]?.due ?? now + retryMs)),
@@ -522,7 +552,7 @@ export function settle(
     c.tried.push(keyFor(flight.dest.provider, flight.dest.model));
   } else if (result === "done") {
     c.done.push(flight.fact);
-    c.pending.shift();
+    settleSameText(c, j, c.pending.shift()!);
     c.delay = 0;
     c.tried = [];
   } else c.hold = "Unconfirmed outcome. Check the case before retrying.";
