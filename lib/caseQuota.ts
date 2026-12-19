@@ -86,7 +86,7 @@ export function measurement(
 }
 
 const method = "provider-usage.v1.listResources";
-export async function resource(rt: Runtime, hostId: string, provider: string) {
+export async function lookupResource(rt: Runtime, hostId: string, provider: string) {
   const handlers = await rt.sdk.plugins.experimental_discoverRpc({ method });
   const sources = handlers.filter(
     (h) => h.pluginId === provider || h.pluginId === `provider-${provider}`,
@@ -114,7 +114,9 @@ export async function resource(rt: Runtime, hostId: string, provider: string) {
       outputSchema: report,
     });
     key = raw.accountKey ?? raw.usage.accountKey;
-    if (!key || (raw.usage.accountKey && raw.usage.accountKey !== key)) return null;
+    if (key == null && raw.usage.accountKey == null) return { anonymous: raw };
+    if (!key) return null;
+    if (raw.usage.accountKey && raw.usage.accountKey !== key) return null;
   }
   return {
     pluginId,
@@ -124,6 +126,22 @@ export async function resource(rt: Runtime, hostId: string, provider: string) {
     listed: !!res.accountKey,
   };
 }
+export async function resource(rt: Runtime, hostId: string, provider: string) {
+  const res = await lookupResource(rt, hostId, provider);
+  return res && !res.anonymous ? res : null;
+}
+
+// Anonymous readings can guide a first start, never account reservations or recovery.
+export function anonymousAvailability(raw: Reading, provider: string, model: string) {
+  if (provider === "antigravity-plus" && model === "gemini-4-neon") {
+    // The adapter puts the group in the window id and leaves model null.
+    const windows = raw.usage.windows?.filter((w) => !/^\d+:(Claude\/GPT|Argon)\b/i.test(w.id));
+    raw = { ...raw, usage: { ...raw.usage, windows } };
+  }
+  const q = measurement(raw, "", provider, model, Date.now());
+  return !q ? "unknown" : q.blocked ? "limit" : "free";
+}
+
 export type Resource = NonNullable<Awaited<ReturnType<typeof resource>>>;
 export async function readQuota(
   rt: Runtime,

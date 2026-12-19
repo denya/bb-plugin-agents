@@ -1293,10 +1293,17 @@ test("queued fallback waits for confirmation, then reports only one continuation
   rt.dispose();
 });
 
-test("worker resolves a host account from getResource and rejects changed identity", async () => {
+test("worker rejects changed identity but accepts anonymous Opus and Neon within quota", async () => {
   const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
   rt.settings.fallbackChain = task.provider + "/" + task.model;
   let changed = false;
+  let key: string | null = "current";
+  const week = {
+    id: "week",
+    usedPercent: 44,
+    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+  };
+  const windows: { id: string; usedPercent: number; resetsAt: string | null }[] = [week];
   Object.assign(rt.sdk, {
     plugins: {
       experimental_discoverRpc: async () => [{ pluginId: "provider-" + task.provider }],
@@ -1313,17 +1320,11 @@ test("worker resolves a host account from getResource and rejects changed identi
               ],
             }
           : {
-              accountKey: changed && !input.refresh ? "other" : "current",
+              accountKey: changed && !input.refresh ? "other" : key,
               observedAt: Date.now(),
               usage: {
                 status: "ok",
-                windows: [
-                  {
-                    id: "week",
-                    usedPercent: 44,
-                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
-                  },
-                ],
+                windows,
               },
             },
     },
@@ -1331,5 +1332,22 @@ test("worker resolves a host account from getResource and rejects changed identi
   expect(await rt.avoidBookedModel(task)).toBeNull();
   changed = true;
   expect(await rt.avoidBookedModel(task)).toContain("no confirmed available account");
+
+  changed = false;
+  key = null;
+  task.threadId = null;
+  task.state = "queued";
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  week.id = "0:Gemini 5h";
+  const other = { id: "1:Claude/GPT 5h", usedPercent: 0, resetsAt: null };
+  windows.push(other);
+  task.provider = "antigravity-plus";
+  task.model = "gemini-4-neon";
+  rt.settings.fallbackChain = `${task.provider}/${task.model}`;
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  other.usedPercent = 100;
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  week.usedPercent = 100;
+  expect(await rt.avoidBookedModel(task)).toContain("at its limit");
   rt.dispose();
 });

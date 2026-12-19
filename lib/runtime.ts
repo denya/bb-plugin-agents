@@ -35,7 +35,7 @@ import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
 import { attachCase, caseMark } from "./caseFollow.ts";
-import { observe, resource, timed } from "./caseQuota.ts";
+import { anonymousAvailability, lookupResource, observe, resource, timed } from "./caseQuota.ts";
 import { caseProblem, mayResume, outstanding, unverifiedLine } from "./caseSteps.ts";
 import {
   type ChainStep,
@@ -6252,13 +6252,17 @@ export class Runtime {
     provider: string,
     model: string,
     book: LimitBook,
-    configured = true,
+    primary?: { configured: boolean },
   ) {
     if (isBooked(book, provider, model)) return "limit";
     const host = task.hostId ?? this.primaryHostId;
     if (!host || !this.sdk.plugins?.experimental_discoverRpc) return "unmetered";
-    const res = await timed(resource(this, host, provider)).catch(() => null);
-    if (!res) return configured ? "unknown" : "unmetered";
+    const res = await timed(lookupResource(this, host, provider)).catch(() => null);
+    if (!res) return primary?.configured === false ? "unmetered" : "unknown";
+    if (res.anonymous) {
+      if (!primary || task.attempts?.some((a) => a.revision === task.revision)) return "unknown";
+      return anonymousAvailability(res.anonymous, provider, model);
+    }
     const reading = await observe(this, res, model, true).catch(() => null);
     if (reading && "reset" in reading && reading.reset) return "limit";
     if (!reading?.q) return "unknown";
@@ -6273,7 +6277,9 @@ export class Runtime {
       row.some((l) => l.provider === task.provider && (!l.model || l.model === task.model)),
     );
 
-    const status = await this.workerAvailability(task, task.provider, task.model, book, configured);
+    const status = await this.workerAvailability(task, task.provider, task.model, book, {
+      configured,
+    });
     if (status === "free" || status === "unmetered") {
       if (task.recoveryNote?.endsWith("No eligible fallback is available."))
         task.recoveryNote = null;
