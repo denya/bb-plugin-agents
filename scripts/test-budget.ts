@@ -203,7 +203,9 @@ import { testPlan } from "./test-area.ts";
 // unknown turn, and non-card questions.
 // AGT-589: +2 covering structured provider errors / streamed INVALID_ARGUMENT (code 400) notices
 // never promoted to completed or details, and one-time freshDesk recovery with Retry fallback.
-const TEST_CEILING = 2247;
+// AGT-590: +2 covering explicit sectionId when detaching parentThreadId: null under BB PATCH rule
+// (section + keep in matterPlacement, and replaced worker with place + front-desk parentThreadId).
+const TEST_CEILING = 2249;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

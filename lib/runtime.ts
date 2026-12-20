@@ -7280,11 +7280,12 @@ export class Runtime {
       if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id, accessPlan);
       // AGT-406: the worker's turns never push by themselves; Agents does.
       void quietThread(this, thread.id, "worker");
-      // AGT-467: started under the chat (so it gets the chat's folder), then moved
-      // out to where the user had put the thread it replaces.
+      // AGT-467 / AGT-590: started under the chat (so it gets the chat's folder),
+      // then moved out to where the user had put the thread it replaces; pass
+      // sectionId explicitly so clearing parentThreadId never wipes it to the parent's null.
       if (place && fd.threadId)
         await this.sdk.threads
-          .update({ threadId: thread.id, parentThreadId: null })
+          .update({ threadId: thread.id, parentThreadId: null, sectionId: place.sectionId })
           .catch((e) => this.bb.log.warn(`keep moved worker's place: ${errMessage(e)}`));
       if (!place && !task.section && this.settings.showWorkerThreads)
         await rememberRevealed(this, thread.id, !!fd.threadId).catch((e) =>

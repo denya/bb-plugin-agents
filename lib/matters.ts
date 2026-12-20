@@ -133,16 +133,21 @@ async function matterPlacement(
   task: Task,
   thread: { sectionId: string | null },
   mode: "keep" | "successor" | undefined,
-): Promise<{ sectionId?: string | null }> {
+): Promise<{ sectionId: string | null }> {
   const m = task.matter;
   const old = mode === "successor" ? m?.prev?.at(-1) : undefined;
   const previous = old ? await rt.sdk.threads.get({ threadId: old }).catch(() => null) : null;
   // The plugin hid the old thread when it replaced it; out from under the chat
   // it was shown, so its place, "Threads" (no section) included, carries over.
   if (previous && !previous.parentThreadId) return { sectionId: previous.sectionId ?? null };
-  if (thread.sectionId) return {};
+  // AGT-590: always return sectionId explicitly because showMatterThread clears
+  // parentThreadId: null; omitting sectionId lets BB overwrite it with the
+  // parent's sectionId (null for hidden front-desk threads).
+  if (thread.sectionId) return { sectionId: thread.sectionId };
+  if (m?.shown && mode === "keep") return { sectionId: null };
+  if (task.section) return { sectionId: task.section.id };
   const name = matterSectionName(rt, slug);
-  if (!name || (m?.shown && mode === "keep")) return {};
+  if (!name) return { sectionId: null };
   return { sectionId: (await ensureSidebarSection(rt.sdk, name)).id };
 }
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { rpcContract } from "../contract.ts";
 import { workUserSource } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick, waitFor } from "./fakes.ts";
-import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
+import { backfillMatterSections, findMatter, matterKey, showMatterThread } from "./matters.ts";
 import { setMatterArchived, startTask, tellTask } from "./tasks.ts";
 import { applyTidy, planTidy, undoTidy } from "./tidyThreads.ts";
 import type { Task } from "./types.ts";
@@ -1385,4 +1385,130 @@ test("AGT-557: tidy-threads hides only what a second message showed, and its fil
   expect(await undoTidy(rt, file, new Set())).toEqual({ shown: 1, failed: [] });
   expect([...at]).toEqual(before);
   expect(m?.shown).toBe(true);
+});
+
+test("AGT-590: agents_task_start with section + keep preserves sectionId when detaching from hidden front desk under BB PATCH rule", async () => {
+  type FakeThread = {
+    id: string;
+    status: string;
+    parentThreadId: string | null;
+    visibility: string;
+    sectionId: string | null;
+    title?: string;
+  };
+  const threads = new Map<string, FakeThread>([
+    [
+      "thr_desk",
+      {
+        id: "thr_desk",
+        status: "idle",
+        parentThreadId: null,
+        visibility: "hidden",
+        sectionId: null,
+      },
+    ],
+  ]);
+  const updates: Array<Record<string, unknown>> = [];
+  let seq = 0;
+  const { rt, store } = await fakeRuntime(
+    {
+      spawn: async (args: Record<string, unknown>) => {
+        const id = `thr_w${++seq}`;
+        threads.set(id, {
+          id,
+          status: "active",
+          parentThreadId: (args.parentThreadId as string | null | undefined) ?? null,
+          visibility: (args.visibility as string | undefined) ?? "hidden",
+          sectionId: (args.sectionId as string | null | undefined) ?? null,
+          title: args.title as string | undefined,
+        });
+        return { id };
+      },
+      get: async ({ threadId }: { threadId: string }) =>
+        threads.get(threadId) ?? {
+          id: threadId,
+          status: "idle",
+          parentThreadId: null,
+          visibility: "hidden",
+          sectionId: null,
+        },
+      update: async (args: Record<string, unknown>) => {
+        updates.push(args);
+        const cur = threads.get(args.threadId as string);
+        if (cur) {
+          if (args.sectionId !== undefined) {
+            cur.sectionId = args.sectionId as string | null;
+          } else if (args.parentThreadId === null && cur.parentThreadId !== null) {
+            cur.sectionId = threads.get(cur.parentThreadId)?.sectionId ?? null;
+          }
+          if (args.parentThreadId !== undefined)
+            cur.parentThreadId = args.parentThreadId as string | null;
+          if (args.visibility !== undefined) cur.visibility = args.visibility as string;
+          if (args.title !== undefined) cur.title = args.title as string;
+        }
+        return {};
+      },
+      send: async () => ({}),
+    },
+    {
+      ...catalog,
+      threadSections: {
+        list: async () => [
+          { id: "sec_agents", name: "Agents" },
+          { id: "sec_wip", name: "Cases WIP" },
+        ],
+      },
+    },
+  );
+  const rec = store.require("s");
+  rec.agent.frontDesk.threadId = "thr_desk";
+  await userTurn(rt, "Start a case in Cases WIP");
+  const started = await startTask(
+    rt,
+    "s",
+    start("Client Case", {
+      section: "Cases WIP",
+      keep: "client case — one client, one thread",
+      separate: true,
+    }),
+  );
+  const task = rec.tasks.tasks.find((t) => t.ref === started.ref) as Task;
+  expect(task.threadId).toBe("thr_w1");
+  expect(threads.get("thr_w1")).toMatchObject({
+    parentThreadId: null,
+    visibility: "visible",
+    sectionId: "sec_wip",
+  });
+  expect(updates.at(-1)).toMatchObject({
+    threadId: "thr_w1",
+    parentThreadId: null,
+    visibility: "visible",
+    sectionId: "sec_wip",
+  });
+
+  // Also verify fallback to task.section.id when thread.sectionId is null.
+  threads.set("thr_unsectioned", {
+    id: "thr_unsectioned",
+    status: "idle",
+    parentThreadId: "thr_desk",
+    visibility: "hidden",
+    sectionId: null,
+  });
+  const t2 = unnamed(99);
+  t2.threadId = "thr_unsectioned";
+  t2.section = { id: "sec_wip", name: "Cases WIP" };
+  t2.matter = {
+    key: "case two",
+    title: "Case Two",
+    uses: 1,
+    lastUseAt: ago(0),
+    keep: "keep in section",
+  };
+  rec.tasks.tasks.push(t2);
+  await showMatterThread(rt, "s", t2);
+  expect(threads.get("thr_unsectioned")).toMatchObject({
+    parentThreadId: null,
+    visibility: "visible",
+    sectionId: "sec_wip",
+  });
 });

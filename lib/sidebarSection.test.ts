@@ -199,7 +199,104 @@ test("AGT-467: a new worker thread for the same work takes the place the user ga
   expect(spawns[0]?.sectionId).toBeNull();
   expect(task.placeFrom).toBeNull();
   expect(spawns[0]?.parentThreadId).toBe("thr_desk");
-  expect(updates).toContainEqual({ threadId: "thr_w1", parentThreadId: null });
+  expect(updates).toContainEqual({ threadId: "thr_w1", parentThreadId: null, sectionId: null });
+});
+
+test("AGT-590: replaced worker with place keeps sectionId when detaching from front desk under BB PATCH rule", async () => {
+  type FakeThread = {
+    id: string;
+    status: string;
+    parentThreadId: string | null;
+    visibility: string;
+    sectionId: string | null;
+  };
+  const threads = new Map<string, FakeThread>([
+    [
+      "thr_desk",
+      {
+        id: "thr_desk",
+        status: "idle",
+        parentThreadId: null,
+        visibility: "hidden",
+        sectionId: null,
+      },
+    ],
+    [
+      "thr_old",
+      {
+        id: "thr_old",
+        status: "idle",
+        parentThreadId: null,
+        visibility: "visible",
+        sectionId: "sec_beta000002",
+      },
+    ],
+  ]);
+  const updates: Array<Record<string, unknown>> = [];
+  let seq = 0;
+  const { rt } = await fakeRuntime(
+    {
+      spawn: async (args: Record<string, unknown>) => {
+        const id = `thr_w${++seq}`;
+        threads.set(id, {
+          id,
+          status: "active",
+          parentThreadId: (args.parentThreadId as string | null | undefined) ?? null,
+          visibility: (args.visibility as string | undefined) ?? "hidden",
+          sectionId: (args.sectionId as string | null | undefined) ?? null,
+        });
+        return { id };
+      },
+      list: async () => [],
+      get: async ({ threadId }: { threadId: string }) =>
+        threads.get(threadId) ?? {
+          id: threadId,
+          status: "idle",
+          parentThreadId: null,
+          visibility: "hidden",
+          sectionId: null,
+        },
+      update: async (args: Record<string, unknown>) => {
+        updates.push(args);
+        const cur = threads.get(args.threadId as string);
+        if (cur) {
+          if (args.sectionId !== undefined) {
+            cur.sectionId = args.sectionId as string | null;
+          } else if (args.parentThreadId === null && cur.parentThreadId !== null) {
+            cur.sectionId = threads.get(cur.parentThreadId)?.sectionId ?? null;
+          }
+          if (args.parentThreadId !== undefined)
+            cur.parentThreadId = args.parentThreadId as string | null;
+          if (args.visibility !== undefined) cur.visibility = args.visibility as string;
+        }
+        return {};
+      },
+      send: async () => ({}),
+    },
+    { ...models, threadSections },
+  );
+  rt.store.require("s").agent.frontDesk.threadId = "thr_desk";
+  const { ref } = await startTask(rt, "s", brief);
+  const task = rt.store.task("s", ref);
+  if (!task) throw new Error("no task");
+  task.placeFrom = "thr_old";
+  task.threadId = null;
+  task.state = "queued";
+  updates.length = 0;
+  await rt.spawnWorker("s", task, true);
+  const spawnedId = rt.store.task("s", ref)?.threadId;
+  expect(spawnedId).toBeTruthy();
+  const spawned = threads.get(spawnedId as string);
+  expect(spawned).toMatchObject({
+    parentThreadId: null,
+    visibility: "visible",
+    sectionId: "sec_beta000002",
+  });
+  expect(updates).toContainEqual({
+    threadId: spawnedId,
+    parentThreadId: null,
+    sectionId: "sec_beta000002",
+  });
 });
 
 test("AGT-467: a replaced agent chat the user put in a section starts there, not hidden", async () => {
