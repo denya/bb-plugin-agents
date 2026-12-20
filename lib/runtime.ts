@@ -3819,9 +3819,9 @@ export class Runtime {
       }
     } else if (o.status === "failed") {
       const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-      const dead = deadSession(o.error);
+      const dead = deadSession(o.error, o.errorCategory);
       if (dead && (await this.freshDesk(slug, threadId, o, turnKey ?? null, dead))) {
-        // A fresh session answers instead (AGT-260).
+        // A fresh session answers instead (AGT-260 / AGT-589).
       } else if (await this.deskFailover(slug, threadId, o, turnKey ?? null)) {
         return;
       } else {
@@ -3892,19 +3892,20 @@ export class Runtime {
   }
 
   /**
-   * AGT-260: the desk's session is gone (the provider has no such conversation,
-   * typically after a first turn that failed before the user signed in). Every
-   * later message would fail the same way, so the user's message goes once to
-   * a fresh session. "login" is left to the user's Retry after signing in.
+   * AGT-260 / AGT-589: the desk's session cannot continue — either the provider
+   * lost it ("gone") or rejected the request with 400 / INVALID_ARGUMENT
+   * ("bad-request", e.g. after switching models on an existing session). The
+   * user's message goes once to a fresh session (guarded by `fd.freshKey`).
+   * "login" is left to the user's Retry after signing in.
    */
   private async freshDesk(
     slug: string,
     threadId: string,
     o: TurnOutcome,
     turnKey: string | null,
-    dead: "login" | "gone",
+    dead: "login" | "gone" | "bad-request",
   ): Promise<boolean> {
-    if (dead !== "gone" || !turnKey || turnKey.startsWith("wake:")) return false;
+    if (dead === "login" || !turnKey || turnKey.startsWith("wake:")) return false;
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.freshKey === turnKey) return false;
     const entry = this.store.entry(slug, turnKey);
@@ -3916,10 +3917,15 @@ export class Runtime {
     await this.append(slug, {
       kind: "notice",
       level: "info",
-      text: "The agent's session was lost; it starts a new one and answers your message.",
+      text:
+        dead === "bad-request"
+          ? "The agent's session rejected the request; it starts a new one and answers your message."
+          : "The agent's session was lost; it starts a new one and answers your message.",
       eventKey: `${threadId}:${o.turnId}:fresh`,
     });
-    this.bb.log.warn(`front desk of ${slug}: session gone, starting a fresh one`);
+    this.bb.log.warn(
+      `front desk of ${slug}: ${dead === "bad-request" ? "bad-request" : "session gone"}, starting a fresh one`,
+    );
     this.timers.after(0, () =>
       this.queue(slug, async () => {
         const live = this.store.entry(slug, turnKey);

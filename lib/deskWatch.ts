@@ -87,12 +87,17 @@ export function deskProblemText(p: DeskProblem): string {
 }
 
 /**
- * AGT-260: a desk turn that failed because its session cannot go on. "login":
- * the provider is not signed in (the session never started, so a retry of it
- * fails as "gone" after the user signs in). "gone": the provider has no such
- * session any more. Both need a fresh session, not a retry of the old one.
+ * AGT-260 / AGT-589: a desk turn that failed because its session cannot go on.
+ * "login": the provider is not signed in (the session never started, so a retry
+ * of it fails as "gone" after the user signs in). "gone": the provider has no
+ * such session any more. "bad-request": the provider rejected the session state
+ * with 400 / INVALID_ARGUMENT (e.g. after switching models on an existing
+ * session). All three need a fresh session, not a retry of the old one.
  */
-export function deadSession(error: string | null | undefined): "login" | "gone" | null {
+export function deadSession(
+  error: string | null | undefined,
+  errorCategory?: string | null,
+): "login" | "gone" | "bad-request" | null {
   const e = error ?? "";
   if (/no conversation found with session id/i.test(e)) return "gone";
   if (
@@ -101,5 +106,10 @@ export function deadSession(error: string | null | undefined): "login" | "gone" 
     )
   )
     return "login";
+  if (
+    (errorCategory ?? "").toLowerCase() === "bad-request" ||
+    /\bINVALID_ARGUMENT\b.*\b400\b|\b400\b.*\bINVALID_ARGUMENT\b/i.test(e)
+  )
+    return "bad-request";
   return null;
 }

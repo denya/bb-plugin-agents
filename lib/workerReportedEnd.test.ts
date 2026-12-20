@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import { reportedEnd } from "./reportedEnd.ts";
+import { answeredEnd, markWritten, reportedEnd, writtenEnd } from "./reportedEnd.ts";
 import { type EventRowLike, reduceTurns, type TurnOutcome } from "./turns.ts";
 import type { Task } from "./types.ts";
 
@@ -91,4 +91,69 @@ test("a turn that broke off, a limit and an unmarked or older report stay failur
   // And the failed end is told as before.
   const { task } = await end(turn(interim, echo("boom")));
   expect(task.state).toBe("failed");
+});
+
+test("AGT-589: structured provider errors and streamed notices are never promoted or copied into details", async () => {
+  const errText = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const categories = [
+    "authentication",
+    "bad-request",
+    "insufficient-credits",
+    "network",
+    "overloaded",
+    "rate-limit",
+    "server-error",
+    "timeout",
+    "unauthorized",
+    "unknown",
+  ];
+  for (const category of categories) {
+    const o: TurnOutcome = {
+      ...turn([item("agentMessage", "Some text")], {
+        message: "Some text",
+        errorInfo: { category },
+      }),
+      written: true,
+    };
+    expect(writtenEnd(o)).toBeNull();
+    expect(answeredEnd(o).status).toBe("failed");
+    expect(reportedEnd({ revision: 2, cliEnvelope: DONE }, o).status).toBe("failed");
+  }
+
+  // Even without errorCategory, streamed antigravity-plus notices with item/started stay failed.
+  for (const notice of [
+    `\n${errText}\n`,
+    "⚠️ INTERNAL (code: 500): backend failed",
+    "⚠ failed to construct executor: missing credentials",
+  ]) {
+    const rows = [
+      { type: "turn/started", data: {} },
+      { type: "item/started", data: { item: { id: "msg_1", type: "agentMessage" } } },
+      {
+        type: "item/completed",
+        data: { item: { id: "msg_1", type: "agentMessage", text: notice } },
+      },
+      { type: "turn/completed", data: { status: "failed", error: { message: notice.trim() } } },
+    ].map((r, i) => ({ seq: i + 1, scope: { kind: "turn", turnId: "turn_1" }, ...r }));
+    const outcomes = reduceTurns(rows as EventRowLike[]);
+    await markWritten(
+      outcomes,
+      async () => rows.filter((r) => r.type === "item/started") as EventRowLike[],
+    );
+    const o = outcomes[0] as TurnOutcome;
+    expect(o.written).toBe(true);
+    expect(writtenEnd(o)).toBeNull();
+    expect(answeredEnd(o).status).toBe("failed");
+    expect(reportedEnd({ revision: 2, cliEnvelope: DONE }, o).status).toBe("failed");
+  }
+
+  // Preserved AGT-576 behavior: a real model answer followed by a late unstructured error still completes.
+  const realAnswer = "Here is the complete answer you asked for.";
+  const okOutcome: TurnOutcome = {
+    ...turn([item("agentMessage", realAnswer)], echo(realAnswer)),
+    written: true,
+  };
+  expect(writtenEnd(okOutcome)).toBe(realAnswer);
+  expect(answeredEnd(okOutcome).status).toBe("completed");
+  expect(answeredEnd(okOutcome).text).toBe(realAnswer);
 });

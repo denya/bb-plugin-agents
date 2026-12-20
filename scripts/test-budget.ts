@@ -201,7 +201,9 @@ import { testPlan } from "./test-area.ts";
 // scheduled routine auto-approval vs external probes, bound-probe routines, event triggers,
 // missing run/routine records, fromRoutine, taint/startOrigin, cross-wake, inter-agent, bans,
 // unknown turn, and non-card questions.
-const TEST_CEILING = 2245;
+// AGT-589: +2 covering structured provider errors / streamed INVALID_ARGUMENT (code 400) notices
+// never promoted to completed or details, and one-time freshDesk recovery with Retry fallback.
+const TEST_CEILING = 2247;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

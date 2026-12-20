@@ -6,9 +6,32 @@ import { takeBlocked } from "./blocked.ts";
 import { type EventRowLike, parseEnvelope, type TurnOutcome } from "./turns.ts";
 import type { Task } from "./types.ts";
 
-const STRUCTURED = new Set(["authentication", "insufficient-credits", "rate-limit"]);
+const STRUCTURED = new Set([
+  "authentication",
+  "bad-request",
+  "insufficient-credits",
+  "network",
+  "overloaded",
+  "rate-limit",
+  "server-error",
+  "timeout",
+  "unauthorized",
+  "unknown",
+]);
 /** Only when the events could not be read: a text longer than this is no provider's notice. */
 const NOTICE_CHARS = 300;
+
+/**
+ * AGT-589: some providers (e.g. antigravity-plus) stream their own error notices
+ * through `item/started` + `item/agentMessage/delta` + `item/completed`, so
+ * `markWritten` alone cannot tell them apart from model text.
+ */
+function isProviderNotice(text: string): boolean {
+  return (
+    /^⚠\uFE0F?\s*[A-Z][A-Z0-9_]+\s*\(\s*code\s*:?\s*\d{3}\s*\)/.test(text) ||
+    /^⚠\uFE0F?\s*failed to construct executor:/i.test(text)
+  );
+}
 
 /**
  * Marks the failed turns whose last message the model wrote itself. A provider puts
@@ -31,8 +54,10 @@ export async function markWritten(
 function lastWords(o: TurnOutcome): string | null {
   const text = o.lastText?.trim();
   if (o.status !== "failed" || !text || !o.endedOnText) return null;
-  // A limit or an expired sign-in keeps its own recovery.
-  return o.blocked || STRUCTURED.has(o.errorCategory ?? "") ? null : text;
+  // A structured provider error or streamed provider notice keeps its own recovery.
+  if (o.blocked || STRUCTURED.has((o.errorCategory ?? "").toLowerCase()) || isProviderNotice(text))
+    return null;
+  return text;
 }
 
 /** Those last words when they are the writer's own, not the provider's notice. */

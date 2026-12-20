@@ -243,7 +243,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           seq: row.seq,
           ...ran,
           ...usage,
-          errorCategory: turn.category,
+          errorCategory: category,
           lastText: turn.text,
           ...(turn.endedOnText ? { endedOnText: true } : {}),
           ...(turn.lastItem ? { lastItem: turn.lastItem } : {}),

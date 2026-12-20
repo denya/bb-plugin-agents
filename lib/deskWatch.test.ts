@@ -12,6 +12,8 @@ import {
   diagnoseDesk,
 } from "./deskWatch.ts";
 import { fakeRuntime, userTurn, waitFor } from "./fakes.ts";
+import { markWritten } from "./reportedEnd.ts";
+import { type EventRowLike, reduceTurns, type TurnOutcome } from "./turns.ts";
 import type { NoticeEntry } from "./types.ts";
 
 const now = 10_000_000_000;
@@ -137,6 +139,11 @@ test("dead sessions found in the clean-install run (02.12) are classified", () =
   expect(deadSession("Not logged in · Please run /login")).toBe("login");
   expect(deadSession("401 Failed to authenticate")).toBe("login");
   expect(deadSession("No conversation found with session ID: 1234")).toBe("gone");
+  expect(deadSession("⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.")).toBe(
+    "bad-request",
+  );
+  expect(deadSession("Some other message", "bad-request")).toBe("bad-request");
+  expect(deadSession("401 Failed to authenticate", "bad-request")).toBe("login");
   expect(deadSession("Rate limit reached")).toBeNull();
   expect(deadSession(null)).toBeNull();
 });
@@ -209,6 +216,113 @@ test("clean install: a lost session is replaced once and the message answered by
   expect(err).toHaveLength(1);
   expect(err[0]?.deskStuck).toBe(true);
   expect(spawned).toHaveLength(1);
+  rt.dispose();
+});
+
+test("AGT-589: streamed antigravity-plus INVALID_ARGUMENT 400 is not posted as an answer, auto-recovers once, then shows Retry without details", async () => {
+  const stopped: string[] = [];
+  const spawned: unknown[] = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        archivedAt: null,
+        deletedAt: null,
+        queuedMessageCount: 0,
+      }),
+      stop: async ({ threadId }: { threadId: string }) => {
+        stopped.push(threadId);
+      },
+      spawn: async (input: unknown) => {
+        spawned.push(input);
+        return { id: `thr_fresh${spawned.length}` };
+      },
+      queuedMessages: { list: async () => [] },
+      events: { list: async () => [] },
+    },
+    {
+      providers: {
+        list: async () => [{ id: "antigravity-plus", available: true, capabilities: null }],
+        models: async () => ({ models: [] }),
+      },
+    },
+  );
+  const errMsg = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const buildFailedOutcome = async (turnId: string, baseSeq: number): Promise<TurnOutcome> => {
+    const rows = [
+      { type: "turn/started", data: {} },
+      { type: "item/started", data: { item: { id: `${turnId}_msg`, type: "agentMessage" } } },
+      {
+        type: "item/agentMessage/delta",
+        data: { itemId: `${turnId}_msg`, delta: `\n${errMsg}\n` },
+      },
+      {
+        type: "item/completed",
+        data: { item: { id: `${turnId}_msg`, type: "agentMessage", text: `\n${errMsg}\n` } },
+      },
+      {
+        type: "provider/error",
+        data: {
+          message: errMsg,
+          errorInfo: {
+            category: "bad-request",
+            providerCode: "invalid_argument",
+            httpStatusCode: 400,
+          },
+        },
+      },
+      { type: "turn/completed", data: { status: "failed", error: { message: errMsg } } },
+    ].map((r, i) => ({ seq: baseSeq + i, scope: { kind: "turn", turnId }, ...r }));
+    const outcomes = reduceTurns(rows as EventRowLike[]);
+    await markWritten(
+      outcomes,
+      async () => rows.filter((r) => r.type === "item/started") as EventRowLike[],
+    );
+    return outcomes[0] as TurnOutcome;
+  };
+
+  const id = await userTurn(store, "s", "Check the status");
+  const first = await buildFailedOutcome("turn_1", 10);
+  expect(first.written).toBe(true);
+  expect(first.errorCategory).toBe("bad-request");
+
+  await store.run("s", () =>
+    deskOutcome(rt)("s", "thr_fd", first, { solicited: true, mixed: false, turnEntryId: id }),
+  );
+  await waitFor(() => stopped.length >= 1 && spawned.length >= 1);
+  expect(stopped).toEqual(["thr_fd"]);
+  expect(spawned).toHaveLength(1);
+  // Never posted as a normal agent reply.
+  expect(store.view("s").some((e) => e.kind === "agent")).toBe(false);
+  // No error notice yet; info notice explains the fresh session recovery.
+  expect(store.view("s").some((e) => e.kind === "notice" && e.level === "error")).toBe(false);
+  expect(
+    store
+      .view("s")
+      .some(
+        (e) =>
+          e.kind === "notice" &&
+          e.level === "info" &&
+          e.text.includes("starts a new one and answers your message"),
+      ),
+  ).toBe(true);
+
+  // If the fresh session also fails the same way, do not loop: show an error notice with Retry and no details.
+  const second = await buildFailedOutcome("turn_2", 20);
+  await store.run("s", () =>
+    deskOutcome(rt)("s", "thr_fresh1", second, { solicited: true, mixed: false, turnEntryId: id }),
+  );
+  expect(spawned).toHaveLength(1);
+  expect(store.view("s").some((e) => e.kind === "agent")).toBe(false);
+  const errs = store
+    .view("s")
+    .filter((e): e is NoticeEntry => e.kind === "notice" && e.level === "error");
+  expect(errs).toHaveLength(1);
+  expect(errs[0]?.action).toBe("retry-front-desk");
+  expect(errs[0]?.retryEntry).toBe(id);
+  expect(errs[0]?.deskStuck).toBe(true);
+  expect(errs[0]?.details).toBeUndefined();
   rt.dispose();
 });
 
