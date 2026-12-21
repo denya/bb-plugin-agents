@@ -1248,3 +1248,165 @@ test("AGT-561: a draft is not a check: an unusable nested draft stays owed", asy
     expect(out.state).toBe("prepared");
   }
 });
+
+test("AGT-592: parked case-step worker unparks immediately when outstanding becomes empty without unverifiedLine", async () => {
+  const start = new Date("2026-12-21T12:00:00Z");
+  setSystemTime(start);
+  const w = await setup();
+  const id = await w.register("validate");
+  const sent: unknown[] = [];
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ input }: { input: unknown[] }) => {
+      sent.push(input);
+      return { delivery: "started" };
+    },
+  });
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("running");
+  expect(w.t.recovery?.cause).toBe("case-step");
+  // Confirming the last step triggers wakeCaseParked -> decideLimits without waiting for r.until or reconcile.
+  const out = await w.act({ id, phase: "run", evidence });
+  expect(out.state).toBe("confirmed");
+  await new Promise((r) => setTimeout(r, 20));
+  await w.rt.store.run("s", async () => {});
+  expect(w.t.state).toBe("done");
+  expect(w.t.recovery).toBeNull();
+  expect(w.t.result?.text).toContain("All other cases are done.");
+  expect(w.t.result?.text).not.toContain("Not checked");
+  expect(sent).toHaveLength(0);
+  w.rt.dispose();
+});
+
+test("AGT-592: confirming a case delivery via driveCase immediately unparks the waiting routine worker", async () => {
+  const start = new Date("2026-12-21T12:00:00Z");
+  setSystemTime(start);
+  const { driveCase } = await import("./caseDelivery.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  const targetRows: unknown[] = [];
+  const workerRows = () => [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "t1" } },
+    {
+      seq: 2,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "t1" },
+      data: { item: { type: "agentMessage", text: "STATUS: done\nAll other cases are done." } },
+    },
+    {
+      seq: 3,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "t1" },
+      data: { status: "completed" },
+    },
+  ];
+  Object.assign(w.rt.sdk.threads.events, {
+    list: async ({ threadId }: { threadId: string }) =>
+      threadId === "worker" ? workerRows() : targetRows,
+  });
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ threadId, input }: { threadId: string; input: unknown[] }) => {
+      if (threadId === "thr_target") {
+        const scope = { kind: "turn", turnId: "routed" };
+        targetRows.push(
+          {
+            seq: 1,
+            type: "client/turn/requested",
+            data: { originPluginId: "agents", input, requestId: "req" },
+          },
+          { seq: 2, type: "turn/started", scope },
+          {
+            seq: 3,
+            type: "item/completed",
+            scope,
+            data: { item: { type: "agentMessage", text: "Done" } },
+          },
+          { seq: 4, type: "turn/completed", scope, data: { status: "completed" } },
+        );
+      }
+      return { delivery: "queued", queuedMessage: { id: "q" } };
+    },
+  });
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("running");
+  expect(w.t.recovery?.cause).toBe("case-step");
+  await driveCase(w.rt, key);
+  await driveCase(w.rt, key);
+  expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(0);
+  await new Promise((r) => setTimeout(r, 20));
+  await w.rt.store.run("s", async () => {});
+  expect(w.t.state).toBe("done");
+  expect(w.t.recovery).toBeNull();
+  expect(w.t.result?.text).toContain("All other cases are done.");
+  w.rt.dispose();
+});
+
+test("AGT-592: case-step unpark resumes antigravity-plus worker with anonymous quota (accountKey: null)", async () => {
+  const start = new Date("2026-12-21T12:00:00Z");
+  setSystemTime(start);
+  const w = await setup();
+  w.t.hostId = "host_1";
+  w.t.provider = "antigravity-plus";
+  w.t.model = "gemini-4-neon";
+  let geminiUsed = 100;
+  const sent: string[] = [];
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ input }: { input: { text?: string }[] }) => {
+      sent.push(input.map((x) => x.text ?? "").join("\n"));
+      return { delivery: "started" };
+    },
+  });
+  Object.assign(w.rt.sdk.plugins, {
+    experimental_discoverRpc: async () => [{ pluginId: "antigravity-plus" }],
+    callRpc: async ({ method }: { method: string }) =>
+      method.endsWith("listResources")
+        ? {
+            resources: [
+              {
+                id: "host",
+                providerId: "antigravity-plus",
+                accountKey: null,
+                scope: { kind: "host", hostId: "host_1" },
+              },
+            ],
+          }
+        : {
+            accountKey: null,
+            observedAt: Date.now(),
+            usage: {
+              status: "ok",
+              windows: [
+                {
+                  id: "0:Gemini 5h",
+                  usedPercent: geminiUsed,
+                  resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                },
+                {
+                  id: "1:Claude/GPT 5h",
+                  usedPercent: 100,
+                  resetsAt: null,
+                },
+              ],
+            },
+          },
+  });
+  await w.register("draft");
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("running");
+  expect(w.t.recovery?.cause).toBe("case-step");
+  // When Gemini window is at 100%, worker stays parked.
+  const afterDue = Date.parse(w.t.recovery!.until!) + 1000;
+  setSystemTime(new Date(afterDue));
+  await w.rt.decideLimits("s", afterDue);
+  expect(w.t.recovery?.cause).toBe("case-step");
+  expect(sent).toHaveLength(0);
+  // When Gemini window is free (even with Claude/GPT at 100%), worker resumes.
+  geminiUsed = 15;
+  await w.rt.decideLimits("s", afterDue + 1000);
+  expect(w.t.recovery).toBeNull();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("Resume only these incomplete steps");
+  w.rt.dispose();
+});

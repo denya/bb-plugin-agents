@@ -553,10 +553,21 @@ export async function caseStep(
   data: unknown,
   invoke = runPrompt,
 ) {
+  const parsed = action.parse(data);
   for (;;) {
     const { again, ...out } = await stepOnce(rt, caller, t, data, invoke);
     // A draft needs a fresh reading of the chat for its next try: the caller comes back.
-    if (!again || action.parse(data).phase !== "run") return out;
+    if (!again || parsed.phase !== "run") {
+      if (
+        out.state === "confirmed" ||
+        out.state === "insufficient" ||
+        out.state === "unavailable"
+      ) {
+        const slug = transaction(rt.store.root, (j) => j.steps?.[parsed.id]?.slug);
+        if (slug) rt.wakeCaseParked(slug);
+      }
+      return out;
+    }
   }
 }
 

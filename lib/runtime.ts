@@ -5601,6 +5601,17 @@ export class Runtime {
     this.timers.after(this.limitDecideMs, () => this.queue(slug, () => this.decideLimits(slug)));
   }
 
+  /** AGT-592: wake parked case-step work as soon as a step or delivery settles. */
+  wakeCaseParked(slug: string): void {
+    if (this.disposed) return;
+    const rec = this.store.get(slug);
+    if (
+      !rec?.tasks.tasks.some((t) => t.recovery?.step === "park" && t.recovery.cause === "case-step")
+    )
+      return;
+    this.timers.after(0, () => this.queue(slug, () => this.decideLimits(slug)));
+  }
+
   /**
    * Limits whose wait for provider-retry is over: if its retry already runs
    * the work stays; else the chain is walked (B-147). Also run by the
@@ -6008,12 +6019,11 @@ export class Runtime {
       return;
     }
     if (!r.until) return;
-    // AGT-561: the last open step ended without a receipt: nothing is left to wait for.
+    // AGT-561 / AGT-592: nothing is left to wait for (all steps/deliveries confirmed or ended).
     const over =
       r.cause === "case-step" &&
       task.caseWait?.cursor !== undefined &&
-      !outstanding(this, slug, task).length &&
-      !!unverifiedLine(this, slug, task);
+      !outstanding(this, slug, task).length;
     if (!over && now < Date.parse(r.until)) return;
     if (
       r.cause === "case-step" &&
@@ -6044,17 +6054,14 @@ export class Runtime {
         thread.deletedAt
       )
         return;
-      const account = task.hostId
-        ? await timed(resource(this, task.hostId, task.provider)).catch(() => null)
-        : null;
-      const reading = account ? await observe(this, account, task.model) : null;
-      if (
-        !reading?.q ||
-        reading.q.blocked ||
-        reading.q.until <= Date.now() ||
-        !mayResume(this, slug, task)
-      )
-        return;
+      const status = await this.workerAvailability(
+        task,
+        task.provider,
+        task.model,
+        await this.loadLimitBook(),
+        { configured: true, allowAnonymous: true },
+      );
+      if (status !== "free" || !mayResume(this, slug, task)) return;
       task.recovery = null;
       task.recoveryNote = null;
       await this.store.saveTasks(slug);
@@ -6259,7 +6266,7 @@ export class Runtime {
     provider: string,
     model: string,
     book: LimitBook,
-    primary?: { configured: boolean },
+    primary?: { configured: boolean; allowAnonymous?: boolean },
   ) {
     if (isBooked(book, provider, model)) return "limit";
     const host = task.hostId ?? this.primaryHostId;
@@ -6267,7 +6274,11 @@ export class Runtime {
     const res = await timed(lookupResource(this, host, provider)).catch(() => null);
     if (!res) return primary?.configured === false ? "unmetered" : "unknown";
     if (res.anonymous) {
-      if (!primary || task.attempts?.some((a) => a.revision === task.revision)) return "unknown";
+      if (
+        !primary?.allowAnonymous &&
+        (!primary || task.attempts?.some((a) => a.revision === task.revision))
+      )
+        return "unknown";
       return anonymousAvailability(res.anonymous, provider, model);
     }
     const reading = await observe(this, res, model, true).catch(() => null);

@@ -935,28 +935,39 @@ export async function driveCase(rt: Runtime, key: string) {
   const root = rt.store.root;
   const slug = transaction(root, (j) => j.cases[key]?.pending[0]?.slug);
   const dropped = dropImpossible(root, key, Date.now());
-  if (slug && dropped.length)
+  if (slug && dropped.length) {
     await rt.append(slug, {
       kind: "notice",
       level: "info",
       text: `${dropped.length} case step(s) left the queue: the text to check was never saved, or the independent check ended without a result. They count as not done.`,
       eventKey: `case-drop:${dropped[0]}`,
     });
+    rt.wakeCaseParked(slug);
+  }
   const token = acquire(root, key, Date.now());
   if (!token) return;
+  let factSlug: string | undefined;
+  let settledOrHeld = false;
   try {
     const c = update(root, key, token, (s) => s);
     const fact = c.pending[0]!;
+    factSlug = fact.slug;
     if (c.flight?.revision !== undefined) await reconcileWork(rt, key, token, c, c.flight);
     else if (c.flight) await reconcile(rt, key, token, c, c.flight);
     else await attempt(rt, key, token, c, fact);
-    if (update(root, key, token, (s) => s.hold)) await holdNotice(rt, fact.slug, key);
+    const after = update(root, key, token, (s) => ({
+      hold: s.hold,
+      settled: !s.pending.some((p) => p.id === fact.id),
+    }));
+    settledOrHeld = after.settled || !!after.hold;
+    if (after.hold) await holdNotice(rt, fact.slug, key);
   } finally {
     transaction(root, (j) => {
       const c = j.cases[key];
       if (c?.lease?.token === token) delete c.lease;
     });
   }
+  if (factSlug && settledOrHeld) rt.wakeCaseParked(factSlug);
 }
 export async function sweepCases(rt: Runtime) {
   const root = rt.store.root;

@@ -263,6 +263,7 @@ export async function releaseCase(
     details: out.texts.join("\n\n"),
     eventKey: `case-release:${out.key}:${at}`,
   });
+  rt.wakeCaseParked(slug);
   return { key: out.key, released: out.released };
 }
 
