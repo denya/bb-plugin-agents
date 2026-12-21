@@ -207,7 +207,8 @@ import { testPlan } from "./test-area.ts";
 // (section + keep in matterPlacement, and replaced worker with place + front-desk parentThreadId).
 // AGT-591 / AGT-592: +4 for unified visible persistent thread rules and case-step unpark/anonymous quota.
 // AGT-593 (D-150): +2 for partial-record probe `done` and preserving worker report/files/details on `blocking`.
-const TEST_CEILING = 2255;
+// AGT-594: +2 for antigravity-plus page vision with anonymous quota (gemini-4-neon/gemini-helium) and non-PAGE_PROVIDERS fallback.
+const TEST_CEILING = 2257;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

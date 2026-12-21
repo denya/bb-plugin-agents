@@ -114,31 +114,56 @@ export async function lookupResource(rt: Runtime, hostId: string, provider: stri
       outputSchema: report,
     });
     key = raw.accountKey ?? raw.usage.accountKey;
-    if (key == null && raw.usage.accountKey == null) return { anonymous: raw };
+    if (key == null && raw.usage.accountKey == null)
+      return { pluginId, resourceId: res.id, provider, anonymous: raw };
     if (!key) return null;
     if (raw.usage.accountKey && raw.usage.accountKey !== key) return null;
   }
   return {
     pluginId,
     resourceId: res.id,
+    provider,
     account: sha256(JSON.stringify([hostId, provider, key])),
-    key,
+    key: key as string | null,
     listed: !!res.accountKey,
+    anonymous: false as const,
   };
 }
-export async function resource(rt: Runtime, hostId: string, provider: string) {
+export async function resource(
+  rt: Runtime,
+  hostId: string,
+  provider: string,
+  opts: { allowAnonymous?: boolean } = {},
+) {
   const res = await lookupResource(rt, hostId, provider);
-  return res && !res.anonymous ? res : null;
+  if (!res) return null;
+  if (res.anonymous) {
+    if (!opts.allowAnonymous) return null;
+    return {
+      pluginId: res.pluginId,
+      resourceId: res.resourceId,
+      provider: res.provider,
+      account: sha256(JSON.stringify([hostId, provider, "anonymous"])),
+      key: null as string | null,
+      listed: false,
+      anonymous: true as const,
+    };
+  }
+  return res;
+}
+
+function filterWindows(raw: Reading, provider: string, model: string): Reading {
+  if (provider === "antigravity-plus" && /^gemini/i.test(model)) {
+    // The adapter puts the group in the window id and leaves model null.
+    const windows = raw.usage.windows?.filter((w) => !/^\d+:(Claude\/GPT|Argon)\b/i.test(w.id));
+    return { ...raw, usage: { ...raw.usage, windows } };
+  }
+  return raw;
 }
 
 // Anonymous readings can guide a first start, never account reservations or recovery.
 export function anonymousAvailability(raw: Reading, provider: string, model: string) {
-  if (provider === "antigravity-plus" && model === "gemini-4-neon") {
-    // The adapter puts the group in the window id and leaves model null.
-    const windows = raw.usage.windows?.filter((w) => !/^\d+:(Claude\/GPT|Argon)\b/i.test(w.id));
-    raw = { ...raw, usage: { ...raw.usage, windows } };
-  }
-  const q = measurement(raw, "", provider, model, Date.now());
+  const q = measurement(filterWindows(raw, provider, model), "", provider, model, Date.now());
   return !q ? "unknown" : q.blocked ? "limit" : "free";
 }
 
@@ -157,10 +182,21 @@ export async function readQuota(
       input: { resourceId: res.resourceId, refresh },
       outputSchema: report,
     });
-    if (raw.accountKey && raw.accountKey !== res.key) return null;
-    if (raw.usage.accountKey && raw.usage.accountKey !== res.key) return null;
-    if (!res.listed && !raw.accountKey && !raw.usage.accountKey) return null;
-    const q = measurement(raw, res.account, res.pluginId, model, Date.now(), expected);
+    if (res.anonymous) {
+      if (raw.accountKey || raw.usage.accountKey) return null;
+    } else {
+      if (raw.accountKey && raw.accountKey !== res.key) return null;
+      if (raw.usage.accountKey && raw.usage.accountKey !== res.key) return null;
+      if (!res.listed && !raw.accountKey && !raw.usage.accountKey) return null;
+    }
+    const q = measurement(
+      filterWindows(raw, res.provider, model),
+      res.account,
+      res.pluginId,
+      model,
+      Date.now(),
+      expected,
+    );
     if (q && q.observed >= after) return q;
   }
   return null;

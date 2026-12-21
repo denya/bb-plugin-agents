@@ -769,19 +769,16 @@ async function stepOnce(
       ? own
       : (rows.flat().find((l) => linkKey(l) === s.preferred && l.model) ?? own);
     const chain = s.strict ? [own] : [first, ...chainAfter(rows, first.provider, first.model!)];
-    // AGT-561: page images go to the provider of the worker that has them. The user, 16.12:
-    // when that one is at its limit, to the fallback providers too. Only where such a check
-    // was tried live.
+    // AGT-561 / AGT-594: page images go to the worker's own provider first when it is
+    // eligible; when that provider is at its limit or not in PAGE_PROVIDERS (unless strict),
+    // fall back to other eligible PAGE_PROVIDERS.
     const home = (l: { provider: string }) => l.provider === s.worker?.provider;
     const all = [...(s.strict ? [] : chain), ...(s.worker ? [s.worker] : [])].filter(
       (l) => !!PAGE_PROVIDERS[l.provider] && !s.avoid.includes(l.provider),
     );
-    const links = pages
-      ? all.some(home)
-        ? [...all.filter(home), ...all.filter((l) => !home(l))]
-        : []
-      : chain;
-    let limited = false;
+    const hasHome = all.some(home);
+    const links = pages ? [...all.filter(home), ...all.filter((l) => !home(l))] : chain;
+    let limited = !hasHome;
     if (pages && !links.length)
       return unavailable("model", "No model that may see the pages is available for this check.");
     const providers = await rt.sdk.providers.list();
@@ -795,7 +792,8 @@ async function stepOnce(
       const name = linkKey(pick);
       if (tried.has(name) || s.avoid.some((x) => x === name || x === pick.provider)) continue;
       tried.add(name);
-      const res = await timed(resource(rt, host, pick.provider)).catch(() => null);
+      const quotaOpts = { allowAnonymous: pick.provider === "antigravity-plus" };
+      const res = await timed(resource(rt, host, pick.provider, quotaOpts)).catch(() => null);
       if (!res) continue;
       const obs = await observe(rt, res, pick.model);
       if (obs && "reset" in obs && obs.reset) resets.push(obs.reset);
@@ -808,7 +806,7 @@ async function stepOnce(
       const current = s.step === "draft" && name === linkKey(own);
 
       const ticket = randomUUID();
-      const fresh = await timed(resource(rt, host, pick.provider));
+      const fresh = await timed(resource(rt, host, pick.provider, quotaOpts));
       if (!fresh || fresh.account !== res.account) continue;
       const ok = change((live, j) => {
         const k = keyFor(res.account, pick.model);

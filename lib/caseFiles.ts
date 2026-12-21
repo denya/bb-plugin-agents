@@ -27,15 +27,16 @@ export type PageFile = z.infer<typeof pageFile>;
 export type Page = { bytes: Buffer; ext: "png" | "jpg" | "webp" };
 
 /**
- * Providers whose checks were tried live with page images (16.12.2026, AGT-561).
+ * Providers whose checks were tried live with page images (AGT-561, AGT-594).
  * `opens`: the model gets the path and opens the page with Read, so every page it
  * opened is on record; otherwise the image itself is in the model's input.
- * Google (antigravity-plus) may get pages too (the user, 16.12), but had no credits left
- * to try: until a live check shows that it sees them, it is not listed.
+ * Verified live: claude-code (16.12.2026, opens: true), codex (16.12.2026, opens: false),
+ * antigravity-plus gemini-4-neon & gemini-helium (21.12.2026, opens: false).
  */
 export const PAGE_PROVIDERS: Record<string, { opens: boolean }> = {
   "claude-code": { opens: true },
   codex: { opens: false },
+  "antigravity-plus": { opens: false },
 };
 
 /**

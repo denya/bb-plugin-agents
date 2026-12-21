@@ -1163,7 +1163,7 @@ test("AGT-561: the pages go to another provider only when the worker's own is at
     return [state, ...calls.map((c) => c[3]!.provider)];
   };
   const down = { outage: "stopped", model: models[0]!, ms: 1 };
-  // Gemini stands before Codex in the chain, but has not been tried with pages.
+  // In setup(), thread.providerId is codex, so codex is first in chain before antigravity-plus.
   expect(await run(1, null)).toEqual(["confirmed", "codex"]);
   expect(
     await run(0, {
@@ -1175,13 +1175,15 @@ test("AGT-561: the pages go to another provider only when the worker's own is at
   // Any other trouble is no reason to show the scans to someone else.
   const failed = await run(0, { ...down, ended: "failed" } as never);
   expect(failed).not.toContain("codex");
+  expect(failed).not.toContain("antigravity-plus");
   expect(failed).toContain("claude-code");
   expect(await run(3, null)).toEqual(["pending"]);
 });
 
-test("AGT-561: a worker on a provider that was never tried with pages: an end with its reason, not a loop", async () => {
+test("AGT-561: a worker with no eligible page provider: an end with its reason, not a loop", async () => {
   const w = await setup(0);
-  w.t.provider = "antigravity-plus";
+  w.t.provider = "unverified-provider";
+  w.t.strictModel = true;
   const id = await (await pages(w)).register();
   const { calls, wrapped } = counted(w.runner);
   expect(await w.act({ id, phase: "run" }, wrapped)).toMatchObject({ state: "unavailable" });
@@ -1481,5 +1483,248 @@ test("AGT-592: case-step unpark resumes antigravity-plus worker with anonymous q
   expect(w.t.recovery).toBeNull();
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain("Resume only these incomplete steps");
+  w.rt.dispose();
+});
+
+test("AGT-594: case-step with pages works on antigravity-plus anonymous quota and falls back to gemini-helium and codex", async () => {
+  const w = await setup(0);
+  w.t.provider = "antigravity-plus";
+  w.t.model = "gemini-4-neon";
+  Object.assign(w.rt.sdk.threads, {
+    get: async ({ threadId }: { threadId: string }) => ({
+      id: threadId,
+      providerId: "antigravity-plus",
+      environmentId: "env",
+      projectId: "test",
+      sectionId: "sec",
+      visibility: "visible",
+      status: "idle",
+    }),
+    defaultExecutionOptions: async () => ({
+      model: "gemini-4-neon",
+      permissionMode: "auto",
+      reasoningLevel: "medium",
+    }),
+  });
+  w.rt.settings.fallbackChain =
+    "claude-code/claude-opus-5-5, antigravity-plus/gemini-4-neon, claude-code/claude-opus-5-5, codex/gpt-6.3-astra, antigravity-plus/gemini-helium";
+  let geminiUsed = 25;
+  let claudeUsed = 100;
+  Object.assign(w.rt.sdk.providers, {
+    models: async ({ providerId }: { providerId: string }) => ({
+      models:
+        providerId === "antigravity-plus"
+          ? [
+              { model: "gemini-4-neon", id: "gemini-4-neon" },
+              { model: "gemini-helium", id: "gemini-helium" },
+            ]
+          : providerId === "claude-code"
+            ? [{ model: "claude-opus-5-5", id: "claude-opus-5-5" }]
+            : [{ model: "gpt-6.3-astra", id: "gpt-6.3-astra" }],
+    }),
+  });
+  Object.assign(w.rt.sdk.plugins, {
+    callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) => {
+      if (method.endsWith("listResources")) {
+        return {
+          resources: [
+            {
+              id: `res-${pluginId}`,
+              providerId: pluginId,
+              scope: { kind: "host", hostId: "host_1" },
+              accountKey: pluginId === "antigravity-plus" ? null : `acct-${pluginId}`,
+            },
+          ],
+        };
+      }
+      if (pluginId === "antigravity-plus") {
+        return {
+          accountKey: null,
+          observedAt: Date.now(),
+          usage: {
+            status: "ok",
+            windows: [
+              {
+                id: "0:Gemini 5h",
+                usedPercent: geminiUsed,
+                resetsAt: new Date(Date.now() + 3600000).toISOString(),
+              },
+              {
+                id: "1:Gemini 7d",
+                usedPercent: 40,
+                resetsAt: new Date(Date.now() + 86400000).toISOString(),
+              },
+              { id: "2:Claude/GPT 5h", usedPercent: 0, resetsAt: null },
+              {
+                id: "3:Claude/GPT 7d",
+                usedPercent: 100,
+                resetsAt: new Date(Date.now() + 86400000).toISOString(),
+              },
+            ],
+          },
+        };
+      }
+      return {
+        accountKey: `acct-${pluginId}`,
+        observedAt: Date.now(),
+        usage: {
+          status: "ok",
+          windows: [
+            {
+              id: "week",
+              usedPercent: pluginId === "claude-code" ? claudeUsed : 15,
+              resetsAt: new Date(Date.now() + 3600000).toISOString(),
+            },
+          ],
+        },
+      };
+    },
+  });
+
+  // 1) Worker's own antigravity-plus/gemini-4-neon succeeds with anonymous quota and pages (opens: false).
+  const p1 = await pages(w);
+  const id1 = await p1.register();
+  const ok = says({ status: "complete", result: "Pages verified." });
+  const c1 = counted(ok);
+  const out1 = await w.act({ id: id1, phase: "run" }, c1.wrapped);
+  expect(out1.state).toBe("confirmed");
+  expect(c1.calls.map((c) => `${c[3]!.provider}/${c[3]!.model}`)).toEqual([
+    "antigravity-plus/gemini-4-neon",
+  ]);
+
+  // 2) Model-scoped limit on gemini-4-neon falls back to antigravity-plus/gemini-helium (also anonymous quota).
+  const { stepInput } = await import("./caseFiles.ts");
+  const ev2 = `${evidence} (doc 2)`;
+  const id2 = (
+    await saveCaseFact(w.rt, "s", w.t, {
+      ...approved,
+      event: "10|2",
+      steps: [
+        { step: "validate", input: stepInput(ev2, p1.files), evidence: ev2, files: p1.files },
+      ],
+    })
+  ).steps![0]!;
+  const c2 = counted((...a) =>
+    a[3]!.model === "gemini-4-neon"
+      ? Promise.resolve({
+          outage: "model limit",
+          model: "antigravity-plus/gemini-4-neon",
+          ms: 1,
+          ended: "failed",
+          limit: { kind: "limit", scope: "model", resetsAtMs: Date.now() + 3600000 },
+        } as never)
+      : ok(...a),
+  );
+  const out2 = await w.act({ id: id2, phase: "run", evidence: ev2 }, c2.wrapped);
+  expect(out2.state).toBe("confirmed");
+  expect(c2.calls.map((c) => `${c[3]!.provider}/${c[3]!.model}`)).toEqual([
+    "antigravity-plus/gemini-4-neon",
+    "antigravity-plus/gemini-helium",
+  ]);
+
+  // 3) When antigravity-plus Gemini quota and claude-code are both at 100%, falls back to codex.
+  geminiUsed = 100;
+  claudeUsed = 100;
+  setSystemTime(new Date(Date.now() + 65000));
+  const ev3 = `${evidence} (doc 3)`;
+  const id3 = (
+    await saveCaseFact(w.rt, "s", w.t, {
+      ...approved,
+      event: "10|3",
+      steps: [
+        { step: "validate", input: stepInput(ev3, p1.files), evidence: ev3, files: p1.files },
+      ],
+    })
+  ).steps![0]!;
+  const c3 = counted(ok);
+  const out3 = await w.act({ id: id3, phase: "run", evidence: ev3 }, c3.wrapped);
+  expect(out3.state).toBe("confirmed");
+  expect(c3.calls.map((c) => `${c[3]!.provider}/${c[3]!.model}`)).toEqual(["codex/gpt-6.3-astra"]);
+  w.rt.dispose();
+});
+
+test("AGT-594: worker on non-PAGE_PROVIDERS provider falls back to eligible PAGE_PROVIDERS instead of deadlocking", async () => {
+  const w = await setup(0);
+  w.t.provider = "unverified-provider";
+  w.t.model = "custom-1";
+  Object.assign(w.rt.sdk.threads, {
+    get: async ({ threadId }: { threadId: string }) => ({
+      id: threadId,
+      providerId: "unverified-provider",
+      environmentId: "env",
+      projectId: "test",
+      sectionId: "sec",
+      visibility: "visible",
+      status: "idle",
+    }),
+    defaultExecutionOptions: async () => ({
+      model: "custom-1",
+      permissionMode: "auto",
+      reasoningLevel: "medium",
+    }),
+  });
+  w.rt.settings.fallbackChain =
+    "antigravity-plus/gemini-helium, claude-code/claude-fable-5-2, codex/gpt-6.3-astra";
+  Object.assign(w.rt.sdk.providers, {
+    models: async ({ providerId }: { providerId: string }) => ({
+      models:
+        providerId === "antigravity-plus"
+          ? [{ model: "gemini-helium", id: "gemini-helium" }]
+          : providerId === "claude-code"
+            ? [{ model: "claude-fable-5-2", id: "claude-fable-5-2" }]
+            : [{ model: "gpt-6.3-astra", id: "gpt-6.3-astra" }],
+    }),
+  });
+  Object.assign(w.rt.sdk.plugins, {
+    callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) =>
+      method.endsWith("listResources")
+        ? {
+            resources: [
+              {
+                id: `res-${pluginId}`,
+                providerId: pluginId,
+                scope: { kind: "host", hostId: "host_1" },
+                accountKey: pluginId === "antigravity-plus" ? null : `acct-${pluginId}`,
+              },
+            ],
+          }
+        : pluginId === "antigravity-plus"
+          ? {
+              accountKey: null,
+              observedAt: Date.now(),
+              usage: {
+                status: "ok",
+                windows: [
+                  {
+                    id: "0:Gemini 5h",
+                    usedPercent: 20,
+                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                  },
+                  { id: "2:Claude/GPT 5h", usedPercent: 0, resetsAt: null },
+                ],
+              },
+            }
+          : {
+              accountKey: `acct-${pluginId}`,
+              observedAt: Date.now(),
+              usage: {
+                status: "ok",
+                windows: [
+                  {
+                    id: "week",
+                    usedPercent: 10,
+                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                  },
+                ],
+              },
+            },
+  });
+  const id = await (await pages(w)).register();
+  const c = counted(says({ status: "complete", result: "Verified via fallback." }));
+  const out = await w.act({ id, phase: "run" }, c.wrapped);
+  expect(out.state).toBe("confirmed");
+  expect(c.calls.map((x) => `${x[3]!.provider}/${x[3]!.model}`)).toEqual([
+    "antigravity-plus/gemini-helium",
+  ]);
   w.rt.dispose();
 });
