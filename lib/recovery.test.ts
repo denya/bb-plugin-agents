@@ -1351,3 +1351,161 @@ test("worker rejects changed identity but accepts anonymous Opus and Neon within
   expect(await rt.avoidBookedModel(task)).toContain("at its limit");
   rt.dispose();
 });
+
+test("AGT-594: direct task start and fallback accept antigravity-plus/gemini-helium with anonymous quota", async () => {
+  const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
+  rt.settings.fallbackChain =
+    "claude-code/claude-opus-5-5, antigravity-plus/gemini-4-neon, claude-code/claude-opus-5-5, codex/gpt-6.3-astra, antigravity-plus/gemini-helium";
+  let geminiUsed = 25;
+  let claudeUsed = 100;
+  Object.assign(rt.sdk, {
+    providers: {
+      list: async () => [
+        {
+          id: "claude-code",
+          available: true,
+          capabilities: { permissionModes: ["auto", "accept-edits"] },
+        },
+        {
+          id: "antigravity-plus",
+          available: true,
+          capabilities: { permissionModes: ["auto", "accept-edits"] },
+        },
+        {
+          id: "codex",
+          available: true,
+          capabilities: { permissionModes: ["auto", "accept-edits"] },
+        },
+      ],
+      models: async ({ providerId }: { providerId: string }) => ({
+        models:
+          providerId === "antigravity-plus"
+            ? [
+                {
+                  model: "gemini-4-neon",
+                  id: "gemini-4-neon",
+                  displayName: "Gemini 4 Neon",
+                },
+                {
+                  model: "gemini-helium",
+                  id: "gemini-helium",
+                  displayName: "Gemini Helium",
+                },
+              ]
+            : providerId === "claude-code"
+              ? [
+                  {
+                    model: "claude-opus-5-5",
+                    id: "claude-opus-5-5",
+                    displayName: "Claude Opus 5.5",
+                  },
+                ]
+              : [
+                  {
+                    model: "gpt-6.3-astra",
+                    id: "gpt-6.3-astra",
+                    displayName: "GPT-6.3-Astra",
+                  },
+                ],
+      }),
+    },
+    plugins: {
+      experimental_discoverRpc: async () => [
+        { pluginId: "provider-claude-code" },
+        { pluginId: "antigravity-plus" },
+        { pluginId: "provider-codex" },
+      ],
+      callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) => {
+        const providerId = pluginId.replace(/^provider-/, "");
+        if (method.endsWith("listResources")) {
+          return {
+            resources: [
+              {
+                id: `host-${providerId}`,
+                providerId,
+                accountKey: providerId === "antigravity-plus" ? null : `acct-${providerId}`,
+                scope: { hostId: "host_1", kind: "host" },
+              },
+            ],
+          };
+        }
+        if (providerId === "antigravity-plus") {
+          return {
+            accountKey: null,
+            observedAt: Date.now(),
+            usage: {
+              status: "ok",
+              windows: [
+                {
+                  id: "0:Gemini 5h",
+                  usedPercent: geminiUsed,
+                  resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                },
+                {
+                  id: "1:Gemini 7d",
+                  usedPercent: 60,
+                  resetsAt: new Date(Date.now() + 86400000).toISOString(),
+                },
+                { id: "2:Claude/GPT 5h", usedPercent: 0, resetsAt: null },
+                {
+                  id: "3:Claude/GPT 7d",
+                  usedPercent: 100,
+                  resetsAt: new Date(Date.now() + 86400000).toISOString(),
+                },
+              ],
+            },
+          };
+        }
+        return {
+          accountKey: `acct-${providerId}`,
+          observedAt: Date.now(),
+          usage: {
+            status: "ok",
+            windows: [
+              {
+                id: "week",
+                usedPercent: providerId === "claude-code" ? claudeUsed : 15,
+                resetsAt: new Date(Date.now() + 3600000).toISOString(),
+              },
+            ],
+          },
+        };
+      },
+    },
+  });
+
+  // 1) Direct start on antigravity-plus/gemini-helium stays on gemini-helium (does NOT fall back to GPT-6.3-Astra).
+  task.threadId = null;
+  task.state = "queued";
+  task.provider = "antigravity-plus";
+  task.model = "gemini-helium";
+  task.modelLabel = "Gemini Helium";
+  task.recoveryNote = null;
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  expect(task.provider).toBe("antigravity-plus");
+  expect(task.model).toBe("gemini-helium");
+  expect(task.recoveryNote).toBeNull();
+
+  // 2) Fallback from a limited primary (claude-code/claude-opus-5-5 at 100%) lands on antigravity-plus/gemini-4-neon (not skipped as unknown).
+  task.provider = "claude-code";
+  task.model = "claude-opus-5-5";
+  task.modelLabel = "Claude Opus 5.5";
+  task.recoveryNote = null;
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  expect(task.provider).toBe("antigravity-plus");
+  expect(task.model).toBe("gemini-4-neon");
+  expect(String(task.recoveryNote)).toContain("runs on Gemini 4 Neon");
+
+  // 3) When Gemini quota hits 100%, direct start on gemini-helium falls back cleanly to GPT-6.3-Astra.
+  geminiUsed = 100;
+  claudeUsed = 100;
+  task.provider = "antigravity-plus";
+  task.model = "gemini-helium";
+  task.modelLabel = "Gemini Helium";
+  task.recoveryNote = null;
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  expect(task.provider).toBe("codex");
+  expect(task.model).toBe("gpt-6.3-astra");
+  expect(String(task.recoveryNote)).toContain("is at its limit");
+  rt.dispose();
+});

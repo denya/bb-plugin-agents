@@ -5909,7 +5909,10 @@ export class Runtime {
           tried.some((a) => a.provider === resolved.provider && a.model === resolved.model) ||
           task.avoid?.includes(linkKey(resolved)) ||
           (parked ? ["unknown", "limit", "unmetered"] : ["unknown", "limit"]).includes(
-            await this.workerAvailability(task, resolved.provider, resolved.model, book),
+            await this.workerAvailability(task, resolved.provider, resolved.model, book, {
+              configured: true,
+              allowAnonymous: resolved.provider === "antigravity-plus",
+            }),
           )
         ) {
           this.bb.log.info(`fallback «${task.title}»: skip ${linkKey(choice.link)}: ${resolved}`);
@@ -6353,6 +6356,7 @@ export class Runtime {
           resolved.provider,
           resolved.model,
           book,
+          { configured: true, allowAnonymous: resolved.provider === "antigravity-plus" },
         );
         if (available === "free" || available === "unmetered") {
           task.recoveryNote = `${task.pick ? "your pick " : ""}${from} ${reason}; runs on ${resolved.label}`;
