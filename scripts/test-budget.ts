@@ -205,7 +205,9 @@ import { testPlan } from "./test-area.ts";
 // never promoted to completed or details, and one-time freshDesk recovery with Retry fallback.
 // AGT-590: +2 covering explicit sectionId when detaching parentThreadId: null under BB PATCH rule
 // (section + keep in matterPlacement, and replaced worker with place + front-desk parentThreadId).
-const TEST_CEILING = 2249;
+// AGT-591 / AGT-592: +4 for unified visible persistent thread rules and case-step unpark/anonymous quota.
+// AGT-593 (D-150): +2 for partial-record probe `done` and preserving worker report/files/details on `blocking`.
+const TEST_CEILING = 2255;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

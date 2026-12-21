@@ -36,7 +36,13 @@ import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
 import { attachCase, caseMark } from "./caseFollow.ts";
 import { anonymousAvailability, lookupResource, observe, resource, timed } from "./caseQuota.ts";
-import { caseProblem, mayResume, outstanding, unverifiedLine } from "./caseSteps.ts";
+import {
+  caseProblem,
+  mayResume,
+  outstanding,
+  unrecordedProbeEvents,
+  unverifiedLine,
+} from "./caseSteps.ts";
 import {
   type ChainStep,
   chainAfterRun,
@@ -4696,12 +4702,11 @@ export class Runtime {
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
       // B-191: a probe run whose every message other work already told is quiet too.
       // AGT-211: so is any routine run whose every listed message was already told.
-      // AGT-563 (D-129): for a probe run that answer is also the outcome of its batch.
+      // AGT-563 (D-129), AGT-593: for a probe run, a quiet or normal report settles
+      // unrecorded batch events; registered steps and deliveries stay checked.
       const tacit =
         !!task.routine?.probe &&
-        (parsed.status === "nothing" ||
-          ((parsed.status === "done" || parsed.status === null) &&
-            probeRunCovered(this, slug, task)));
+        (parsed.status === "nothing" || parsed.status === "done" || parsed.status === null);
       const told = !!task.caseWait?.told;
       const missing =
         task.routine &&
@@ -4740,10 +4745,11 @@ export class Runtime {
           // The run failed: coverage by other work must not count it as quiet.
           if (task.routine) delete task.routine.covered;
           parsed.status = "failed";
-          parsed.text = `Incomplete: ${blocking}`;
-          parsed.files = [];
-          delete parsed.details;
-          delete parsed.sources;
+          const report = task.caseWait?.report;
+          parsed.text = [...new Set([report?.text, parsed.text, `Incomplete: ${blocking}`])]
+            .filter(Boolean)
+            .join("\n\n");
+          parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
         } else if (!task.caseWait.told) {
           // AGT-552: the wait is over. The run ends and says what stays unconfirmed.
           task.caseWait.told = true;
@@ -4832,6 +4838,20 @@ export class Runtime {
           delete env.details;
           delete env.sources;
         }
+      }
+      if (
+        task.routine?.probe &&
+        !quiet &&
+        !missing &&
+        (env.status === "done" || env.status === null)
+      ) {
+        const unrecorded = unrecordedProbeEvents(this, slug, task);
+        if (unrecorded.length > 0) {
+          task.routine.unrecorded = unrecorded.length;
+          this.bb.log.warn(
+            `${slug}/${task.ref}: probe run finished without case-step record for ${unrecorded.length} event(s)`,
+          );
+        } else delete task.routine.unrecorded;
       }
       if (quiet && task.routine) {
         task.routine.quiet = task.routine.report !== "always";
@@ -5056,6 +5076,7 @@ export class Runtime {
         if (frontDeskOf(this, slug, task) !== slug) await toFrontDesk(this, slug, task);
         else await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
+        const files = fileLinks(env.files, await this.fileContext(task));
         finish(task, "failed", {
           status: "failed",
           text: r.plain,
@@ -5065,6 +5086,7 @@ export class Runtime {
         await this.taskEntry(slug, task, "failed", key("failed"), {
           text: r.text,
           ...(details ? { details } : {}),
+          ...(files.length ? { files } : {}),
           vis: r.vis,
           ranMs,
         });

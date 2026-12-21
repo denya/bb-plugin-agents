@@ -311,11 +311,34 @@ export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | nul
   });
 }
 
+function unrecordedIn(
+  entries: Record<string, string[]>,
+  events: readonly string[] | undefined,
+): string[] {
+  if (!events?.length) return [];
+  return events.filter((e) => {
+    const parts = /^tg:(.+):[^:]+#([^#]+)@(\d+)$/.exec(e);
+    return !parts || !entries[keyFor(parts[1]!, parts[2]!, parts[3]!)];
+  });
+}
+
+/** AGT-593: probe events in this run's batch with no case-step record in the journal. */
+export function unrecordedProbeEvents(rt: Runtime, slug: string, t: Task): string[] {
+  if (!t.routine?.probe || !caseRun(rt, slug, t)) return [];
+  const p = cachedProbes(rt, slug)?.probes.find((p) => p.routineId === t.routine?.id);
+  const events = p?.pending?.approval?.events;
+  if (!events?.length) return [];
+  return transaction(rt.store.root, (j) => {
+    const entries = j.runs?.[runKey(slug, t)] ?? {};
+    return unrecordedIn(entries, events);
+  });
+}
+
 /**
  * Why this run is not complete. `late`: its wait is over, so what is only still owed
  * no longer counts; an unrecorded event, a write or a delivery in doubt always does.
- * `tacit` (AGT-563): a probe run that ended quiet. Its events with no record are
- * settled as «nothing new»; whatever it did register is checked all the same.
+ * `tacit` (AGT-563, AGT-593): a probe run that ended quiet or with a normal report.
+ * Its events with no record do not block the run; whatever it did register is checked all the same.
  */
 export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, tacit = false) {
   if (!t.routine || !caseRun(rt, slug, t)) return null;
@@ -328,13 +351,7 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
     if (!entries) return "The run did not record how its check of the messages ended.";
     if (t.routine?.probe && !settled) {
       const events = p?.pending?.approval?.events;
-      if (
-        !events?.length ||
-        events.some((e) => {
-          const parts = /^tg:(.+):[^:]+#([^#]+)@(\d+)$/.exec(e);
-          return !parts || !entries[keyFor(parts[1]!, parts[2]!, parts[3]!)];
-        })
-      )
+      if (!events?.length || unrecordedIn(entries, events).length > 0)
         return "The run did not record an outcome for some of the messages.";
     }
     const ids = Object.values(entries)

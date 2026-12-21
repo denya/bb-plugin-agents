@@ -1682,6 +1682,8 @@ export interface TaskRoutine {
   probe?: true;
   /** AGT-588: a probe was attached to the routine at task creation (or probes.json was unreadable, fail closed). */
   hasProbe?: true;
+  /** AGT-593: probe events in this run's batch that had no case-step record when it finished. */
+  unrecorded?: number;
   /** AGT-347 (D-040): the brief as it was when the probe run started (≤ 1,500 chars). */
   briefQuote?: string;
 }

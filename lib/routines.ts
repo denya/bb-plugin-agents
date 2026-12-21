@@ -2406,10 +2406,13 @@ export async function settleRun(
     }
     case "done":
       run.status = task.routine.quiet ? "quiet" : "reported";
+      if (run.status === "reported" && task.routine.unrecorded)
+        run.note = `unrecorded probe events: ${task.routine.unrecorded}`;
       if (r) r.failures = 0;
       break;
     case "review":
       run.status = "reported";
+      if (task.routine.unrecorded) run.note = `unrecorded probe events: ${task.routine.unrecorded}`;
       if (r) r.failures = 0;
       break;
     case "failed":

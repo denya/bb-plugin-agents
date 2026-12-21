@@ -785,7 +785,11 @@ async function probeRun(events: string[]) {
   const routines = w.rt.store.require("s").routines;
   const r = routines.routines[0]!;
   r.failures = 2;
-  const run = { id: "run", routineId: r.id, status: "running" };
+  const run: { id: string; routineId: string; status: string; note?: string | null } = {
+    id: "run",
+    routineId: r.id,
+    status: "running",
+  };
   routines.runs.push(run as never);
   w.rt.onRoutineSettled = (slug, task) => settleRun(w.rt, slug, task);
   const end = async (status: string, text = "") => {
@@ -854,19 +858,88 @@ test("AGT-563: an unfinished step or a delivery in doubt is never quiet, and a d
   }
 });
 
-test("AGT-563: `done` with no record fails in plain words, unless other work told every message", async () => {
+test("AGT-593: probe `done` with no record finishes done, keeps report, clears failures and notes unrecorded events", async () => {
   const w = await probeRun(["10|1"]);
   w.t.language = "Russian";
+  const warns: string[] = [];
+  w.rt.bb.log.warn = (msg: string) => warns.push(msg);
   await w.end("done", "Проверил сообщения.");
-  expect(w.t.state).toBe("failed");
-  expect(w.t.result?.text).toContain("The run did not record how its check of the messages ended.");
-  expect(w.r.failures).toBe(3);
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toBe("Проверил сообщения.");
+  expect(w.t.result?.text).not.toContain("Incomplete:");
+  expect(w.t.result?.text).not.toContain("The run did not record");
+  expect(w.run.status).toBe("reported");
+  expect(w.run.note).toBe("unrecorded probe events: 1");
+  expect(w.r.failures).toBe(0);
+  expect(w.r.paused).toBeNull();
+  expect(warns.some((m) => m.includes("without case-step record for 1 event(s)"))).toBe(true);
 
   const told = await probeRun(["10|1"]);
   told.tellAll();
   await told.end("done", "Checked the messages.");
   expect(told.run.status).toBe("quiet");
+  expect(told.run.note).toBeUndefined();
   expect(told.r.failures).toBe(0);
+});
+
+test("AGT-593: partial record in probe `done` keeps report, clears failures and counts only unrecorded events", async () => {
+  const w = await probeRun(["10|1", "10|2"]);
+  w.t.language = "Russian";
+  const id = await w.register("draft", evidence, "10|1");
+  await w.act({ id, phase: "prepare", live: { ...live(1), answered: true }, evidence });
+  await w.end("done", "Первое закрыто, второе оставил плановому ingest.");
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toBe("Первое закрыто, второе оставил плановому ingest.");
+  expect(w.run.status).toBe("reported");
+  expect(w.run.note).toBe("unrecorded probe events: 1");
+  expect(w.r.failures).toBe(0);
+});
+
+test("AGT-593: real blocking preserves worker report, files, details and sources", async () => {
+  const start = new Date("2026-12-21T15:00:00Z");
+  setSystemTime(start);
+  const w = await probeRun(["10|1"]);
+  w.t.language = "Russian";
+  const id = await w.register("draft", evidence, "10|1");
+  transaction(w.rt.store.root, (j) => {
+    j.steps![id]!.expected = sha256("draft text");
+  });
+  await w.end(
+    "done",
+    [
+      "Проверил сообщение и подготовил черновик.",
+      "DETAILS:",
+      "- сверил слот в чате 10",
+      "FILES:",
+      "/tmp/draft-report.pdf | Отчёт по черновику",
+      "SOURCES:",
+      "k10|1",
+    ].join("\n"),
+  );
+  // Parked while waiting for confirmation; after wait expires, doubt still blocks.
+  expect(w.t.recovery?.cause).toBe("case-step");
+  setSystemTime(new Date(start.getTime() + 31 * 60_000));
+  await w.rt.decideLimits("s", Date.now());
+  expect(w.t.state).toBe("failed");
+  expect(w.r.failures).toBe(3);
+  expect(w.t.result?.text).toContain("Проверил сообщение и подготовил черновик.");
+  expect(w.t.result?.text).toContain("Incomplete:");
+  expect(w.t.result?.text).toContain("сверил слот в чате 10");
+  const card = w.rt.store
+    .view("s")
+    .find((e) => e.kind === "task" && e.event === "failed" && e.task === w.t.ref);
+  expect(card?.kind).toBe("task");
+  if (card?.kind === "task") {
+    expect(card.text).toContain("Проверил сообщение и подготовил черновик.");
+    expect(card.text).toContain("Incomplete:");
+    expect(card.details).toContain("сверил слот в чате 10");
+    expect(card.files).toEqual([
+      expect.objectContaining({
+        label: "Отчёт по черновику",
+        target: expect.objectContaining({ path: "/tmp/draft-report.pdf" }),
+      }),
+    ]);
+  }
 });
 
 test("AGT-563: a scheduled run that answers nothing must still record its scan", async () => {
