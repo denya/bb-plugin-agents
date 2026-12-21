@@ -779,3 +779,159 @@ test("AGT-442: a nameless reply to a case's card is still refused without a key"
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` });
   expect(out).toEqual({ refused: expect.stringContaining("key is missing") });
 });
+
+test("AGT-591: agents_find and threadSend handle own visible work threads, session-history, case-root, error status, and verifiers", async () => {
+  const { rt } = await setup();
+  const { find } = await import("./find.ts");
+  const { verifierThreads } = await import("./verify.ts");
+  const { dropTitleCache } = await import("./route.ts");
+  dropTitleCache();
+
+  const ownWorkTask = {
+    ref: "t_ownwrk",
+    revision: 1,
+    title: "Client A case",
+    state: "done",
+    threadId: "thr_ownwork",
+    createdAt: "2026-12-21T10:00:00.000Z",
+  } as unknown as Task;
+  const ownRoutineTask = {
+    ref: "t_ownrtn",
+    revision: 1,
+    title: "Routine run",
+    state: "running",
+    threadId: "thr_ownrtn",
+    routine: { id: "r_1", run: "run_1", name: "Daily" },
+    createdAt: "2026-12-21T10:00:00.000Z",
+  } as unknown as Task;
+  const ownHiddenTask = {
+    ref: "t_ownhid",
+    revision: 1,
+    title: "Hidden work",
+    state: "running",
+    threadId: "thr_ownhid",
+    createdAt: "2026-12-21T10:00:00.000Z",
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks.push(ownWorkTask, ownRoutineTask, ownHiddenTask);
+  rt.roles.set("thr_ownwork", { slug: "s", role: "worker", ref: "t_ownwrk" });
+  rt.roles.set("thr_ownrtn", { slug: "s", role: "worker", ref: "t_ownrtn" });
+  rt.roles.set("thr_ownhid", { slug: "s", role: "worker", ref: "t_ownhid" });
+  verifierThreads.add("thr_verif");
+
+  const now = Date.now();
+  const pool = [
+    {
+      id: "thr_hist",
+      title: "Продажа бара (history)",
+      projectId: "proj_personal",
+      visibility: "visible",
+      originPluginId: "session-history",
+      archivedAt: null,
+      deletedAt: null,
+      status: "error",
+      updatedAt: now,
+    },
+    {
+      id: "thr_caseroot",
+      title: "Case root",
+      projectId: "proj_personal",
+      visibility: "visible",
+      originPluginId: "agents",
+      archivedAt: null,
+      deletedAt: null,
+      status: "idle",
+      updatedAt: now - 1,
+    },
+    {
+      id: "thr_ownwork",
+      title: "Client A case",
+      projectId: "proj_personal",
+      visibility: "visible",
+      originPluginId: "agents",
+      archivedAt: null,
+      deletedAt: null,
+      status: "idle",
+      updatedAt: now - 2,
+    },
+    {
+      id: "thr_ownrtn",
+      title: "Routine run",
+      projectId: "proj_personal",
+      visibility: "visible",
+      originPluginId: "agents",
+      archivedAt: null,
+      deletedAt: null,
+      status: "idle",
+      updatedAt: now - 3,
+    },
+    {
+      id: "thr_ownhid",
+      title: "Hidden work",
+      projectId: "proj_personal",
+      visibility: "hidden",
+      originPluginId: "agents",
+      archivedAt: null,
+      deletedAt: null,
+      status: "idle",
+      updatedAt: now - 4,
+    },
+    {
+      id: "thr_verif",
+      title: "Verifier",
+      projectId: "proj_personal",
+      visibility: "visible",
+      originPluginId: "agents",
+      archivedAt: null,
+      deletedAt: null,
+      status: "idle",
+      updatedAt: now - 5,
+    },
+  ];
+  const byId = new Map(pool.map((t) => [t.id, t]));
+  rt.sdk.threads.list = (async (a: { offset?: number }) =>
+    Number(a.offset ?? 0) > 0 ? [] : pool) as never;
+  rt.sdk.threads.get = (async (a: { threadId: string }) => {
+    const found = byId.get(a.threadId);
+    if (!found) throw new Error("404");
+    return found;
+  }) as never;
+
+  try {
+    const found = await find(rt, "s", { kinds: ["thread"] });
+    const byHandle = new Map(found.map((r) => [r.handle, r]));
+    expect(byHandle.get("src:thread:thr_hist")).toMatchObject({
+      sendable: true,
+      whyNot: null,
+      note: "error",
+    });
+    expect(byHandle.get("src:thread:thr_caseroot")).toMatchObject({
+      sendable: true,
+      whyNot: null,
+    });
+    expect(byHandle.get("src:thread:thr_ownwork")).toMatchObject({
+      sendable: false,
+      whyNot: "Your own work thread (t_ownwrk) — continue it with agents_task_tell.",
+    });
+    expect(byHandle.has("src:thread:thr_ownrtn")).toBe(false);
+    expect(byHandle.has("src:thread:thr_ownhid")).toBe(false);
+    expect(byHandle.get("src:thread:thr_verif")).toMatchObject({
+      sendable: false,
+      whyNot: "That thread belongs to a plugin, not to the user.",
+    });
+
+    // threadSend to own visible work thread returns the agents_task_tell hint and creates no task.route.
+    const ownOut = await threadSend(rt, "s", { source: "src:thread:thr_ownwork", key: "бар" });
+    expect(ownOut).toEqual({
+      refused: "Your own work thread (t_ownwrk) — continue it with agents_task_tell.",
+    });
+    expect(routedTask(rt)).toHaveLength(0);
+
+    // threadSend to visible session-history thread with status === "error" succeeds.
+    const histOut = await threadSend(rt, "s", { source: "src:thread:thr_hist", key: "бар" });
+    expect(histOut).toEqual({ state: "sent" });
+    expect(routedTask(rt)).toHaveLength(1);
+  } finally {
+    verifierThreads.delete("thr_verif");
+    dropTitleCache();
+  }
+});

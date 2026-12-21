@@ -139,6 +139,7 @@ import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from
 import {
   bindProbe,
   decideEdit,
+  internalThreadIds,
   listRoutines,
   onRoutinesOf,
   onThreadFailed,
@@ -2219,11 +2220,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }),
     "threads.searchBindable": async ({ query }) => {
       const res = await rt.sdk.threads.search({ query, limitPerGroup: "20" });
-      const mine = new Set(rt.roles.allThreadIds());
+      const mine = internalThreadIds(rt);
       return {
         threads: res.active.results
           .map((r) => r.thread)
-          .filter((t) => !whyNotBindable(t, mine))
+          .filter((t) => !whyNotBindable(t, mine, false, rt.bb.pluginId))
           .map((t) => {
             const owner = boundAgent(rt, t.id);
             return {

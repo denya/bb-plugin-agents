@@ -11,7 +11,7 @@ import { boundAgent } from "./bindings.ts";
 import { outsideThreadCircle, threadOutsideCircle } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { replyTargetRefusal } from "./reply.ts";
-import { routineSendTarget, routineWakeTask } from "./routines.ts";
+import { internalThreadIds, routineSendTarget, routineWakeTask } from "./routines.ts";
 import { describeInteraction, errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { isHandoffPointer } from "./store.ts";
@@ -101,15 +101,37 @@ export interface ThreadFacts {
   status?: string | null;
 }
 
-export function whyNotSendable(t: ThreadFacts, pluginThreads: ReadonlySet<string>): string | null {
+export function whyNotSendable(
+  t: ThreadFacts,
+  internalThreads: ReadonlySet<string>,
+): string | null {
   if (t.deletedAt) return "That thread was deleted.";
   if (t.archivedAt) return "That thread is archived. Start new work with it as a source instead.";
   if (t.visibility && t.visibility !== "visible") return "That thread is hidden.";
-  if (pluginThreads.has(t.id) || t.originPluginId)
-    return "That thread belongs to a plugin, not to the user.";
-  if (t.status === "error")
-    return "That thread is in an error state; the user has to look at it first.";
+  if (internalThreads.has(t.id)) return "That thread belongs to a plugin, not to the user.";
   return null;
+}
+
+/**
+ * When `t` is this agent's own visible non-routine work thread, return its task
+ * ref so callers can direct the front desk to `agents_task_tell` instead of
+ * returning a generic plugin-thread refusal.
+ */
+export function ownVisibleWorkRef(
+  rt: Runtime,
+  slug: string,
+  t: Pick<ThreadFacts, "id" | "visibility">,
+): string | null {
+  if (t.visibility !== "visible") return null;
+  const role = rt.roles.get(t.id);
+  if (!role || role.slug !== slug || role.role !== "worker" || !role.ref) return null;
+  const task = rt.store.task(slug, role.ref);
+  if (!task || task.routine || task.threadId !== t.id) return null;
+  return role.ref;
+}
+
+export function ownWorkThreadWhyNot(ref: string): string {
+  return `Your own work thread (${ref}) — continue it with agents_task_tell.`;
 }
 
 // ----- the confidence rule ----------------------------------------------
@@ -505,13 +527,11 @@ export function parseThreadSource(source: string): string | null {
 // and the model's send check (AGT-270) are gone; the code rules in verify.ts
 // (gate) run before every send.
 
-const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
-
-/** The user's visible, unarchived threads (not any plugin's), cached 60 s. */
+/** The user's visible, unarchived threads (excluding internal plugin threads), cached 60 s. */
 let titleCache: { at: number; rows: Array<{ id: string; title: string }> } | null = null;
 export async function visibleTitles(rt: Runtime): Promise<Array<{ id: string; title: string }>> {
   if (titleCache && Date.now() - titleCache.at < 60_000) return titleCache.rows;
-  const mine = pluginThreads(rt);
+  const internal = internalThreadIds(rt);
   const rows: Array<{ id: string; title: string }> = [];
   // BB may cap a page below the limit asked for: advance by what came back
   // and stop only on an empty page.
@@ -521,7 +541,7 @@ export async function visibleTitles(rt: Runtime): Promise<Array<{ id: string; ti
     offset += page.length;
     for (const t of page) {
       if (t.archivedAt || t.deletedAt || (t.visibility && t.visibility !== "visible")) continue;
-      if (mine.has(t.id) || t.originPluginId) continue;
+      if (internal.has(t.id)) continue;
       rows.push({ id: t.id, title: t.title ?? t.titleFallback ?? "" });
     }
   }
@@ -582,7 +602,11 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   } catch {
     return { refused: "That thread does not exist." };
   }
-  const whyNot = whyNotSendable(thread, pluginThreads(rt));
+  const ownRef = ownVisibleWorkRef(rt, slug, thread);
+  const whyNot =
+    ownRef && !thread.deletedAt && !thread.archivedAt
+      ? ownWorkThreadWhyNot(ownRef)
+      : whyNotSendable(thread, internalThreadIds(rt));
 
   const current = fd.turnEntryId ? rt.store.entry(slug, fd.turnEntryId) : undefined;
   const user = current?.kind === "user" ? (current as UserEntry) : null;
@@ -944,7 +968,9 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
 async function forwardProblem(rt: Runtime, slug: string, route: NonNullable<Task["route"]>) {
   const thread = await rt.sdk.threads.get({ threadId: route.threadId }).catch(() => null);
   if (!thread) return "The delivery target no longer exists.";
-  return whyNotSendable(thread, pluginThreads(rt)) ?? forwardConfigurationProblem(rt, slug, route);
+  return (
+    whyNotSendable(thread, internalThreadIds(rt)) ?? forwardConfigurationProblem(rt, slug, route)
+  );
 }
 
 function forwardConfigurationProblem(rt: Runtime, slug: string, route: NonNullable<Task["route"]>) {
@@ -980,7 +1006,7 @@ export async function sendAnyway(
   const inherited = r.rule === "ask" && rt.store.bindings.threads[r.threadId]?.by === "parent";
   const why = whyNotSendable(
     inherited ? { ...thread, visibility: "visible" } : thread,
-    pluginThreads(rt),
+    internalThreadIds(rt),
   );
   if (why) throw new Error(why);
   // B-108: the owner and, for an ask, the caps are checked again: the thread

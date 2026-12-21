@@ -4,7 +4,15 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { outsideThreadCircle } from "./circles.ts";
-import { boundMaps, isRoutedOpen, occurs, whyNotSendable } from "./route.ts";
+import {
+  boundMaps,
+  isRoutedOpen,
+  occurs,
+  ownVisibleWorkRef,
+  ownWorkThreadWhyNot,
+  whyNotSendable,
+} from "./route.ts";
+import { internalThreadIds } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import { type SessionRow, scanClaude, scanCodex } from "./sessions.ts";
@@ -60,7 +68,7 @@ export async function find(
     try {
       const routes = record.routes.routes;
       const bound = boundMaps(rt, slug);
-      const plugin = new Set(rt.roles.allThreadIds());
+      const internal = internalThreadIds(rt);
       type ThreadLike = Parameters<typeof whyNotSendable>[0] & {
         projectId: string;
         titleFallback?: string | null;
@@ -70,13 +78,17 @@ export async function find(
       const threadRows: Array<FindRow & { routeHit: boolean; ms: number }> = [];
       const seen = new Set<string>();
       const add = (t: ThreadLike, snippets: string[]) => {
-        if (own.has(t.id) || seen.has(t.id)) return;
+        const ownWorkRef = ownVisibleWorkRef(rt, slug, t);
+        if ((own.has(t.id) && !ownWorkRef) || seen.has(t.id)) return;
         seen.add(t.id);
         // AGT-507 (D-102): a closed circle's threads are hidden from outsiders in every mode.
         if (outsideThreadCircle(rt, slug, t.id)) return;
         const title = t.title ?? t.titleFallback ?? "(untitled)";
         const route = routes.find((r) => r.threadId === t.id);
-        const why = whyNotSendable(t, plugin);
+        const why =
+          ownWorkRef && !t.deletedAt && !t.archivedAt
+            ? ownWorkThreadWhyNot(ownWorkRef)
+            : whyNotSendable(t, internal);
         const boundTo = bound.mine.has(t.id) ? "you" : bound.other.get(t.id);
         const inFlight = record.tasks.tasks.some(
           (x) => x.route?.threadId === t.id && isRoutedOpen(x),

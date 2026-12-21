@@ -61,18 +61,25 @@ async function setup(threads: ReturnType<typeof T>[]) {
   return { rt, byId };
 }
 
-test("hidden, plugin-made and archived threads cannot be bound", async () => {
+test("hidden, internal plugin and archived threads cannot be bound; session-history and case-root can", async () => {
   const { rt } = await setup([
     T("thr_hidden", { visibility: "hidden" }),
-    T("thr_worker", { originPluginId: "agents" }),
+    T("thr_worker", { originPluginId: "agents", pluginMetadata: { role: "worker" } }),
     T("thr_old", { archivedAt: 5 }),
     T("thr_ok"),
+    T("thr_hist", { originPluginId: "session-history" }),
+    T("thr_case", { originPluginId: "agents", pluginMetadata: { role: "case-root" } }),
   ]);
+  rt.roles.set("thr_worker", { slug: "s", role: "worker", ref: "t_1" });
   for (const id of ["thr_hidden", "thr_worker", "thr_old"])
     await expect(setThread(rt, id, "s")).rejects.toThrow();
   await expect(setThread(rt, "thr_fd", "s")).rejects.toThrow(); // the agent's own front desk
   await setThread(rt, "thr_ok", "s");
+  await setThread(rt, "thr_hist", "s");
+  await setThread(rt, "thr_case", "s");
   expect(rt.store.bindings.threads.thr_ok).toMatchObject({ agent: "s", by: "user" });
+  expect(rt.store.bindings.threads.thr_hist).toMatchObject({ agent: "s", by: "user" });
+  expect(rt.store.bindings.threads.thr_case).toMatchObject({ agent: "s", by: "user" });
 });
 
 test("reconcile drops gone threads and keeps the user's 'none' mark", async () => {
@@ -107,7 +114,21 @@ test("the owner binds new root threads only; existing ones only on request", asy
     by: "parent",
     via: "thr_new",
   });
-  expect(await onThreadCreated(rt, T("thr_w", { originPluginId: "agents" }))).toBe(false);
+  // Fresh thread.created for a spawning worker (before rt.roles is updated) is blocked by pluginMetadata.role.
+  expect(
+    await onThreadCreated(
+      rt,
+      T("thr_w", { originPluginId: "agents", pluginMetadata: { role: "worker" } }),
+    ),
+  ).toBe(false);
+  // Visible session-history and case-root threads bind normally on thread.created.
+  expect(await onThreadCreated(rt, T("thr_sh", { originPluginId: "session-history" }))).toBe(true);
+  expect(
+    await onThreadCreated(
+      rt,
+      T("thr_cr", { originPluginId: "agents", pluginMetadata: { role: "case-root" } }),
+    ),
+  ).toBe(true);
   const r = await setProject(rt, "proj_a", "s", true);
   expect(r.bound).toBe(2); // thr_old1, thr_old2; the child is skipped
   await expect(setProject(rt, "proj_personal", "s")).rejects.toThrow(/Personal/);
@@ -232,9 +253,10 @@ test("the Agent entry shows for inherited hidden subthreads, and rebinding them 
     T("thr_root"),
     T("thr_kid", { parentThreadId: "thr_root", visibility: "hidden" }),
     T("thr_hidden", { visibility: "hidden" }),
-    T("thr_worker", { originPluginId: "agents" }),
+    T("thr_worker", { originPluginId: "agents", pluginMetadata: { role: "worker" } }),
     T("thr_user"),
   ]);
+  rt.roles.set("thr_worker", { slug: "s", role: "worker", ref: "t_1" });
   await rt.store.create(newAgentJson({ slug: "t", name: "T" }), "");
   // The list returns asked-for threads whatever their state, as BB's does.
   rt.sdk.threads.list = (async (q: {

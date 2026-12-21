@@ -210,8 +210,9 @@ describe("thread failure trigger", () => {
     expect(later[0]?.status).toBe("started");
     expect(spawned).toHaveLength(2);
   });
-  test("loop guard: the routine's own worker failing never fires it, nor do other plugin threads", async () => {
+  test("loop guard: internal plugin threads never fire, while visible session-history threads do", async () => {
     const { rt, spawned } = await setup();
+    const { verifierThreads } = await import("./verify.ts");
     await saveThread(rt);
     await onThreadFailed(rt, failed(), "x", NOW + 6 * MINUTE);
     const worker = rt.store.require("s").tasks.tasks[0] as Task;
@@ -229,10 +230,7 @@ describe("thread failure trigger", () => {
         NOW + 80 * MINUTE,
       ),
     ).toEqual([]);
-    // Another plugin's thread, and the front desk.
-    expect(
-      await onThreadFailed(rt, failed({ originPluginId: "other" }), "x", NOW + 90 * MINUTE),
-    ).toEqual([]);
+    // Front desk and verifier threads never fire.
     expect(
       await onThreadFailed(
         rt,
@@ -241,7 +239,36 @@ describe("thread failure trigger", () => {
         NOW + 90 * MINUTE,
       ),
     ).toEqual([]);
-    expect(spawned).toHaveLength(1);
+    verifierThreads.add("thr_ver");
+    try {
+      rt.store.bindings.threads.thr_ver = {
+        agent: "s",
+        by: "user",
+        at: new Date(NOW).toISOString(),
+      };
+      if (r?.trigger.type === "thread") r.trigger.threadId = "thr_ver";
+      expect(
+        await onThreadFailed(
+          rt,
+          { id: "thr_ver", updatedAt: NOW + 95 * MINUTE },
+          "x",
+          NOW + 95 * MINUTE,
+        ),
+      ).toEqual([]);
+    } finally {
+      verifierThreads.delete("thr_ver");
+    }
+    // A visible bound thread imported by session-history DOES fire the routine.
+    if (r?.trigger.type === "thread") r.trigger.threadId = BOUND;
+    const histFire = await onThreadFailed(
+      rt,
+      failed({ originPluginId: "session-history", updatedAt: NOW + 100 * MINUTE }),
+      "x",
+      NOW + 100 * MINUTE,
+    );
+    expect(histFire).toHaveLength(1);
+    expect(histFire[0]?.status).toBe("started");
+    expect(spawned).toHaveLength(2);
   });
   test("paused, unbound, failures before the save, and other threads do nothing", async () => {
     const { rt, spawned } = await setup();

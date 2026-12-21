@@ -211,17 +211,17 @@ test("a route the user chose sends the next message; forgetting it asks again", 
 });
 
 test("never sendable, under every rule", () => {
-  const plugin = new Set(["thr_fd", "thr_worker"]);
+  const internal = new Set(["thr_fd", "thr_worker", "thr_ver"]);
   const cases = [
     { id: "thr_h", title: "x", visibility: "hidden" },
     { id: "thr_fd", title: "Agent · Budget", visibility: "hidden", originPluginId: "agents" },
     { id: "thr_worker", title: "Work", visibility: "visible", originPluginId: "agents" },
-    { id: "thr_other", title: "Other plugin", visibility: "visible", originPluginId: "side-chat" },
+    { id: "thr_ver", title: "Verifier", visibility: "visible", originPluginId: "agents" },
     { id: "thr_a", title: "Продажа бара", visibility: "visible", archivedAt: 1 },
-    { id: "thr_e", title: "Продажа бара", visibility: "visible", status: "error" },
+    { id: "thr_del", title: "Продажа бара", visibility: "visible", deletedAt: 1 },
   ];
   for (const c of cases) {
-    const whyNot = whyNotSendable(c, plugin);
+    const whyNot = whyNotSendable(c, internal);
     expect(whyNot).not.toBeNull();
     for (const over of [
       { key: "бар", turn: turn("по бару") },
@@ -230,12 +230,32 @@ test("never sendable, under every rule", () => {
     ])
       expect(decide(base({ threadId: c.id, whyNot, ...over }))).toHaveProperty("refused");
   }
-  expect(
-    whyNotSendable(
-      { id: "thr_bar", title: "Продажа бара", visibility: "visible", status: "active" },
-      plugin,
-    ),
-  ).toBeNull();
+  for (const ok of [
+    { id: "thr_bar", title: "Продажа бара", visibility: "visible", status: "active" },
+    {
+      id: "thr_hist",
+      title: "Imported case",
+      visibility: "visible",
+      originPluginId: "session-history",
+      status: "idle",
+    },
+    {
+      id: "thr_case",
+      title: "Case root",
+      visibility: "visible",
+      originPluginId: "agents",
+      status: "idle",
+    },
+    {
+      id: "thr_err",
+      title: "Продажа бара",
+      visibility: "visible",
+      originPluginId: "session-history",
+      status: "error",
+    },
+  ]) {
+    expect(whyNotSendable(ok, internal)).toBeNull();
+  }
 });
 
 test("which fields a call needs; a wake cannot route", () => {

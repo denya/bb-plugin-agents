@@ -13,7 +13,7 @@ import {
   parseThreadSource,
   whyNotSendable,
 } from "./route.ts";
-import { delegatedSave, routineSendTarget } from "./routines.ts";
+import { delegatedSave, internalThreadIds, routineSendTarget } from "./routines.ts";
 import { isSandbox, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { runText } from "./turnRun.ts";
@@ -315,14 +315,13 @@ export function threadTextRefusal(
 // ----- SDK side --------------------------------------------------------------------
 
 type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
-const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
 const nowIso = () => new Date().toISOString();
 
 /** Sendable for an ask: as for routing, except a hidden inherited subthread. */
 export function whyNotAskable(rt: Runtime, t: ThreadDto): string | null {
   const inherited = rt.store.bindings.threads[t.id]?.by === "parent";
   const facts = inherited ? { ...t, visibility: "visible" } : t;
-  return whyNotSendable(facts, pluginThreads(rt));
+  return whyNotSendable(facts, internalThreadIds(rt));
 }
 
 /** The user's message whose turn runs, or null (wake, routine, another agent). */

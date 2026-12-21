@@ -530,7 +530,13 @@ function sameTargets(a: readonly string[] | undefined, b: readonly string[] | un
  * of the user's own (not a front desk, worker or other plugin thread) and is
  * not bound to another agent.
  */
-const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
+/**
+ * Every internal thread the plugin runs: front desks, workers (including
+ * routine runs), verifiers and retired threads of deleted agents.
+ */
+export function internalThreadIds(rt: Runtime): Set<string> {
+  return new Set([...rt.roles.allThreadIds(), ...verifierThreads]);
+}
 
 async function checkedTargets(
   rt: Runtime,
@@ -540,11 +546,12 @@ async function checkedTargets(
   const out = [...new Set(ids.map((x) => x.trim()))].filter(Boolean);
   if (out.length > THREAD_SEND_TARGETS_MAX)
     throw new Error(`A routine may write into at most ${THREAD_SEND_TARGETS_MAX} threads.`);
+  const internal = internalThreadIds(rt);
   for (const id of out) {
     if (!/^thr_[a-z0-9]+$/.test(id)) throw new Error(`"${id}" is not a thread id (thr_…).`);
     const thread = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
     if (!thread) throw new Error(`Thread ${id} does not exist.`);
-    const why = whyNotSendable(thread, pluginThreads(rt));
+    const why = whyNotSendable(thread, internal);
     if (why) throw new Error(`Thread ${id}: ${why}`);
     const owner = boundAgent(rt, id);
     if (owner && owner !== slug)
@@ -610,13 +617,8 @@ export const EVENT_GAP_MINUTES = CONFIRM_BELOW_MINUTES;
 export const THREAD_DEBOUNCE = MINUTE;
 const MAX_TRIGGER_DATA = 4000;
 
-/** Threads the plugin runs itself: front desks, workers, anything it spawned. */
-export function pluginThread(
-  rt: Runtime,
-  threadId: string,
-  originPluginId?: string | null,
-): boolean {
-  if (originPluginId) return true;
+/** Threads the plugin runs itself: front desks, workers, verifiers and retired threads. */
+export function pluginThread(rt: Runtime, threadId: string): boolean {
   if (rt.roles.get(threadId)) return true;
   // Security's re-check of H6: checks, retired threads and desks not in the map count too.
   if (verifierThreads.has(threadId) || rt.roles.allThreadIds().includes(threadId)) return true;
@@ -2649,7 +2651,7 @@ export async function onThreadFailed(
 ): Promise<FireResult[]> {
   // A reloaded plugin's old instance still gets events: it fires nothing (B-109).
   if (rt.disposed) return [];
-  if (pluginThread(rt, thread.id, thread.originPluginId)) return [];
+  if (pluginThread(rt, thread.id)) return [];
   const slug = boundAgent(rt, thread.id);
   if (!slug) return [];
   return rt.store.run(slug, async () => {

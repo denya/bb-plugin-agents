@@ -4,6 +4,7 @@
 
 import { choiceView } from "./choices.ts";
 import { forgetRoute, isRoutedOpen } from "./route.ts";
+import { internalThreadIds } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { type ThreadHead, threadHead, threadTasks } from "./threadHead.ts";
 import type { AgentJson, ChoiceView, Task, ThreadBinding } from "./types.ts";
@@ -23,30 +24,40 @@ function inBindings<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+const INTERNAL_META_ROLES = new Set(["front-desk", "worker", "verifier"]);
+
 export interface BindableFacts {
   id: string;
   visibility?: string | null;
   originPluginId?: string | null;
+  pluginMetadata?: { readonly role?: unknown } | null;
   archivedAt?: number | string | null;
   deletedAt?: number | string | null;
   parentThreadId?: string | null;
 }
 
 /**
- * An unarchived thread that no plugin created, visible unless it is a
- * subthread: `bb thread spawn` children are often hidden (THREAD-ASK), and the
- * user may rebind or unbind them by hand like any other thread.
+ * An unarchived thread that is not an internal plugin thread, visible unless it
+ * is a subthread: `bb thread spawn` children are often hidden (THREAD-ASK), and
+ * the user may rebind or unbind them by hand like any other thread.
  */
 export function whyNotBindable(
   t: BindableFacts,
-  pluginThreads: ReadonlySet<string>,
+  internalThreads: ReadonlySet<string>,
   inherited = false,
+  pluginId?: string,
 ): string | null {
   if (t.deletedAt) return "That thread was deleted.";
   if (t.archivedAt) return "That thread is archived.";
   const hidden = !!t.visibility && t.visibility !== "visible";
   if (hidden && !inherited && !t.parentThreadId) return "That thread is hidden.";
-  if (pluginThreads.has(t.id) || t.originPluginId) return "That thread belongs to a plugin.";
+  const metaRole = t.pluginMetadata?.role;
+  const spawningInternal =
+    !!pluginId &&
+    t.originPluginId === pluginId &&
+    typeof metaRole === "string" &&
+    INTERNAL_META_ROLES.has(metaRole);
+  if (internalThreads.has(t.id) || spawningInternal) return "That thread belongs to a plugin.";
   return null;
 }
 
@@ -99,8 +110,6 @@ export function activityOf(rt: Runtime, slug: string): Activity {
   };
 }
 
-const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
-
 async function dropRoute(rt: Runtime, slug: string, threadId: string): Promise<void> {
   if (!rt.store.get(slug)) return;
   await rt.store.run(slug, async () => {
@@ -114,7 +123,7 @@ export function setThread(rt: Runtime, threadId: string, slug: string | null): P
   return inBindings(async () => {
     const t = await rt.sdk.threads.get({ threadId }).catch(() => null);
     if (!t) throw new Error("That thread does not exist.");
-    const why = whyNotBindable(t, pluginThreads(rt));
+    const why = whyNotBindable(t, internalThreadIds(rt), false, rt.bb.pluginId);
     if (why) throw new Error(why);
     if (slug) {
       const rec = rt.store.get(slug);
@@ -242,7 +251,7 @@ export function shouldBindByProject(
   const owner = rt.store.bindings.projects[t.projectId];
   if (!owner) return null;
   if (t.parentThreadId) return null;
-  if (whyNotBindable(t, pluginThreads(rt))) return null;
+  if (whyNotBindable(t, internalThreadIds(rt), false, rt.bb.pluginId)) return null;
   if (rt.store.bindings.threads[t.id]) return null;
   const rec = rt.store.get(owner.agent);
   return rec && !rec.agent.archivedAt ? owner.agent : null;
@@ -272,7 +281,7 @@ async function bindSubthread(
   t: BindableFacts & { parentThreadId?: string | null },
 ): Promise<boolean> {
   if (rt.store.bindings.threads[t.id]) return false;
-  if (whyNotBindable(t, pluginThreads(rt), true)) return false;
+  if (whyNotBindable(t, internalThreadIds(rt), true, rt.bb.pluginId)) return false;
   const parents = new Map<string, string | null>();
   let id = t.parentThreadId ?? null;
   for (let d = 0; id && d < PARENT_DEPTH && !rt.store.bindings.threads[id]; d++) {
@@ -368,9 +377,10 @@ export function setProject(
       rt.store.bindings.projects[projectId] = { agent: slug, since: new Date().toISOString() };
     let bound = 0;
     if (bindExisting) {
-      const mine = pluginThreads(rt);
+      const mine = internalThreadIds(rt);
       for (const t of await rootThreadsOf(rt, projectId)) {
-        if (rt.store.bindings.threads[t.id] || whyNotBindable(t, mine)) continue;
+        if (rt.store.bindings.threads[t.id] || whyNotBindable(t, mine, false, rt.bb.pluginId))
+          continue;
         rt.store.bindings.threads[t.id] = {
           agent: slug,
           by: "project",
@@ -387,9 +397,9 @@ export function setProject(
 
 /** How many existing threads "Bind the existing threads too" would bind. */
 export async function unboundRootCount(rt: Runtime, projectId: string): Promise<number> {
-  const mine = pluginThreads(rt);
+  const mine = internalThreadIds(rt);
   return (await rootThreadsOf(rt, projectId)).filter(
-    (t) => !rt.store.bindings.threads[t.id] && !whyNotBindable(t, mine),
+    (t) => !rt.store.bindings.threads[t.id] && !whyNotBindable(t, mine, false, rt.bb.pluginId),
   ).length;
 }
 
@@ -410,13 +420,13 @@ export async function reconcileBindings(rt: Runtime): Promise<string[]> {
     };
     const ids = Object.keys(b.threads);
     const listed = ids.length ? await listByIds(rt, ids) : new Map<string, ListedThread>();
-    const mine = pluginThreads(rt);
+    const mine = internalThreadIds(rt);
     for (const id of ids) {
       const entry = b.threads[id] as ThreadBinding;
       // The list may return archived or hidden threads: check each one.
       const t = listed.get(id);
       const inherited = entry.by === "parent";
-      if (!t || whyNotBindable(t, mine, inherited) || !live(entry.agent)) {
+      if (!t || whyNotBindable(t, mine, inherited, rt.bb.pluginId) || !live(entry.agent)) {
         if (entry.agent) await dropRoute(rt, entry.agent, id);
         delete b.threads[id];
         notes.push(`binding of ${id} dropped`);
@@ -451,7 +461,7 @@ export async function reconcileBindings(rt: Runtime): Promise<string[]> {
         have.parent = c.parentThreadId;
         notes.push(`parent of ${c.id} noted`);
       }
-      if (have || whyNotBindable(c, mine, true)) continue;
+      if (have || whyNotBindable(c, mine, true, rt.bb.pluginId)) continue;
       const from = inheritedFrom(rt, (x) => parentOf.get(x), c.parentThreadId);
       if (!from) continue;
       b.threads[c.id] = {
@@ -535,7 +545,7 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
   const listed = threadIds.length
     ? await listByIds(rt, threadIds)
     : new Map<string, ListedThread>();
-  const mine = pluginThreads(rt);
+  const mine = internalThreadIds(rt);
   const out: Record<
     string,
     {
@@ -578,7 +588,9 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
     const t = listed.get(id);
     const slug = boundAgent(rt, id);
     const rec = slug ? rt.store.require(slug) : null;
-    const blocked = t ? shortWhy(whyNotBindable(t, mine)) : "Thread not found";
+    const blocked = t
+      ? shortWhy(whyNotBindable(t, mine, false, rt.bb.pluginId))
+      : "Thread not found";
     out[id] = {
       agent: rec
         ? {
