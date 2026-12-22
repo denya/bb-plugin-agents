@@ -225,7 +225,11 @@ import { testPlan } from "./test-area.ts";
 // snapshot save, a write overtaken by close or a claim, two reloads, 100 reloads at random points.
 // AGT-602: +4 for a probe reader that one chat cannot stop: a chat new to a dynamic list, a real
 // loss held alone, catch-up over more than four chats, and what the user is told.
-const TEST_CEILING = 2327;
+// AGT-610: +6 for quota reads at the same time: one shared read, another model's own read, a limit
+// booked meanwhile, works that keep their model, a shared failure, and the reason in the note.
+// AGT-606 (D-157): +6 for the domain guard (lib/releaseDomainGuard.test.ts): planted hits, what is
+// not a hit, text of a brief, case files and imports, counts against the baseline, --update.
+const TEST_CEILING = 2333;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

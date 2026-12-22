@@ -266,6 +266,13 @@ stays fast and cheap however long the topic lives.
     no console steps. (An ACP provider keeps BB's accept-edits label only to
     carry its own auto session option; the worker still never waits for an
     approval.)
+21. **The core holds no one's kind of work** (owner, 2026-12-22). It knows
+    agents, tasks, threads, routines, sources, models and approvals. A process
+    that needs its own words, order of steps or matching rules lives in that
+    user's skill or script and calls the CLI. A brief's text never switches
+    behaviour or grants a right; explicit fields do. `scripts/domain-guard.ts`
+    guards it: what is left from before is counted, and the count only goes
+    down.
 
 ## Agents that ship with the plugin
 
