@@ -236,7 +236,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-602 (R23): +4 for a chat without a mark whose one direction only can be restored: its edits
 // arrive and its messages stay held, an edit nobody would get holds nothing, several edit pages are
 // judged together, messages arrive when the edits have no proof.
-const TEST_CEILING = 2346;
+// AGT-604 (D-168): +1 for the wait before a beta install (lib/releaseWaitIdle.test.ts): a failed
+// call, an empty or malformed answer and an agent without its counter are never «quiet».
+const TEST_CEILING = 2347;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
