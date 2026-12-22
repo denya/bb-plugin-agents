@@ -517,3 +517,80 @@ test("AGT-602: a subscriber behind in more than four chats catches up, even past
   for (const chat of gone) expect(cursor[key(chat)]).toBe("0");
   expect(passes).toBeLessThanOrEqual(4);
 });
+
+test("AGT-602: a chat without a mark on a dynamic list still gets the pages the journal can prove from its start", async () => {
+  for (const edit of [false, true]) {
+    const { rt, root } = await fakeRuntime({});
+    const tg = await tgArchive(root);
+    tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+    const key = `tg:${tg.path}:100`;
+    const io = { sql: sqliteJson, gws: noGws };
+    tg.add(100, 1, T0 + 1000);
+    if (edit) tg.db.run("UPDATE messages SET edit_date = ?", [new Date(T0 + 2000).toISOString()]);
+    const state = { ...base(), cursor: edit ? { [key]: "1" } : {} };
+    const fixed: ReaderSubscription = {
+      source: { kind: "tg-archive", path: tg.path, chatIds: ["100"], staleMinutes: 30 },
+      state: { ...state, editMark: edit ? { [key]: new Date(0).toISOString() } : {} },
+    };
+    const sub: ReaderSubscription = { source: dynamic(tg.path), state };
+    // Only the other probe reads while this one is down, and the journal drops message 1.
+    await readSharedSource(rt, fixed, [fixed, sub], T0 + 5000, io);
+    const later = T0 + 8 * DAY_MS;
+    tg.add(100, 2, later);
+    await tg.touch(later);
+    const read = await readSharedSource(rt, sub, [fixed, sub], later, io);
+    expect(read.fresh.map(({ id, editOf }) => [id, !!editOf]).sort()).toEqual([
+      ["100|1", edit],
+      ["100|2", false],
+    ]);
+    expect(read.max).toEqual({ [key]: "2" });
+  }
+});
+
+test("AGT-602: a chat new to a list is not held by an edit page when its messages cannot be proven", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+  const key = `tg:${tg.path}:100`;
+  const io = { sql: sqliteJson, gws: noGws };
+  for (const id of [1, 2]) tg.add(100, id, T0 + 1000);
+  tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 1", [
+    new Date(T0 + 2000).toISOString(),
+  ]);
+  // The journal starts at message 1 but at the first edit, and loses both.
+  const other: ReaderSubscription = {
+    source: { kind: "tg-archive", path: tg.path, chatIds: ["100"], staleMinutes: 30 },
+    state: { ...base(), cursor: { [key]: "1" }, editMark: { [key]: new Date(0).toISOString() } },
+  };
+  await readSharedSource(rt, other, [other], T0 + 5000, io);
+  const later = T0 + 8 * DAY_MS;
+  tg.add(100, 3, later);
+  // The edited row is gone, so the edit page could never be restored.
+  tg.db.run("DELETE FROM messages WHERE message_id = 1");
+  await tg.touch(later);
+  const sub: ReaderSubscription = { source: dynamic(tg.path), state: base() };
+  const read = await readSharedSource(rt, sub, [other, sub], later, io);
+  expect(read.held).toBeUndefined();
+  expect(read.fresh.map(({ id }) => id)).toEqual(["100|3"]);
+});
+
+test("AGT-602: pages one subscriber cannot restore do not use up another subscriber's turn", async () => {
+  const dead = [100, 101, 102, 103];
+  const { rt, tg, io, key, later } = await prunedArchive([...dead, 200]);
+  tg.db.run(`DELETE FROM messages WHERE message_id = 1 AND chat_id IN (${dead.join(",")})`);
+  const on = (chats: number[]): ReaderSubscription => ({
+    source: { kind: "tg-archive", path: tg.path, chatIds: chats.map(String), staleMinutes: 30 },
+    state: { ...base(), cursor: Object.fromEntries(chats.map((chat) => [key(chat), "0"])) },
+  });
+  const stuck = on(dead);
+  const live = on([200]);
+  const got: string[] = [];
+  // The stuck subscriber always calls first, and both share one source turn.
+  for (let pass = 0; pass < 3 && !got.length; pass += 1) {
+    const at = later + pass * 60_000;
+    await readSharedSource(rt, stuck, [stuck, live], at, io).catch(() => null);
+    const read = await readSharedSource(rt, live, [stuck, live], at, io).catch(() => null);
+    got.push(...(read?.fresh ?? []).map(({ id }) => id));
+  }
+  expect(got).toEqual(["200|1", "200|2"]);
+});

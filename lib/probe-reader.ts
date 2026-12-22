@@ -76,7 +76,7 @@ type Reader = {
 export type ReaderSubscription = { source: ProbeSource; state: ReadState };
 type InFlight = { promise: Promise<Reader>; at: number };
 const readers = new WeakMap<Runtime, Map<string, InFlight>>();
-/** Per journal: when each wanted replay page was last tried, so all of them get a turn. */
+/** Per journal: when each wanted replay page was last tried and whether it was restored. */
 const replayTries = new WeakMap<Runtime, Map<string, Map<string, { at: number; ok: boolean }>>>();
 const recentMailboxes = new WeakMap<Runtime, { connection: string; at: number; mailbox: string }>();
 
@@ -335,12 +335,13 @@ function replayId(proof: ReplayProof): string {
 }
 
 /** One direction (messages or edits) where the journal dropped rows past a subscriber's mark. */
-type Missed = { edit: boolean; lost: string; proof?: ReplayProof };
+type Missed = { edit: boolean; lost: string; unmarked: boolean; proof?: ReplayProof };
 
 /**
  * What a subscriber missed in one chat. A chat of a dynamic Telegram list without
- * a mark is new to this subscriber: it starts at the journal's present edge, as
- * poll() starts it, so rows dropped before it joined are not a loss (AGT-602).
+ * a mark gets the pages the journal can prove from its very start. Without such a
+ * proof in every unmarked direction it is new to this subscriber and starts at the
+ * journal's present edge, so rows dropped before it joined are no loss (AGT-602).
  */
 function missedIn(
   snapshot: Journal,
@@ -354,7 +355,6 @@ function missedIn(
     const lost = (edit ? snapshot.droppedEdits : snapshot.dropped)[key];
     if (!lost) continue;
     const mark = edit ? state.editMark?.[targetKey] : state.cursor[targetKey];
-    if (mark === undefined && target.kind === "tg-archive" && target.chats) continue;
     const from = mark ?? (edit ? new Date(0).toISOString() : "0");
     if (!later(edit, lost, from)) continue;
     const proof = snapshot.replay.find(
@@ -364,9 +364,13 @@ function missedIn(
         !later(edit, entry.from, from) &&
         later(edit, entry.to, from),
     );
-    missed.push({ edit, lost, ...(proof ? { proof } : {}) });
+    missed.push({ edit, lost, unmarked: mark === undefined, ...(proof ? { proof } : {}) });
   }
-  return missed;
+  const joined =
+    target.kind === "tg-archive" &&
+    !!target.chats &&
+    missed.some(({ unmarked, proof }) => unmarked && !proof);
+  return joined ? missed.filter(({ unmarked }) => !unmarked) : missed;
 }
 
 function sliceSource(source: ProbeSource, key: string): ProbeSource {
@@ -594,13 +598,18 @@ async function poll(
         const tried = old?.get(page);
         if (tried) tries.set(page, tried);
       }
-      const at = Math.min(...pages.map(([page]) => old?.get(page)?.at ?? 0));
+      const at = Math.max(
+        ...pages.map(([page]) => {
+          const tried = old?.get(page);
+          return tried && !tried.ok ? tried.at : 0;
+        }),
+      );
       wanted.push({ mine: original === caller.source, at, pages });
     }
   }
-  // The caller first (another slow subscriber must not use up its turn), then the
-  // pages that waited longest, so pages that cannot be restored do not block the rest.
-  wanted.sort((a, b) => Number(b.mine) - Number(a.mine) || a.at - b.at);
+  // Pages that have not failed come first, then the ones that failed longest ago, so
+  // pages that cannot be restored block nobody's; the caller goes first among equals.
+  wanted.sort((a, b) => a.at - b.at || Number(b.mine) - Number(a.mine));
   const turn = new Map<string, ReplayProof>();
   for (const { pages } of wanted) {
     const added = pages.filter(([page]) => !turn.has(page));
