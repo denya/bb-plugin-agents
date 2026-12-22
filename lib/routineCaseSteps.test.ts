@@ -1728,3 +1728,91 @@ test("AGT-594: worker on non-PAGE_PROVIDERS provider falls back to eligible PAGE
   ]);
   w.rt.dispose();
 });
+
+/** An update without evidence from one routine; a second routine then hands over the same event. */
+async function twoRoutines(local: boolean) {
+  const w = await setup();
+  const r2 = {
+    id: "ingest",
+    rev: 1,
+    action: { brief: "[Case update] «Cases» with the files" },
+    trigger: {},
+    paused: null,
+    authorised: [],
+  } as unknown as Routine;
+  r2.scopeHash = scopeHashOf(r2);
+  const rec = w.rt.store.require("s");
+  rec.routines.routines.push(r2);
+  const t2 = {
+    ...w.t,
+    ref: "t_ingest",
+    threadId: "worker2",
+    routine: { ...w.t.routine!, id: r2.id, run: "run2" },
+  } as Task;
+  rec.tasks.tasks.push(t2);
+  w.rt.roles.set("worker2", { slug: "s", role: "worker", ref: t2.ref });
+  const handover = (t: Task, withEvidence: boolean) =>
+    saveCaseFact(w.rt, "s", t, {
+      ...approved,
+      local,
+      thread: local ? null : "thr_target",
+      steps: [{ step: "validate", input: sha256(evidence), ...(withEvidence ? { evidence } : {}) }],
+    });
+  return { ...w, r2, t2, rec, handover };
+}
+
+test("a case thread runs a step whose evidence another routine supplied, also after the sender's task is pruned", async () => {
+  const w = await twoRoutines(false);
+  const { keyFor } = await import("./caseJournal.ts");
+  const key = keyFor("test", "sample-01");
+  // The update in the queue is the first routine's; the second one adds the step to it.
+  await saveCaseFact(w.rt, "s", w.t, {
+    ...approved,
+    local: false,
+    thread: "thr_target",
+    steps: [],
+  });
+  await w.handover(w.t2, true);
+  const fact = transaction(w.rt.store.root, (j) => {
+    const c = j.cases[key]!;
+    c.flight = {
+      key: "flight",
+      generation: 1,
+      dest: { provider: "codex", model: "m", account: "a", thread: "thr_target", reasoning: "" },
+      fact: c.pending[0]!.id,
+      cursor: 0,
+      at: Date.now(),
+      phase: "processing",
+    };
+    return c.pending[0]!;
+  });
+  expect(fact.routine).toBe("routine");
+  const id = fact.steps![0]!;
+  const run = () => caseStep(w.rt, "thr_target", undefined, { id, phase: "run" }, w.runner);
+  // Only the ten newest routine runs are kept: the sender's may be gone by now.
+  w.rec.tasks.tasks = [];
+  // The update's own routine still decides.
+  const r = w.rec.routines.routines[0]!;
+  r.paused = "user" as never;
+  await expect(run()).rejects.toThrow("Inactive case scope");
+  r.paused = null;
+  r.action.brief += " changed";
+  await expect(run()).rejects.toThrow("Inactive case scope");
+  r.scopeHash = scopeHashOf(r);
+  await expect(run()).rejects.toThrow("Inactive case scope");
+  r.action.brief = r.action.brief.replace(" changed", "");
+  r.scopeHash = scopeHashOf(r);
+  expect((await run()).state).toBe("confirmed");
+});
+
+test("a run does its own step on an event another routine registered first", async () => {
+  const w = await twoRoutines(true);
+  const [id] = (await w.handover(w.t, true)).steps!;
+  await w.handover(w.t2, true);
+  const run = () => caseStep(w.rt, "worker2", w.t2, { id, phase: "run", evidence }, w.runner);
+  // Its routine was changed after this run started.
+  w.r2.rev = 2;
+  await expect(run()).rejects.toThrow("Inactive case scope");
+  w.r2.rev = 1;
+  expect((await run()).state).toBe("confirmed");
+});

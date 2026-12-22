@@ -46,6 +46,7 @@ export type StepRecord = Need & {
   source: string;
   event: string;
   version: string;
+  /** The routine scope at its first registration: a record, never what lets it run. */
   scope: string;
   strict: boolean;
   avoid: string[];
@@ -617,12 +618,14 @@ async function stepOnce(
       const fact = Object.values(j.cases).find(
         (c) => c.flight?.dest.thread === caller && c.pending[0]?.steps?.includes(a.id),
       )?.pending[0];
-      const owner = rec.tasks.tasks.find((x) =>
-        s.route === "local" ? x === t : x.threadId === fact?.sender,
-      );
-      const r = rec.routines.routines.find((r) => r.id === owner?.routine?.id);
+      const local = s.route === "local";
+      const owner = local ? rec.tasks.tasks.find((x) => x === t) : undefined;
+      // A step may be registered first by another routine than the one whose run or update
+      // asks for it now, and the sender's task is pruned while its update still waits. So the
+      // run answers for a local step, and the update itself for a routed one, as when sent.
+      const routine = local ? owner?.routine?.id : fact?.routine;
+      const r = rec.routines.routines.find((r) => r.id === routine);
       if (
-        !owner?.routine ||
         !r ||
         rec.agent.archivedAt ||
         rt.disposed ||
@@ -630,11 +633,12 @@ async function stepOnce(
         r.paused !== null ||
         unapproved(r) ||
         scopeHashOf(r) !== r.scopeHash ||
-        r.scopeHash !== s.scope
+        (local ? owner?.routine?.rev !== r.rev : fact?.scope !== r.scopeHash)
       )
         throw new Error("Inactive case scope.");
-      if (s.route === "local") {
+      if (local) {
         if (
+          !owner?.routine ||
           owner.threadId !== caller ||
           owner.state !== "running" ||
           !j.runs?.[runKey(s.slug, owner)]?.[keyFor(s.source, s.event, s.version)]?.includes(
