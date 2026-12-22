@@ -51,6 +51,7 @@ test('level: "error" appears only at the known fault sites', () => {
   // Each site is a real fault (§6 of the request-lifecycle spec): a refusal
   // or a disagreement between agents never gets one.
   const allowed: Record<string, number> = {
+    "caseDelivery.ts": 1, // a case delivery stopped and needs the user (AGT-596)
     "exchange.ts": 1, // ask(): delivery failed
     "migrate.ts": 2, // store migration failed
     "probes.ts": 2, // a probe's source failed, or its run cannot start (AGT-568)

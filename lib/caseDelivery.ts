@@ -436,7 +436,7 @@ async function holdNotice(rt: Runtime, slug: string, key: string) {
   if (!c?.hold) return;
   await rt.append(slug, {
     kind: "notice",
-    level: "info",
+    level: unbound(c) ? "info" : "error",
     ...(c.stop
       ? {
           text: `Case updates wait (${c.pending.length}): ${STOP[c.stop.code]}. They are saved and go out by themselves once the case has a fitting thread.`,
@@ -448,7 +448,7 @@ async function holdNotice(rt: Runtime, slug: string, key: string) {
               ? "Case updates are saved: several threads fit the case. Choose one with `bb agents routine case-bind`."
               : `Case updates wait (${c.pending.length}): the case has no permanent thread. The next run decides whether to open one or to take the updates out.`
             : c.hold,
-          eventKey: `case-hold:${key}`,
+          eventKey: unbound(c) ? `case-hold:${key}` : `case-hold:${key}:${c.generation}:${c.hold}`,
         }),
   });
 }
@@ -946,28 +946,19 @@ export async function driveCase(rt: Runtime, key: string) {
   }
   const token = acquire(root, key, Date.now());
   if (!token) return;
-  let factSlug: string | undefined;
-  let settledOrHeld = false;
   try {
     const c = update(root, key, token, (s) => s);
     const fact = c.pending[0]!;
-    factSlug = fact.slug;
     if (c.flight?.revision !== undefined) await reconcileWork(rt, key, token, c, c.flight);
     else if (c.flight) await reconcile(rt, key, token, c, c.flight);
     else await attempt(rt, key, token, c, fact);
-    const after = update(root, key, token, (s) => ({
-      hold: s.hold,
-      settled: !s.pending.some((p) => p.id === fact.id),
-    }));
-    settledOrHeld = after.settled || !!after.hold;
-    if (after.hold) await holdNotice(rt, fact.slug, key);
+    if (update(root, key, token, (s) => s.hold)) await holdNotice(rt, fact.slug, key);
   } finally {
     transaction(root, (j) => {
       const c = j.cases[key];
       if (c?.lease?.token === token) delete c.lease;
     });
   }
-  if (factSlug && settledOrHeld) rt.wakeCaseParked(factSlug);
 }
 export async function sweepCases(rt: Runtime) {
   const root = rt.store.root;

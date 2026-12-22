@@ -633,11 +633,12 @@ export interface Task {
   recovery?: Recovery | null;
   /**
    * AGT-552: since when this run waits for its case steps, its own report (later turns only
-   * answer about the steps), and the last held turn (the cursor before it, its CLI envelope).
+   * answer about the steps; `quiet`: it ended as nothing new), and the last held turn (the
+   * cursor before it, its CLI envelope).
    */
   caseWait?: {
     since: string;
-    report?: { text: string; files: string[] };
+    report?: { text: string; files: string[]; quiet?: true };
     cursor?: number;
     cli?: Task["cliEnvelope"];
     told?: true;

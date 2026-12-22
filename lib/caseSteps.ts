@@ -357,7 +357,8 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
     }
     const ids = Object.values(entries)
       .flat()
-      .filter((id) => !ended(j, id) && !aside.steps.has(id));
+      // The case thread owns what was handed to it (AGT-596).
+      .filter((id) => j.steps?.[id]?.route !== "thread" && !ended(j, id) && !aside.steps.has(id));
     // A draft whose write is in doubt blocks even after the wait.
     const pending = stepProblem(
       j,
@@ -367,7 +368,7 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
     if (
       j.deliveries?.[run]?.some(
         ({ key, id }) =>
-          !aside.facts.has(id) && !settledIn(j.cases[key], id) && (!late || !!j.cases[key]?.hold),
+          !aside.facts.has(id) && !settledIn(j.cases[key], id) && !!j.cases[key]?.hold,
       )
     )
       return "Case thread has not confirmed processing.";
@@ -922,25 +923,15 @@ async function stepOnce(
   }
 }
 
+/** The run's own steps still owed. What a case thread got is its delivery's (AGT-596). */
 export function outstanding(rt: Runtime, slug: string, t: Task) {
   return transaction(rt.store.root, (j) => {
     const run = runKey(slug, t);
     const aside = setAside(j, run);
-    const pending = Object.values(j.runs?.[run] ?? {})
+    return Object.values(j.runs?.[run] ?? {})
       .flat()
-      .filter((id) => owed(j, id) && !aside.steps.has(id))
-      .map((id) => ({
-        id,
-        step: j.steps?.[id]?.step,
-        route: j.steps?.[id]?.route,
-        due: j.steps?.[id]?.due,
-      }));
-    for (const { key, id } of j.deliveries?.[run] ?? []) {
-      const c = j.cases[key];
-      if (c && !c.hold && !settledIn(c, id))
-        pending.push({ id, step: undefined, route: "thread", due: c.due || undefined });
-    }
-    return pending;
+      .filter((id) => j.steps?.[id]?.route !== "thread" && owed(j, id) && !aside.steps.has(id))
+      .map((id) => ({ id, step: j.steps?.[id]?.step, due: j.steps?.[id]?.due }));
   });
 }
 

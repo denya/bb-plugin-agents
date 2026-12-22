@@ -305,7 +305,10 @@ for (const kind of ["root", "work"] as const) {
     const w = await oneText(kind);
     for (let i = 0; i < 4; i++) await w.save();
     const ids = w.state().pending.map((f) => f.id);
-    expect(caseProblem(w.rt, "s", w.run)).toContain("not confirmed");
+    // The case thread owns them: the run that handed them over is not held (AGT-596).
+    expect(ids).toHaveLength(4);
+    expect(w.state().done ?? []).toEqual([]);
+    expect(caseProblem(w.rt, "s", w.run)).toBeNull();
     await w.go();
     expect(w.sends).toHaveLength(1);
     expect(w.state()).toMatchObject({ pending: [], done: ids });
@@ -347,7 +350,7 @@ for (const kind of ["root", "work"] as const) {
       { id: b!.id, steps: b!.steps, original: w.text },
       { id: d!.id, steps: d!.steps, original: w.text },
     ]);
-    expect(caseProblem(w.rt, "s", w.run)).not.toBeNull();
+    expect(caseProblem(w.rt, "s", w.run)).toBeNull();
     w.journal((j) => {
       for (const s of Object.values(j.steps!))
         s.receipt = { input: s.input, at: Date.now() } as never;

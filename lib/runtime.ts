@@ -4737,7 +4737,11 @@ export class Runtime {
         const late = Date.now() >= end;
         if (pending.length && !late && task.threadId === threadId && !task.stoppedByPlugin) {
           const due = Math.min(end, ...pending.map((p) => p.due ?? Date.now() + 300000));
-          task.caseWait.report ??= { text: parsed.text, files: parsed.files };
+          task.caseWait.report ??= {
+            text: parsed.text,
+            files: parsed.files,
+            ...(parsed.status === "nothing" ? { quiet: true as const } : {}),
+          };
           task.caseWait.cursor = task.eventCursor;
           task.caseWait.cli = cli ?? undefined;
           task.recovery = {
@@ -4748,6 +4752,9 @@ export class Runtime {
             until: new Date(Math.max(Date.now() + 20000, due)).toISOString(),
           };
           task.recoveryNote = missing;
+          this.timers.set("case-wait", `${slug}/${task.ref}`, end - Date.now() + 1000, () =>
+            this.queue(slug, () => this.decideLimits(slug)),
+          );
           task.eventCursor = Math.max(task.eventCursor, o.seq);
           await this.store.saveTasks(slug);
           this.signal(slug, "task");
@@ -4767,9 +4774,7 @@ export class Runtime {
         } else if (!task.caseWait.told) {
           // AGT-552: the wait is over. The run ends and says what stays unconfirmed.
           task.caseWait.told = true;
-          const own = pending.filter((p) => p.route === "local").length;
-          const updates = pending.filter((p) => !p.step).length;
-          const line = `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${own} check(s) of this run, ${updates} update(s) in case threads.`;
+          const line = `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${pending.length} check(s) of this run.`;
           if (parsed.status === "nothing") parsed.status = "done";
           const report = task.caseWait.report;
           parsed.text = [...new Set([report?.text, parsed.text, line])]
@@ -4777,6 +4782,18 @@ export class Runtime {
             .join("\n\n");
           parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
         }
+      }
+      // The report held at the park is told once, whatever the resumed turn says.
+      const held = !missing && !told ? task.caseWait?.report : undefined;
+      if (
+        held &&
+        !held.quiet &&
+        (parsed.status === "nothing" || parsed.status === "done" || parsed.status === null)
+      ) {
+        if (parsed.status === "nothing" && held.text) parsed.status = "done";
+        parsed.text = [...new Set([held.text, parsed.text])].filter(Boolean).join("\n\n");
+        parsed.files = [...new Set([...held.files, ...parsed.files])];
+        delete task.caseWait!.report;
       }
       // AGT-561 (D-132): a check that ended without a result is told, never a failure
       // and never quiet. Said once per run; a later message in its thread is not a report.
@@ -4787,12 +4804,8 @@ export class Runtime {
           ? unverifiedLine(this, slug, task)
           : null;
       if (unchecked) {
-        const report = missing ? undefined : task.caseWait?.report;
         parsed.status = "done";
-        parsed.text = [...new Set([report?.text, parsed.text, unchecked])]
-          .filter(Boolean)
-          .join("\n\n");
-        parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
+        parsed.text = [parsed.text, unchecked].filter(Boolean).join("\n\n");
         task.caseWait = { ...(task.caseWait ?? { since: nowIso() }), told: true };
       }
       const covered =
@@ -5637,7 +5650,7 @@ export class Runtime {
     this.timers.after(this.limitDecideMs, () => this.queue(slug, () => this.decideLimits(slug)));
   }
 
-  /** AGT-592: wake parked case-step work as soon as a step or delivery settles. */
+  /** AGT-592: wake parked case-step work as soon as one of its own steps settles. */
   wakeCaseParked(slug: string): void {
     if (this.disposed) return;
     const rec = this.store.get(slug);
@@ -6061,17 +6074,14 @@ export class Runtime {
       return;
     }
     if (!r.until) return;
-    // AGT-561 / AGT-592: nothing is left to wait for (all steps/deliveries confirmed or ended).
+    // AGT-561 / AGT-592: none of the run's own steps is left to wait for, or the limit is reached.
     const over =
       r.cause === "case-step" &&
       task.caseWait?.cursor !== undefined &&
-      !outstanding(this, slug, task).length;
+      (now >= Date.parse(task.caseWait.since) + CASE_WAIT_MS ||
+        !outstanding(this, slug, task).length);
     if (!over && now < Date.parse(r.until)) return;
-    if (
-      r.cause === "case-step" &&
-      task.caseWait?.cursor !== undefined &&
-      (over || now >= Date.parse(task.caseWait.since) + CASE_WAIT_MS)
-    ) {
+    if (over && task.caseWait?.cursor !== undefined) {
       // AGT-552: the wait has an end. The turn that was held is read again and reported.
       if (!task.threadId || task.stoppedByPlugin || this.disposed) return;
       const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
@@ -6087,7 +6097,6 @@ export class Runtime {
     if (r.cause === "case-step") {
       if (!task.threadId || !mayResume(this, slug, task)) return;
       const pending = outstanding(this, slug, task);
-      if (pending.length && pending.every((p) => p.route === "thread")) return;
       const thread = await this.sdk.threads.get({ threadId: task.threadId }).catch(() => null);
       if (
         thread?.status !== "idle" ||
@@ -6109,7 +6118,7 @@ export class Runtime {
       await this.store.saveTasks(slug);
       await this.sendToWorker(
         task,
-        `Resume only these incomplete steps: ${JSON.stringify(pending.filter((p) => p.route === "local"))}. If none remain, report the confirmed result. Never restart ingest or repeat filing. Reconcile any prior write, owner reply or reaction first. Use the case-step operation and current receipts. A step that answers insufficient or unavailable is final: do not send the same material again, name what is not checked with the findings, and end with STATUS: done.`,
+        `Resume only these incomplete steps: ${JSON.stringify(pending)}. If none remain, report the confirmed result. Never restart ingest or repeat filing. Reconcile any prior write, owner reply or reaction first. Use the case-step operation and current receipts. A step that answers insufficient or unavailable is final: do not send the same material again, name what is not checked with the findings, and end with STATUS: done.`,
       );
       return;
     }

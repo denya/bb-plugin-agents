@@ -211,7 +211,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-595: +1 for rechecking stale limits.json and journal.book entries against live provider-usage and preserving real 100% fallback.
 // AGT-597 (D-151): +2 for a case step that another routine registered first: in a case's thread,
 // also after the sender's task is pruned, and in a run of its own.
-const TEST_CEILING = 2261;
+// AGT-596 (D-152): +12 for a run that waits only for its own steps: free slot, timer of the limit,
+// one report, quiet stays quiet, delivery and its steps after the run is gone, doubt told per send.
+const TEST_CEILING = 2273;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -6,7 +6,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { sha256 } from "./ids.ts";
 import { scopeHashOf } from "./routines.ts";
 import { Runtime } from "./runtime.ts";
-import type { Routine, Task } from "./types.ts";
+import type { PublicEntry, Routine, Task } from "./types.ts";
 import type { runPrompt } from "./verify.ts";
 
 afterEach(() => setSystemTime());
@@ -329,7 +329,9 @@ test("bound case thread alone runs the registered step and a queued turn is not 
   const id = snapshot().pending[0]!.steps![0]!;
   await driveCase(w.rt, key);
   expect(snapshot().flight?.phase).toBe("queued");
-  expect(caseProblem(w.rt, "s", w.t)).toBeTruthy();
+  // Not confirmed yet, and still no reason to hold the run that handed it over (AGT-596).
+  expect(snapshot().done ?? []).toHaveLength(0);
+  expect(caseProblem(w.rt, "s", w.t)).toBeNull();
   await expect(w.act({ id, phase: "run", evidence })).rejects.toThrow();
   const result = await caseStep(w.rt, "thr_target", undefined, { id, phase: "run" }, w.runner);
   expect(result.state).toBe("confirmed");
@@ -707,22 +709,19 @@ test("the wait for case steps ends: the held result is told once with what is un
     const start = new Date("2026-12-16T09:07:00Z");
     setSystemTime(start);
     const w = await setup();
-    await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+    await w.register("validate");
     reply(w.rt, status);
     await w.rt.processThread("s", "worker");
     expect(w.t.state).toBe("running");
     expect(w.t.recovery?.cause).toBe("case-step");
-    await w.rt.decideLimits("s", start.getTime() + 29 * 60_000);
-    expect(w.t.state).toBe("running");
+    await w.rt.decideLimits("s", start.getTime() + 60_000);
+    expect(w.t.recovery?.cause).toBe("case-step");
     setSystemTime(new Date(start.getTime() + 31 * 60_000));
     await w.rt.decideLimits("s", Date.now());
     expect(w.t.state).toBe("done");
     expect(w.t.result?.text).toContain("All other cases are done.");
     expect(w.t.result?.text).toContain("30 min");
-    expect(w.t.result?.text).toContain("0 check(s) of this run, 1 update(s)");
-    // The update goes on in its own queue after the run.
-    const key = await caseKeyOf();
-    expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(1);
+    expect(w.t.result?.text).toContain("1 check(s) of this run.");
   }
 });
 
@@ -750,7 +749,7 @@ test("after a resumed turn the run still reports its own result; a write in doub
     if (doubt) continue;
     expect(w.t.result?.text).toContain("All other cases are done.");
     expect(w.t.result?.text).toContain("The check is still pending.");
-    expect(w.t.result?.text).toContain("1 check(s) of this run, 0 update(s)");
+    expect(w.t.result?.text).toContain("1 check(s) of this run");
   }
 });
 
@@ -1353,7 +1352,7 @@ test("AGT-592: parked case-step worker unparks immediately when outstanding beco
   w.rt.dispose();
 });
 
-test("AGT-592: confirming a case delivery via driveCase immediately unparks the waiting routine worker", async () => {
+test("AGT-596: the first send happens after the run is over, once, and is confirmed", async () => {
   const start = new Date("2026-12-21T12:00:00Z");
   setSystemTime(start);
   const { driveCase } = await import("./caseDelivery.ts");
@@ -1399,16 +1398,109 @@ test("AGT-592: confirming a case delivery via driveCase immediately unparks the 
           { seq: 4, type: "turn/completed", scope, data: { status: "completed" } },
         );
       }
+      sends++;
       return { delivery: "queued", queuedMessage: { id: "q" } };
     },
   });
+  let sends = 0;
   await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
   await w.rt.processThread("s", "worker");
-  expect(w.t.state).toBe("running");
-  expect(w.t.recovery?.cause).toBe("case-step");
+  expect(w.t.state).toBe("done");
+  expect(sends).toBe(0);
+  w.rt.store.require("s").tasks.tasks = [];
   await driveCase(w.rt, key);
   await driveCase(w.rt, key);
   expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(0);
+  await driveCase(w.rt, key);
+  expect(sends).toBe(1);
+  expect(transaction(w.rt.store.root, (j) => j.cases[key]!.done)).toHaveLength(1);
+  await new Promise((r) => setTimeout(r, 20));
+  await w.rt.store.run("s", async () => {});
+  expect(w.t.state).toBe("done");
+  expect(w.t.recovery).toBeNull();
+  expect(w.t.result?.text).toContain("All other cases are done.");
+  w.rt.dispose();
+});
+
+test("AGT-596: a probe run: the first send happens after the run is over, once, and is confirmed", async () => {
+  const start = new Date("2026-12-21T12:00:00Z");
+  setSystemTime(start);
+  const { driveCase } = await import("./caseDelivery.ts");
+  const w = await probeRun(["10|1"]);
+  const key = await caseKeyOf();
+  const targetRows: unknown[] = [];
+  const workerRows = () => [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "t1" } },
+    {
+      seq: 2,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "t1" },
+      data: { item: { type: "agentMessage", text: "STATUS: done\nAll other cases are done." } },
+    },
+    {
+      seq: 3,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "t1" },
+      data: { status: "completed" },
+    },
+  ];
+  Object.assign(w.rt.sdk.threads.events, {
+    list: async ({ threadId }: { threadId: string }) =>
+      threadId === "worker" ? workerRows() : targetRows,
+  });
+  Object.assign(w.rt.sdk.threads, {
+    send: async ({ threadId, input }: { threadId: string; input: unknown[] }) => {
+      if (threadId === "thr_target") {
+        const scope = { kind: "turn", turnId: "routed" };
+        targetRows.push(
+          {
+            seq: 1,
+            type: "client/turn/requested",
+            data: { originPluginId: "agents", input, requestId: "req" },
+          },
+          { seq: 2, type: "turn/started", scope },
+          {
+            seq: 3,
+            type: "item/completed",
+            scope,
+            data: { item: { type: "agentMessage", text: "Done" } },
+          },
+          { seq: 4, type: "turn/completed", scope, data: { status: "completed" } },
+        );
+      }
+      sends++;
+      return { delivery: "queued", queuedMessage: { id: "q" } };
+    },
+  });
+  let sends = 0;
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
+  const { cachedProbes, probeScopeHash } = await import("./probes.ts");
+  const probe = cachedProbes(w.rt, "s")!.probes[0]!;
+  Object.assign(probe, {
+    paused: null,
+    sources: [],
+    trigger: { rev: 1, classifier: { mode: "on" } },
+  });
+  w.t.routine!.probe = true;
+  transaction(w.rt.store.root, (j) => {
+    Object.assign(j.cases[key]!.pending[0]!, {
+      probe: true,
+      probeScope: probeScopeHash(probe),
+      triggerRev: 1,
+    });
+  });
+  await w.rt.processThread("s", "worker");
+  // The batch is over: its approval is gone.
+  delete (probe as { pending?: unknown }).pending;
+  expect(["done", "closed"]).toContain(w.t.state);
+  expect(sends).toBe(0);
+  w.rt.store.require("s").tasks.tasks = [];
+  await driveCase(w.rt, key);
+  await driveCase(w.rt, key);
+  expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(0);
+  await driveCase(w.rt, key);
+  expect(sends).toBe(1);
+  expect(transaction(w.rt.store.root, (j) => j.cases[key]!.done)).toHaveLength(1);
   await new Promise((r) => setTimeout(r, 20));
   await w.rt.store.run("s", async () => {});
   expect(w.t.state).toBe("done");
@@ -1815,4 +1907,251 @@ test("a run does its own step on an event another routine registered first", asy
   await expect(run()).rejects.toThrow("Inactive case scope");
   w.r2.rev = 1;
   expect((await run()).state).toBe("confirmed");
+});
+
+test("AGT-596: only the case thread is left: the run ends at once, its slot is free", async () => {
+  for (const status of ["done", "nothing"]) {
+    const w = await setup();
+    await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+    reply(w.rt, status);
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("done");
+    expect(w.t.recovery ?? null).toBeNull();
+    expect(w.t.caseWait).toBeUndefined();
+    expect(w.t.result?.text).not.toContain("Not confirmed");
+    if (status === "done") expect(w.t.result?.text).toBe("All other cases are done.");
+    const key = await caseKeyOf();
+    expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(1);
+  }
+});
+
+test("AGT-596: a write the case thread has begun does not fail the run", async () => {
+  const w = await setup();
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("draft", true)] });
+  transaction(w.rt.store.root, (j) => {
+    Object.values(j.steps!)[0]!.expected = sha256("x");
+  });
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("done");
+});
+
+test("AGT-596: own step and a delivery: waits for its own step only, then tells the first report", async () => {
+  const w = await setup();
+  const id = await w.register("validate");
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, event: "11|1", steps: [need("validate", true)] });
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("running");
+  w.t.recovery = null;
+  transaction(w.rt.store.root, (j) => {
+    const s = j.steps![id]!;
+    s.receipt = { kind: "checked", executor: "e", input: s.input, hash: "h" };
+  });
+  reply(w.rt, "done", 10, "The check is confirmed.");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toContain("All other cases are done.");
+  expect(w.t.result?.text).toContain("The check is confirmed.");
+});
+
+test("AGT-596: the case thread's step runs after the run is pruned", async () => {
+  const { driveCase } = await import("./caseDelivery.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  Object.assign(w.rt.sdk.threads, {
+    send: async () => ({ delivery: "queued", queuedMessage: { id: "q" } }),
+  });
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+  await driveCase(w.rt, key);
+  const c = transaction(w.rt.store.root, (j) => j.cases[key]!);
+  expect(c.flight).toBeDefined();
+  w.rt.store.require("s").tasks.tasks = [];
+  const out = await caseStep(
+    w.rt,
+    c.flight!.dest.thread,
+    undefined,
+    { id: c.pending[0]!.steps![0]!, phase: "run", evidence },
+    w.runner,
+  );
+  expect(out.state).toBe("confirmed");
+});
+
+test("AGT-596: each delivery in doubt is told, also the second one of a case", async () => {
+  const { driveCase } = await import("./caseDelivery.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  Object.assign(w.rt.sdk.threads, {
+    send: async () => ({ delivery: "queued", queuedMessage: { id: "q" } }),
+    queuedMessages: { list: async () => [] },
+  });
+  for (const event of ["10|1", "10|2"]) {
+    await saveCaseFact(w.rt, "s", w.t, { ...routed, event, steps: [] });
+    await driveCase(w.rt, key);
+    transaction(w.rt.store.root, (j) => {
+      j.cases[key]!.flight!.at -= 200000;
+      j.cases[key]!.due = 0;
+    });
+    await driveCase(w.rt, key);
+    expect(transaction(w.rt.store.root, (j) => j.cases[key]!.hold)).toContain("Unconfirmed");
+    transaction(w.rt.store.root, (j) => {
+      delete j.cases[key]!.hold;
+      j.cases[key]!.pending = [];
+    });
+  }
+  const told = w.rt.store
+    .view("s")
+    .filter((e) => JSON.stringify(e).includes("Unconfirmed outcome"));
+  expect(told).toHaveLength(2);
+  const { chatTier } = await import("./chatTier.ts");
+  const { countsForUnread } = await import("./unread.ts");
+  for (const e of told as PublicEntry[]) {
+    expect(e).toMatchObject({ kind: "notice", level: "error" });
+    // In sight, not folded into «Activity»; the unread count does not move.
+    expect(chatTier(e)).toBe("talk");
+    expect(countsForUnread(e)).toBe(false);
+  }
+});
+
+test("AGT-596: a run parked by the earlier version for a case thread ends at the next look", async () => {
+  const w = await setup();
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+  reply(w.rt, "done");
+  const now = Date.now();
+  w.t.caseWait = {
+    since: new Date(now).toISOString(),
+    cursor: 0,
+    report: { text: "All other cases are done.", files: [] },
+  };
+  w.t.eventCursor = 100;
+  w.t.recovery = {
+    phase: "waiting",
+    step: "park",
+    cause: "case-step",
+    since: new Date(now).toISOString(),
+    until: new Date(now + 300000).toISOString(),
+  };
+  await w.rt.decideLimits("s", now);
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toBe("All other cases are done.");
+});
+
+test("AGT-596: the limit of the wait for an own step fires on its timer", async () => {
+  const start = new Date("2026-12-22T12:00:00Z");
+  setSystemTime(start);
+  const w = await setup();
+  await w.register("validate");
+  const armed: { key: string; ms: number; run: () => void }[] = [];
+  const set = w.rt.timers.set.bind(w.rt.timers);
+  w.rt.timers.set = (group, key, ms, run) =>
+    group === "case-wait" ? void armed.push({ key, ms, run }) : set(group, key, ms, run);
+  // Held again 10 s before the limit: the 20 s floor of the next look must not outlast it.
+  for (const at of [0, 30 * 60_000 - 10_000]) {
+    setSystemTime(new Date(start.getTime() + at));
+    w.t.recovery = null;
+    w.t.eventCursor = 0;
+    reply(w.rt, "done");
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("running");
+  }
+  expect(armed.map(({ key, ms }) => [key, ms])).toEqual([
+    [`s/${w.t.ref}`, 30 * 60_000 + 1000],
+    [`s/${w.t.ref}`, 11_000],
+  ]);
+  setSystemTime(new Date(start.getTime() + 30 * 60_000 + 1000));
+  armed[1]!.run();
+  await w.rt.store.run("s", async () => {});
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toContain("1 check(s) of this run.");
+});
+
+test("AGT-596: the next run starts while a delivery is alive, not while an own step is", async () => {
+  const { fireRoutine } = await import("./routines.ts");
+  for (const own of [true, false]) {
+    const w = await setup();
+    if (own) await w.register("validate");
+    else await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [need("validate", true)] });
+    reply(w.rt, "done");
+    await w.rt.processThread("s", "worker");
+    let spawned = 0;
+    Object.assign(w.rt.sdk.threads, {
+      spawn: async () => ({ id: `next${++spawned}`, environmentId: "env" }),
+    });
+    const r = w.rt.store.require("s").routines.routines[0]!;
+    Object.assign(r, { title: "Cases", trigger: { type: "interval", minutes: 60 } });
+    Object.assign(r.action, {
+      where: { mode: "scratch" },
+      title: "Cases",
+      provider: "codex",
+      model: models[2],
+    });
+    r.scopeHash = scopeHashOf(r);
+    const out = await fireRoutine(w.rt, "s", "routine", {
+      cause: "panel",
+      now: Date.now(),
+      scheduledFor: null,
+    });
+    expect(out.code === "busy").toBe(own);
+    if (!own) {
+      const key = await caseKeyOf();
+      expect(transaction(w.rt.store.root, (j) => j.cases[key]!.pending)).toHaveLength(1);
+      expect(out).toMatchObject({ status: "started" });
+    }
+  }
+});
+
+test("AGT-596: a delivery already in doubt when the run ends fails it, the report is whole", async () => {
+  const w = await setup();
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
+  const key = await caseKeyOf();
+  transaction(w.rt.store.root, (j) => {
+    j.cases[key]!.hold = "Unconfirmed outcome. Check the case before retrying.";
+  });
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("failed");
+  expect(w.t.result?.text).toContain("All other cases are done.");
+  expect(w.t.result?.text).toContain("Case thread has not confirmed processing.");
+});
+
+test("AGT-596: the held report is told once; a later message in the thread does not repeat it", async () => {
+  const w = await setup();
+  const id = await w.register("validate");
+  reply(w.rt, "done");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.state).toBe("running");
+  Object.assign(w.t, { recovery: null, recoveryNote: null });
+  transaction(w.rt.store.root, (j) => {
+    const s = j.steps![id]!;
+    s.receipt = { kind: "checked", executor: "e", input: s.input, hash: "h" };
+  });
+  reply(w.rt, "done", 10, "The check is confirmed.");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.result?.text).toBe("All other cases are done.\n\nThe check is confirmed.");
+  Object.assign(w.t, { state: "running", result: null });
+  reply(w.rt, "done", 20, "An answer to the user.");
+  await w.rt.processThread("s", "worker");
+  expect(w.t.result?.text).toBe("An answer to the user.");
+});
+
+test("AGT-596: a run held with nothing new stays quiet once its own step is confirmed", async () => {
+  for (const resumed of [false, true]) {
+    const w = await setup();
+    Object.assign(w.rt.sdk.threads, { archive: async () => ({}) });
+    const id = await w.register("validate");
+    reply(w.rt, "nothing");
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("running");
+    transaction(w.rt.store.root, (j) => {
+      const s = j.steps![id]!;
+      s.receipt = { kind: "checked", executor: "e", input: s.input, hash: "h" };
+    });
+    if (resumed) {
+      w.t.recovery = null;
+      reply(w.rt, "nothing", 10, "Still nothing new.");
+      await w.rt.processThread("s", "worker");
+    } else await w.rt.decideLimits("s", Date.now());
+    expect(w.t.routine?.quiet).toBe(true);
+    expect(w.t.result?.text ?? "").toBe("");
+  }
 });
