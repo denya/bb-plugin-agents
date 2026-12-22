@@ -229,7 +229,9 @@ import { testPlan } from "./test-area.ts";
 // booked meanwhile, works that keep their model, a shared failure, and the reason in the note.
 // AGT-606 (D-157): +6 for the domain guard (lib/releaseDomainGuard.test.ts): planted hits, what is
 // not a hit, text of a brief, case files and imports, counts against the baseline, --update.
-const TEST_CEILING = 2333;
+// AGT-602 (D-164): +3 for a chat without a mark (lib/probe-reader.test.ts): an evicted message and
+// an evicted edit are replayed, a new chat is not held, dead pages do not starve another reader.
+const TEST_CEILING = 2336;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
