@@ -58,6 +58,11 @@ export function requestScroll(slug: string, anchor: string): void {
   emit({ ...state, scroll: { slug, anchor, n: (state.scroll?.n ?? 0) + 1 } });
 }
 
+/** The chat has taken the request: opening that chat again must not repeat the jump. */
+export function clearScroll(n: number): void {
+  if (state.scroll?.n === n) emit({ ...state, scroll: null });
+}
+
 export function useScrollRequest(slug: string) {
   const s = useSyncExternalStore(subscribe, () => state.scroll);
   return s && s.slug === slug ? s : null;

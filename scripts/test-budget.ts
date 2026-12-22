@@ -248,7 +248,10 @@ import { testPlan } from "./test-area.ts";
 // +3 for its review (W1-W4): who changes the thread list or signs an outside change once sections
 // are set, a reordered list is no change, a routine with sections does not move to another agent.
 // +1 (W5): the user's own save signs rules written outside the chat only when it states them.
-const TEST_CEILING = 2360;
+// AGT-611: +14 for the overview's list of work (lib/houseWorks.test.ts): a read question stays,
+// one row per question, put off, failed and late rules, waits, order, agents left out, the page,
+// and its reads of the workers' threads (30 s cache, a failed read claims nothing).
+const TEST_CEILING = 2374;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

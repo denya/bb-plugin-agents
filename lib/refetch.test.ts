@@ -15,6 +15,7 @@ const root = join(import.meta.dir, "..");
 /** The reads the page keeps open for an agent, with the input each hook sends. */
 const PAGE_READS = [
   ["agents.list", null],
+  ["works.list", { at: 0 }],
   ["chat.list", { slug: "s", limit: 300 }],
   ["tasks.list", { slug: "s" }],
   ["routines.list", { slug: "s" }],

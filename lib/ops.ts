@@ -10,6 +10,7 @@ import { type Activity, activityOf } from "./bindings.ts";
 import { markCarried } from "./chatReturn.ts";
 import { circleDecision, reachable } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
+import { type HouseWorks, houseWorks } from "./houseWorks.ts";
 import { sha256, slugify } from "./ids.ts";
 import { CHAT_LABELS } from "./language.ts";
 import { alignSync } from "./notes.ts";
@@ -20,11 +21,11 @@ import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
 import { cachedProbes } from "./probes.ts";
 import { takeBack } from "./route.ts";
-import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime } from "./runtime.ts";
+import { AGENTS_ROOT_DENY, CASE_WAIT_MS, errMessage, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
-import { archiveCheck, resolveModel } from "./tasks.ts";
+import { APPROVAL_WAIT_MS, archiveCheck, resolveModel } from "./tasks.ts";
 import { splitResultDetails } from "./turns.ts";
 import {
   type AgentFile,
@@ -233,6 +234,29 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
 
 export function listAgents(rt: Runtime): AgentSummary[] {
   return rt.store.slugs().map((s) => summarize(rt, s));
+}
+
+/** AGT-611: the overview's list of work across agents. A read. */
+export async function houseRead(rt: Runtime, now = Date.now()): Promise<HouseWorks> {
+  const agents = await Promise.all(
+    rt.store.slugs().map(async (slug) => {
+      const rec = rt.store.require(slug);
+      const archived = !!rec.agent.archivedAt;
+      const sandbox = isSandbox(slug, rec);
+      return {
+        slug,
+        name: rec.agent.name,
+        archived,
+        sandbox,
+        tasks: rec.tasks.tasks,
+        entries: rt.store.view(slug),
+        choices: rec.exchanges.choices ?? [],
+        slotsFull: rt.liveCount(slug) >= rt.maxWorkersFor(slug),
+        activity: archived || sandbox ? new Map<string, number>() : await rt.lastActivity(slug),
+      };
+    }),
+  );
+  return houseWorks(agents, now, { approvalMs: APPROVAL_WAIT_MS, stepsMs: CASE_WAIT_MS });
 }
 
 /** The owner can open About; an agent can only read a card it can reach. */

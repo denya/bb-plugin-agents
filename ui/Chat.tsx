@@ -155,6 +155,7 @@ import {
 import { PeerStack, type StackMember } from "./PeerStack.tsx";
 import {
   clearBack,
+  clearScroll,
   focusStar,
   useBack,
   useBackgroundOpen,
@@ -2393,6 +2394,7 @@ export function AgentChat({
         setTarget({ anchor: scrollReq.anchor, flash: true });
         setWin({ around: scrollReq.anchor });
       }
+      clearScroll(scrollReq.n);
     });
     return () => cancelAnimationFrame(frame);
   }, [scrollReq, reveal]);

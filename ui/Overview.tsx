@@ -4,11 +4,13 @@
 // unread, the last line and its time. A tap opens the agent; the tab opens
 // this list again. A long press on a phone (a right-click on a wide screen)
 // opens the agent's menu, as in the sidebar (B-093), without «New section…».
+// Above the agents: one list of their work (AGT-611, ui/WorkList.tsx).
 // AGT-16: in manual order a row drags to a new place (a finger holds first)
 // or moves with Alt+ArrowUp/Down, as in the sidebar (ui/listDrag.ts).
 
 import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { type ListOrder, sortAgents } from "../lib/agentOrder.ts";
+import type { WorkRow } from "../lib/houseWorks.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import {
   applyMove,
@@ -34,6 +36,7 @@ import { DeletedBanner } from "./DeletedBanner.tsx";
 import { useListDrag } from "./listDrag.ts";
 import { ThreadsByAgent } from "./ThreadsByAgent.tsx";
 import { UnreadMark } from "./UnreadMark.tsx";
+import { HouseWorkList } from "./WorkList.tsx";
 
 interface SectionView {
   id: string;
@@ -199,6 +202,7 @@ export function AgentsOverview({
   sections,
   order,
   onOpen,
+  onOpenWork,
   actions,
   housePaused,
   probesStopped = false,
@@ -211,6 +215,8 @@ export function AgentsOverview({
   sections: readonly SectionView[];
   order: ListOrder;
   onOpen: (slug: string) => void;
+  /** AGT-611: a row of the list of work: its card, or its own tab. */
+  onOpenWork: (row: WorkRow) => void;
   actions: OverviewActions;
 }) {
   const [showArchived, setShowArchived] = useState(false);
@@ -282,17 +288,6 @@ export function AgentsOverview({
     if (el && document.activeElement !== el) el.focus();
     refocus.current = null;
   });
-  const needs = live.reduce((n, a) => n + a.needsYou, 0);
-  const working = live.reduce((n, a) => n + a.activity.working, 0);
-  const waiting = live.reduce((n, a) => n + a.activity.waiting, 0);
-  const asks = live.reduce((n, a) => n + a.asks, 0);
-  const summary = [
-    needs ? `${needs} wait${needs === 1 ? "s" : ""} on you` : "",
-    workCountLabel(working, waiting),
-    asks ? `${asks} ask${asks === 1 ? "s" : ""} you` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div
@@ -343,7 +338,7 @@ export function AgentsOverview({
           </button>
         </div>
         <DeletedBanner />
-        {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
+        <HouseWorkList onOpen={onOpenWork} />
         <div className="px-2">
           <RoutinesWaitLine />
         </div>

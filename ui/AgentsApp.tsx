@@ -30,6 +30,7 @@ import { AgentsOverview } from "./Overview.tsx";
 import {
   isNarrow,
   type PanelPart,
+  requestScroll,
   setPanelPart,
   toggleBackground,
   useBackgroundOpen,
@@ -40,6 +41,7 @@ import {
   errorText,
   PANEL_ID,
   resolveAgent,
+  TASK_TAB,
   useAgents,
   useCurrentAgent,
   useTasks,
@@ -410,6 +412,21 @@ function AgentsPageBody({ subPath }: { subPath: string }) {
         probesStopped={data?.probesStopped ?? false}
         activeProbes={data?.activeProbes ?? 0}
         onOpen={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s })}
+        onOpenWork={(r) => {
+          if (r.entryId) {
+            requestScroll(r.chat, r.entryId);
+            navigate.toPluginPanel(PANEL_ID, { subPath: r.chat });
+          } else if (r.routed && r.threadId) navigate.toThread(r.threadId);
+          else if (
+            !r.ref ||
+            !panel.openTab({
+              tab: TASK_TAB,
+              params: { slug: r.slug, task: r.ref, thread: r.threadId, title: r.title },
+              title: r.title,
+            })
+          )
+            navigate.toPluginPanel(PANEL_ID, { subPath: r.chat });
+        }}
         actions={{
           pauseAll: (on) => void rpc.call("agents.pause", { slug: null, on }).then(again, again),
           stopProbes: (on) => void rpc.call("probes.stop", { on }).then(again, again),

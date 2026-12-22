@@ -3221,6 +3221,8 @@ export class Runtime {
       progress: LiveProgress;
       newestAt: number | null;
       status: LiveStatus;
+      /** When its events were last read. */
+      readAt: number;
     }
   >();
 
@@ -3251,7 +3253,7 @@ export class Runtime {
       const diagnosis = diagnose({ task, thread, newestRowAt: newestAt, now });
       const status = liveStatus(task, progress, newestAt, diagnosis, now, old?.status);
       this.liveProgress.delete(threadId);
-      this.liveProgress.set(threadId, { revision, progress, newestAt, status });
+      this.liveProgress.set(threadId, { revision, progress, newestAt, status, readAt: now });
       for (const id of this.liveProgress.keys()) {
         if (this.liveProgress.size <= 128) break;
         this.liveProgress.delete(id);
@@ -3260,6 +3262,39 @@ export class Runtime {
     } catch {
       return previous?.revision === revision ? previous.status : null;
     }
+  }
+
+  /**
+   * AGT-611: the newest event of each running work, epoch ms, for the overview's
+   * list. Threads read in the last 30 s are not read again. One that cannot be
+   * read, or not within 3 s, is left out: not known, never «no activity».
+   */
+  async lastActivity(slug: string): Promise<Map<string, number>> {
+    const from = Date.now() - 30_000;
+    const works = this.store
+      .require(slug)
+      .tasks.tasks.filter((t) => t.state === "running" && t.threadId && !t.route);
+    const fresh = (t: Task) => {
+      const p = this.liveProgress.get(t.threadId as string);
+      return p && p.revision === t.revision && p.readAt >= from ? p : undefined;
+    };
+    const reads = works
+      .filter((t) => !fresh(t))
+      .map((t) => this.runningStatus(t, t.threadId as string));
+    if (reads.length) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const enough = new Promise((done) => {
+        timer = setTimeout(done, 3000);
+      });
+      await Promise.race([Promise.all(reads), enough]);
+      clearTimeout(timer);
+    }
+    const out = new Map<string, number>();
+    for (const t of works) {
+      const at = fresh(t)?.newestAt;
+      if (at) out.set(t.ref, at);
+    }
+    return out;
   }
 
   async liveLines(

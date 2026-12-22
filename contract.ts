@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AgentCard } from "./lib/agentCard.ts";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import { CARD_KEY } from "./lib/cardKey.ts";
+import type { HouseWorks } from "./lib/houseWorks.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import type { ProbeView } from "./lib/probes.ts";
@@ -116,6 +117,12 @@ export const rpcContract = defineRpcContract({
       probesStopped: z.boolean(),
       activeProbes: z.number().int().min(0),
     }),
+    tags: () => ["agents"],
+  },
+  /** AGT-611: the overview's list of work across agents; `at` buckets time so it refreshes. */
+  "works.list": {
+    input: z.object({ at: z.number().int() }).strict(),
+    output: json<HouseWorks>(),
     tags: () => ["agents"],
   },
   /** AGT-360: the global probe stop (writes the plugin setting). */

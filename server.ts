@@ -84,6 +84,7 @@ import {
   createAgent,
   filesRead,
   filesWrite,
+  houseRead,
   inSections,
   listAgents,
   markAllRead,
@@ -2070,6 +2071,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           ),
       };
     },
+    "works.list": () => houseRead(rt),
     "circles.list": () => ({
       mode: rt.settings.circlesMode,
       personalBot: rt.settings.personalBot,
