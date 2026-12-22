@@ -231,7 +231,9 @@ import { testPlan } from "./test-area.ts";
 // not a hit, text of a brief, case files and imports, counts against the baseline, --update.
 // AGT-602 (D-164): +3 for a chat without a mark (lib/probe-reader.test.ts): an evicted message and
 // an evicted edit are replayed, a new chat is not held, dead pages do not starve another reader.
-const TEST_CEILING = 2336;
+// AGT-604 (second round): +6 for a replacement that fails to start: after its load, in it, before
+// its claim; its chat records kept; no access or pause change without the place; an unreadable mark.
+const TEST_CEILING = 2342;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

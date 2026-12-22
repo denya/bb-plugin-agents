@@ -775,6 +775,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     throw new Error(refusal);
   }
   const store = new Store(settings.agentsRoot);
+  store.warn = (text) => bb.log.warn(text);
+  // AGT-604: BB runs this too when the start fails or takes too long, and keeps the previous
+  // copy: that one can save again. Registered first, so it runs after every other hook.
+  bb.onDispose(() => store.releaseWriter());
   // AGT-272, AGT-604: from now on only this copy writes in this folder. Before the load:
   // an older copy's last save is either read by it or refused.
   await store.claimWriter();

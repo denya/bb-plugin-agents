@@ -38,6 +38,8 @@ export function pauseReason(rt: Pick<Runtime, "store">, slug: string): string | 
 
 /** Turns the house switch on or off. */
 export function setHousePause(rt: Pick<Runtime, "store">, on: boolean, now = new Date()): void {
+  // AGT-604: a copy that was replaced must not end a pause.
+  rt.store.assertWriter();
   const p = join(rt.store.root, FILE);
   const tmp = `${p}.tmp`;
   writeFileSync(tmp, `${JSON.stringify({ since: on ? now.toISOString() : null })}\n`);
@@ -52,6 +54,13 @@ export async function setAgentPause(
   now = new Date(),
 ): Promise<void> {
   const rec = rt.store.require(slug);
+  const before = rec.agent.pausedAt;
   rec.agent.pausedAt = on ? now.toISOString() : null;
-  await rt.store.saveAgent(slug);
+  try {
+    await rt.store.saveAgent(slug);
+  } catch (err) {
+    // Refused is refused: left in memory, a later save would carry it out (AGT-604).
+    rec.agent.pausedAt = before;
+    throw err;
+  }
 }

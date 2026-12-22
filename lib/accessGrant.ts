@@ -104,6 +104,8 @@ export async function grantAccess(
     if (why) rejected.push(why);
     else ok.push(e);
   }
+  // AGT-604: only the copy that owns the folder changes rights. No await from here to writeBook.
+  rt.store.assertWriter();
   const res = ok.length ? mergeAccess(file, ok) : { status: "unchanged" as const, entries: [] };
   if (res.status === "invalid")
     throw new Error(
@@ -182,6 +184,7 @@ export async function grantRecipeAccess(
 export function revokeAccess(rt: Runtime, slug: string, input: Omit<GrantInput, "reason">) {
   const file = accessFileOf(rt, slug);
   if (!file) throw new Error("This agent has no access file yet.");
+  rt.store.assertWriter();
   const res = removeAccess(file, entriesOf(input));
   if (res.status === "invalid" || res.status === "unreadable")
     throw new Error(

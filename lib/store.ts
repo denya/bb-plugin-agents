@@ -5,6 +5,7 @@ import {
   constants,
   readFileSync,
   renameSync,
+  statSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -312,11 +313,15 @@ export class Store {
   /**
    * AGT-272, AGT-604: the token of the plugin copy that claimed the agents folder
    * last. Two copies alive at once (a reload that left the old one running) wrote the
-   * same chat record numbers and old snapshots over new ones; a copy whose token is no
-   * longer the folder's closes, so only the newest copy writes. Null (never claimed,
-   * as in tests) checks nothing.
+   * same chat record numbers and old snapshots over new ones; a copy whose token is not
+   * the folder's writes nothing. Null (never claimed, as in tests) checks nothing.
    */
   private writerToken: string | null = null;
+  /** The mark this copy's claim replaced: put back when BB gives this copy up. */
+  private replacedToken: string | null = null;
+  /** The plugin's log; set by server.ts. */
+  warn: ((text: string) => void) | null = null;
+  private markUnreadable = false;
 
   private writerPath(): string {
     return join(this.root, ".writer");
@@ -325,37 +330,94 @@ export class Store {
   /**
    * Claims the agents folder for this copy. Called BEFORE its files are loaded: what an
    * older copy saved until now is read by the load, and nothing it saves later lands.
-   * The rename is synchronous so that it never falls inside another copy's check.
+   * The rename is synchronous so that it never falls inside another copy's check. A copy
+   * BB gave up meanwhile (its start took too long) does not take the place any more.
    */
   async claimWriter(): Promise<void> {
     await mkdir(this.root, { recursive: true });
+    if (this.closed) throw new StoreClosedError();
     this.writerToken = `${process.pid}-${randomBytes(6).toString("hex")}`;
+    try {
+      this.replacedToken = readFileSync(this.writerPath(), "utf8");
+    } catch {
+      this.replacedToken = null;
+    }
+    this.mark(this.writerToken);
+  }
+
+  private mark(token: string): void {
     const tmp = `${this.writerPath()}.tmp-${this.writerToken}`;
-    writeFileSync(tmp, this.writerToken);
+    writeFileSync(tmp, token);
     renameSync(tmp, this.writerPath());
   }
 
   /**
-   * Throws, and closes this copy, once a newer copy has claimed the folder. Synchronous:
-   * the caller writes in the same step. No mark to read (removed by hand) refuses nothing.
+   * AGT-604: this copy ends. BB starts a replacement beside the running copy and keeps
+   * that one when the start fails, so the place goes back to the copy it was taken from.
+   * After an ordinary reload the mark is already the newer copy's and stays.
    */
-  private assertWriter(): void {
-    if (this.closed) throw new StoreClosedError();
-    if (!this.writerToken) return;
-    let now: string;
-    try {
-      now = readFileSync(this.writerPath(), "utf8");
-    } catch {
-      return;
-    }
-    if (now === this.writerToken) return;
+  releaseWriter(): void {
     this.closed = true;
-    throw new StoreClosedError();
+    if (this.replacedToken !== null && this.holdsMark()) this.mark(this.replacedToken);
+  }
+
+  /** Whether the folder's mark is this copy's. One that cannot be read is not (AGT-604). */
+  private holdsMark(): boolean {
+    try {
+      const own = readFileSync(this.writerPath(), "utf8") === this.writerToken;
+      this.markUnreadable = false;
+      return own;
+    } catch (err) {
+      if (!this.markUnreadable)
+        this.warn?.(
+          `${this.writerPath()} cannot be read (${(err as NodeJS.ErrnoException).code ?? err}): nothing is saved until it can; reload the plugin to write it again`,
+        );
+      this.markUnreadable = true;
+      return false;
+    }
+  }
+
+  /**
+   * Throws while the folder is not this copy's to write. Synchronous: the caller writes in
+   * the same step. Files written outside the store ask here too. Only close() is final:
+   * a replacement that fails to start gives the place back.
+   */
+  assertWriter(): void {
+    if (this.closed || (this.writerToken && !this.holdsMark())) throw new StoreClosedError();
   }
 
   private async appendTo(path: string, text: string, encoding?: "utf8"): Promise<void> {
     this.assertWriter();
     appendFileSync(path, text, encoding ?? "utf8");
+    this.chatBytes.set(path, (this.chatBytes.get(path) ?? 0) + Buffer.byteLength(text));
+  }
+
+  /** How much of each chat file (by path) this copy has read or written. */
+  private readonly chatBytes = new Map<string, number>();
+
+  /**
+   * AGT-604: a replacement that failed to start may have written chat records before the
+   * place came back: they are taken in, or the next record would reuse their numbers.
+   */
+  private catchUpChat(path: string, record: AgentRecord): void {
+    const known = this.chatBytes.get(path);
+    if (known === undefined || (statSync(path, { throwIfNoEntry: false })?.size ?? 0) <= known)
+      return;
+    const bytes = readFileSync(path);
+    for (const text of bytes.subarray(known).toString("utf8").split("\n")) {
+      if (text.trim() === "") continue;
+      let line: ChatEntry;
+      try {
+        line = JSON.parse(text) as ChatEntry;
+      } catch {
+        this.skippedLines += 1;
+        continue;
+      }
+      record.chat.push(line);
+      if (line.eventKey) record.keys.add(line.eventKey);
+      record.nextNum = Math.max(record.nextNum, chatNum(line.id) + 1);
+    }
+    this.chatBytes.set(path, bytes.length);
   }
 
   /**
@@ -365,6 +427,7 @@ export class Store {
   repairDuplicateIds(slug: string): Promise<number> {
     const work = async (): Promise<number> => {
       const record = this.require(slug);
+      this.catchUpChat(join(this.dir(slug), "chat.jsonl"), record);
       const seen = new Set<string>();
       let fixed = 0;
       for (const line of record.chat) {
@@ -376,10 +439,10 @@ export class Store {
         seen.add(line.id);
       }
       if (fixed) {
-        await this.write(
-          join(this.dir(slug), "chat.jsonl"),
-          record.chat.map((l) => `${JSON.stringify(l)}\n`).join(""),
-        );
+        const path = join(this.dir(slug), "chat.jsonl");
+        const text = record.chat.map((l) => `${JSON.stringify(l)}\n`).join("");
+        await this.write(path, text);
+        this.chatBytes.set(path, Buffer.byteLength(text));
       }
       return fixed;
     };
@@ -926,7 +989,9 @@ export class Store {
   private async loadChat(path: string): Promise<ChatEntry[]> {
     let raw: string;
     try {
-      raw = await readFile(path, "utf8");
+      const bytes = await readFile(path);
+      this.chatBytes.set(path, bytes.length);
+      raw = bytes.toString("utf8");
     } catch (err) {
       // Only a missing chat is empty: a chat read as empty would reuse ids and lose dedup keys.
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -953,7 +1018,9 @@ export class Store {
         // A torn append (crash mid-write): cut it off so the next line is clean.
         // Not once a newer copy has claimed the folder: it may have appended since.
         this.assertWriter();
-        truncateSync(path, Buffer.byteLength(raw, "utf8") - Buffer.byteLength(torn, "utf8"));
+        const kept = Buffer.byteLength(raw, "utf8") - Buffer.byteLength(torn, "utf8");
+        truncateSync(path, kept);
+        this.chatBytes.set(path, kept);
       }
       if (entry) {
         out.push(entry);
@@ -1045,13 +1112,15 @@ export class Store {
       const entry = typeof input === "function" ? input() : input;
       if (!entry) return null;
       const record = this.require(slug);
+      const path = join(this.dir(slug), "chat.jsonl");
+      this.catchUpChat(path, record);
       if (entry.eventKey && record.keys.has(entry.eventKey)) return null;
       const full = {
         ...entry,
         id: chatId(record.nextNum),
         ts: new Date().toISOString(),
       } as ChatEntry;
-      await this.appendTo(join(this.dir(slug), "chat.jsonl"), `${JSON.stringify(full)}\n`, "utf8");
+      await this.appendTo(path, `${JSON.stringify(full)}\n`, "utf8");
       record.nextNum += 1;
       record.chat.push(full);
       if (full.eventKey) record.keys.add(full.eventKey);

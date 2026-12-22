@@ -67,6 +67,7 @@ export async function accessEnvironment(
 export function syncAccess(rt: Runtime, slug: string): WriteResult | null {
   const file = accessFileOf(rt, slug);
   if (!file) return null;
+  rt.store.assertWriter();
   const { file: bf, book } = bookOf(rt, slug);
   const res = syncDefaults(file, book);
   writeBook(bf, book);
@@ -120,6 +121,7 @@ export async function settleAccessFolder(
     if (prev?.environmentId === t.environmentId) return null;
     const env = await envOf(rt, t.environmentId);
     if (!env?.path) return null;
+    rt.store.assertWriter();
     const next: AccessFolder = { environmentId: t.environmentId, path: env.path };
     if (prev) {
       // D-033: `fresh` is a plan made before the spawn (old file ENOENT, no snapshot),
