@@ -1376,13 +1376,52 @@ const waWatchers = new Map<string, FSWatcher>();
 const waTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** WhatsApp store path → when a write was last seen (after the debounce). */
 const waWritten = new Map<string, number>();
+/** Store events of one moment (the WAL, the database, their folder) share this long. */
+const WA_WAKE_SPACING_MS = 1_000;
+/** This many wakes may come ahead of the one a minute (`WA_MIN_READ_MS`). */
+const WA_WAKE_BURST = 5;
+/** WhatsApp store path → its last wake, and when its allowance is full again. */
+const waWakes = new Map<string, { last: number; full: number }>();
+
+/**
+ * AGT-601: wakes a store's probes at once, but five in a row and then one a
+ * minute, so no storm of file events, whatever its cause, can burn the day's
+ * checks (at most 1,445 a day from one store). Events that come too early share
+ * one trailing wake: the last message is always read.
+ */
+export function waWake(path: string, onChange: () => void): void {
+  if (waTimers.has(path)) return;
+  const fire = () => {
+    waTimers.delete(path);
+    const now = Date.now();
+    const full = Math.max(now, waWakes.get(path)?.full ?? 0) + WA_MIN_READ_MS;
+    waWakes.set(path, { last: now, full });
+    onChange();
+  };
+  const now = Date.now();
+  const prior = waWakes.get(path);
+  const due = prior
+    ? Math.max(prior.last + WA_WAKE_SPACING_MS, prior.full - (WA_WAKE_BURST - 1) * WA_MIN_READ_MS)
+    : now;
+  if (due <= now) {
+    fire();
+    return;
+  }
+  const t = setTimeout(fire, due - now);
+  t.unref?.();
+  waTimers.set(path, t);
+}
 
 /**
  * Watches a WhatsApp store: the bridge keeps its connection open and appends
  * to `messages.db-wal`, so the files themselves are watched (a folder watch on
  * macOS coalesces those writes), plus the folder for a WAL that is recreated.
- * A write marks the store's probes due after a 20 s quiet spell; the grid stays
- * as the fallback. Called every tick: a watch that closed is armed again.
+ * With `onChange` a write wakes the store's probes at once (`waWake`); without,
+ * it marks them due after a 20 s quiet spell and the grid stays as the fallback.
+ * Called every tick: a watch that closed is armed again.
+ * `messages.db-shm` never counts. It is SQLite's index, not data: with no bridge
+ * connected every read of ours rewrites it, so the probe would wake itself
+ * (AGT-601).
  */
 export function watchWaStore(
   path: string,
@@ -1391,7 +1430,7 @@ export function watchWaStore(
 ): void {
   const bump = () => {
     if (onChange) {
-      onChange();
+      waWake(path, onChange);
       return;
     }
     clearTimeout(waTimers.get(path));
@@ -1404,6 +1443,8 @@ export function watchWaStore(
     if (waWatchers.has(target)) return;
     try {
       const w = watch(target, (type, file) => {
+        // A file's own watch on macOS can report its `-shm` neighbour too.
+        if (file && String(file).endsWith("-shm")) return;
         if (isDir && file && !String(file).startsWith(name)) return;
         bump();
         // A replaced file needs a new watch: drop this one, the next tick arms it.
@@ -1433,6 +1474,7 @@ export function stopWaWatches(): void {
   for (const t of waTimers.values()) clearTimeout(t);
   waWatchers.clear();
   waTimers.clear();
+  waWakes.clear();
   waWritten.clear();
 }
 

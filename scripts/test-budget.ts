@@ -216,7 +216,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-600 (D-153): +25 for a reply that stays with its work: +12 the tie, the refusal and the
 // left-out message, +12 the works button (words, files, a restart, another chat, no consent),
 // the card mark, requests to other agents and the follow-up search, +1 a shared card.
-const TEST_CEILING = 2298;
+// AGT-601: +2 for the WhatsApp store's watch: a read without the bridge wakes nothing (a write
+// still does), and a storm of file events is read about once a minute with its last event kept.
+const TEST_CEILING = 2300;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

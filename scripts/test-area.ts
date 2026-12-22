@@ -5,7 +5,7 @@ const root = resolve(import.meta.dir, "..");
 // Prefixes ending in * cover a family. Other entries are exact names.
 const areas = {
   routines: "routine* case* pendingRoutines clock",
-  probes: "probe* classifier* sources* inbox* watchdog decisionMaker tgLive tgWatch",
+  probes: "probe* classifier* sources* inbox* watchdog decisionMaker tgLive tgWatch waWatch",
   desk: "desk* homeAgent homeGuard retiredDesks acp* agentWorkerModel outbox pick retryEntry selfModel timers turnRun turns wake*",
   workers:
     "worker* spawn* homeFolder delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics liveStatus threadMessage",
