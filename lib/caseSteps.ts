@@ -280,8 +280,33 @@ const CAUSES: Record<Cause | "file" | "model" | "text", string> = {
   text: "the text to check was not saved",
 };
 /**
+ * AGT-622: `met`: the case had this update already, and the run added nothing to it. `told`:
+ * what the run brought for it that the journal lacked, so a later run with the same is not new
+ * even where the update could not take it.
+ */
+type Delivery = { key: string; id: string; met?: true; told?: string[] };
+/** The run told an update the case already has. `first`: for the first time in this run. */
+export function noteMet(j: Journal, run: string, id: string, brought: string[], first: boolean) {
+  const all = Object.values(j.deliveries ?? {}).flat() as Delivery[];
+  const known = all.filter((d) => d.id === id).flatMap((d) => d.told ?? []);
+  const fresh = brought.filter((x) => !known.includes(x));
+  for (const d of (j.deliveries?.[run] ?? []) as Delivery[]) {
+    if (d.id !== id) continue;
+    if (fresh.length) {
+      delete d.met;
+      d.told = [...(d.told ?? []), ...fresh];
+    } else if (first) d.met = true;
+  }
+}
+/** This run only met the update, and its case is held by a send with an unknown outcome. */
+const metInDoubt = (j: Journal, d: Delivery) => {
+  const c = j.cases[d.key];
+  return !!d.met && !!c?.hold?.startsWith("Unconfirmed outcome.") && !settledIn(c, d.id);
+};
+/**
  * AGT-561: the line of the run's report on what ended unchecked, or null. Counts and
- * causes only: the findings may name a client and stay with the worker.
+ * causes only: the findings may name a client and stay with the worker. AGT-622: and one
+ * line for each case in doubt that this run met and added nothing to.
  */
 export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | null {
   if (!caseRun(rt, slug, t)) return null;
@@ -308,7 +333,12 @@ export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | nul
       checks.length ? `${checks.length} check(s) (${why})` : "",
       drafts ? `${drafts} draft(s) held back` : "",
     ].filter(Boolean);
-    return parts.length ? `Not checked: ${parts.join(", ")}.` : null;
+    const met = (j.deliveries?.[run] ?? []).filter((d) => metInDoubt(j, d)).map((d) => d.key);
+    const lines = [
+      ...(parts.length ? [`Not checked: ${parts.join(", ")}.`] : []),
+      ...[...new Set(met)].map((k) => `Case ${k.slice(0, 12)} is held: ${j.cases[k]!.hold}`),
+    ];
+    return lines.join("\n") || null;
   });
 }
 
@@ -367,8 +397,11 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
     if (pending) return pending;
     if (
       j.deliveries?.[run]?.some(
-        ({ key, id }) =>
-          !aside.facts.has(id) && !settledIn(j.cases[key], id) && !!j.cases[key]?.hold,
+        (d) =>
+          !aside.facts.has(d.id) &&
+          !settledIn(j.cases[d.key], d.id) &&
+          !!j.cases[d.key]?.hold &&
+          !metInDoubt(j, d),
       )
     )
       return "Case thread has not confirmed processing.";

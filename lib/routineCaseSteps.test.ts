@@ -2100,18 +2100,82 @@ test("AGT-596: the next run starts while a delivery is alive, not while an own s
   }
 });
 
-test("AGT-596: a delivery already in doubt when the run ends fails it, the report is whole", async () => {
+test("AGT-596, AGT-622: a delivery in doubt fails the run that made it, not the runs that only meet it again", async () => {
+  const { settleRun } = await import("./routines.ts");
   const w = await setup();
-  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
   const key = await caseKeyOf();
+  const routines = w.rt.store.require("s").routines;
+  const r = routines.routines[0]!;
+  r.failures = 0;
+  w.rt.onRoutineSettled = (slug, task) => settleRun(w.rt, slug, task);
+  let seq = 1;
+  const run = async (events: string[], steps: unknown[] = [], over = {}) => {
+    const id = `run${seq}`;
+    routines.runs.push({ id, routineId: r.id, status: "running" } as never);
+    Object.assign(w.t, { state: "running", result: null, caseWait: undefined });
+    w.t.routine = { ...w.t.routine!, run: id };
+    for (const event of events)
+      await saveCaseFact(w.rt, "s", w.t, { ...routed, event, steps, ...over });
+    transaction(w.rt.store.root, (j) => {
+      j.cases[key]!.hold ??= "Unconfirmed outcome. Check the case before retrying.";
+    });
+    reply(w.rt, "done", seq);
+    seq += 10;
+    await w.rt.processThread("s", "worker");
+    expect(w.t.result?.text).toStartWith("All other cases are done.");
+  };
+  const fails = () => {
+    expect(w.t.state).toBe("failed");
+    expect(w.t.result?.text).toContain("Case thread has not confirmed processing.");
+  };
+  const passes = () => {
+    expect(w.t.state).toBe("done");
+    expect(w.t.result?.text).toBe(
+      `All other cases are done.\n\nCase ${key.slice(0, 12)} is held: Unconfirmed outcome. Check the case before retrying.`,
+    );
+  };
+  await run(["10|1"]);
+  fails();
+  expect(r.failures).toBe(1);
+  // Told twice in one run, it is still one update and one line.
+  for (const events of [["10|1"], ["10|1", "10|1"], ["10|1"]]) {
+    await run(events);
+    passes();
+  }
+  expect(r).toMatchObject({ failures: 0, paused: null });
+  // A run that never met the case says nothing of it.
+  await run(["11|1"], [], { caseKey: "sample-02" });
+  expect(w.t.result?.text).toBe("All other cases are done.");
+  // An update of its own behind the hold: the run answers for it, also when it tells it twice.
+  await run(["10|1", "10|2", "10|2"], [need("extract")]);
+  fails();
+  // The same steps again are nothing new; evidence, a check or other material is.
+  const other = { step: "validate", input: sha256("other"), evidence: "other" };
+  for (const steps of [
+    [need("extract", true)],
+    [need("extract", true), need("validate", true)],
+    [need("extract", true), other],
+  ]) {
+    await run(["10|2"], steps);
+    fails();
+    await run(["10|2"], steps);
+    passes();
+  }
+  // So is a check for the very update in doubt, which cannot take it any more: the run that
+  // brought it fails, the same words again do not stop the routine.
+  await run(["10|1"], [need("validate", true)]);
+  fails();
+  for (let i = 0; i < 3; i++) {
+    await run(["10|1"], [need("validate", true)]);
+    passes();
+  }
+  expect(r).toMatchObject({ failures: 0, paused: null });
+  // Another hold is not a delivery in doubt: it fails every run, as before.
   transaction(w.rt.store.root, (j) => {
-    j.cases[key]!.hold = "Unconfirmed outcome. Check the case before retrying.";
+    j.cases[key]!.hold = "Multiple bound reserves";
   });
-  reply(w.rt, "done");
-  await w.rt.processThread("s", "worker");
-  expect(w.t.state).toBe("failed");
-  expect(w.t.result?.text).toContain("All other cases are done.");
-  expect(w.t.result?.text).toContain("Case thread has not confirmed processing.");
+  await run(["10|1"]);
+  fails();
 });
 
 test("AGT-596: the held report is told once; a later message in the thread does not repeat it", async () => {

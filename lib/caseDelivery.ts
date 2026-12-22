@@ -23,6 +23,7 @@ import {
   type Destination,
   defer,
   dropImpossible,
+  ended,
   type Fact,
   type Flight,
   factId,
@@ -46,7 +47,7 @@ import {
   update,
 } from "./caseJournal.ts";
 import { caseCandidate, denial, observe, resetDate, resource, timed } from "./caseQuota.ts";
-import { eventKeyOf, openProblem, register, runKey, stepId } from "./caseSteps.ts";
+import { eventKeyOf, noteMet, openProblem, register, runKey, stepId } from "./caseSteps.ts";
 import { reconcileWork, sendToWork, workDispatch } from "./caseWork.ts";
 import { outsideThreadCircle } from "./circles.ts";
 import { chainAfter } from "./fallback.ts";
@@ -332,7 +333,19 @@ function take(
     c.pending.push(fact);
     return state();
   }
+  const first = !j.deliveries?.[run]?.some((d) => d.id === known.id);
   noteDelivery(j, run, key, known.id);
+  // AGT-622: a step, its evidence or a stricter draft the journal lacks is this run's own,
+  // also where the update can no longer take it.
+  const lacking = needs.filter((need) => {
+    const s = j.steps?.[idOf(need)];
+    return !s || (!!need.evidence && !s.evidence) || (!!s.independent && !need.independent);
+  });
+  const brought = lacking.map((need) =>
+    keyFor(idOf(need), need.evidence ? "evidence" : "", need.independent ? "independent" : ""),
+  );
+  noteMet(j, run, known.id, brought, first);
+  const idle = needs.map(idOf).filter((id) => !j.steps?.[id] || ended(j, id));
   const fact = known.fact;
   const path = keyFor(slug, a.caseKey, event);
   const held =
@@ -355,6 +368,15 @@ function take(
     const old = wanted.map((need) => [kindOf(need), idOf(need)] as const);
     const open = register(j, slug, t, { ...a, steps: wanted }, r.scopeHash).filter((id) =>
       owed(j, id),
+    );
+    // A step owed only from now on, new or ended before, is this run's own too.
+    const again = open.filter((id) => idle.includes(id));
+    noteMet(
+      j,
+      run,
+      known.id,
+      again.map((id) => keyFor(id, run)),
+      false,
     );
     if (fact) {
       for (const [gone, next] of old)
