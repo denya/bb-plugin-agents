@@ -370,18 +370,75 @@ test("a failed turn whose started items cannot be read is not judged until they 
   expect(w.task.unread).toBeUndefined();
 });
 
-test("the front desk: while its turn is not read, no Retry line and no stop", async () => {
-  for (const status of ["error", "active"]) {
-    const w = await world("front-desk");
-    const entry = await userTurn(w.store, "s", "Hello");
-    startTurn(w.store.require("s").agent.frontDesk, entry);
-    w.turn(1, 10);
-    w.status = status;
-    w.down = { status: 503, type: "turn/completed" };
-    await w.pass(180);
+/** A user's turn on the front desk whose history cannot be read; its newest event can. */
+async function unreadDesk(status: string, delivery: "sent" | "pending" = "sent") {
+  const w = await world("front-desk");
+  const entry = await userTurn(w.store, "s", "First message");
+  await w.store.patch("s", entry, { delivery });
+  startTurn(w.store.require("s").agent.frontDesk, entry);
+  w.turn(1, 10);
+  w.status = status;
+  w.down = { status: 503, type: "turn/completed" };
+  const retries = () =>
+    w.store
+      .view("s")
+      .flatMap((e) => (e.kind === "notice" && e.action === "retry-front-desk" ? [e] : []));
+  return Object.assign(w, { entry, retryLines: retries });
+}
+
+test("the front desk: while its turn is not read, no Retry line and no stop without a stale event", async () => {
+  // A failed session; a session that still writes; one whose newest event cannot be read either.
+  for (const [status, newest] of [
+    ["error", "old"],
+    ["active", "fresh"],
+    ["active", "unreadable"],
+  ]) {
+    const w = await unreadDesk(status as string);
+    if (newest === "unreadable") w.down = { status: 503 };
+    for (let i = 0; i < 18; i++) {
+      const last = w.rows.at(-1);
+      if (newest === "fresh" && last) last.createdAt = w.now + 9 * MIN;
+      await w.pass(10);
+    }
     expect(w.told()).toHaveLength(1);
     expect(w.told()[0]?.link?.threadId).toBe("thr_fd");
-    expect(w.store.view("s").filter((e) => e.kind === "notice" && e.action)).toHaveLength(0);
+    expect(w.retryLines()).toHaveLength(0);
     expect(w.stops).toBe(0);
   }
+});
+
+for (const delivery of ["sent", "pending"] as const)
+  test(`a stale active desk that is not read (${delivery}): Retry stops it and the next message goes through`, async () => {
+    const w = await unreadDesk("active", delivery);
+    const stopped: string[] = [];
+    w.rt.sdk.threads.stop = (async ({ threadId }: { threadId: string }) => {
+      stopped.push(threadId);
+      w.status = "idle";
+    }) as never;
+    const next = await w.rt.chatSend("s", {
+      clientKey: "ck_next_message_0001",
+      text: "Next message",
+      attachments: [],
+      replyTo: null,
+      sender: { kind: "user" },
+    });
+    expect(next.held).toBe(true);
+    await w.pass(20);
+    expect(w.retryLines()).toHaveLength(1);
+    expect(w.retryLines()[0]?.retryEntry).toBe(w.entry);
+    expect([stopped.length, w.spawns]).toEqual([0, 0]);
+
+    await w.rt.retryFrontDesk("s", w.retryLines()[0]?.id);
+    expect(stopped).toEqual(["thr_fd"]);
+    expect(w.spawns).toBe(1);
+    expect(w.store.require("s").agent.frontDesk.threadId).toBe("thr_new");
+    await w.pass(10);
+    expect(w.store.entry("s", next.id)).toMatchObject({ held: false, delivery: "sent" });
+  });
+
+test("a stale active desk that is not read: without the user's Retry nothing is stopped or sent again", async () => {
+  const w = await unreadDesk("active");
+  await w.pass(190);
+  expect(w.retryLines()).toHaveLength(1);
+  expect([w.sends, w.stops, w.retries, w.spawns]).toEqual([0, 0, 0, 0]);
 });
