@@ -574,6 +574,162 @@ test("AGT-602: a chat new to a list is not held by an edit page when its message
   expect(read.fresh.map(({ id }) => id)).toEqual(["100|3"]);
 });
 
+test("AGT-602: a restorable edit reaches a chat without a mark, and its unproven messages stay held", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+  const key = `tg:${tg.path}:100`;
+  const edited = new Date(T0 + 2000).toISOString();
+  for (const id of [1, 2]) tg.add(100, id, T0 + 1000);
+  tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 1", [edited]);
+  // As in the test above, but the edited row is still in the archive.
+  const other: ReaderSubscription = {
+    source: { kind: "tg-archive", path: tg.path, chatIds: ["100"], staleMinutes: 30 },
+    state: { ...base(), cursor: { [key]: "1" }, editMark: { [key]: new Date(0).toISOString() } },
+  };
+  const io = { sql: sqliteJson, gws: noGws };
+  await readSharedSource(rt, other, [other], T0 + 5000, io);
+  const later = T0 + 8 * DAY_MS;
+  tg.add(100, 3, later);
+  await tg.touch(later);
+  const sub: ReaderSubscription = {
+    source: dynamic(tg.path),
+    state: { ...base(), editMark: {} },
+  };
+
+  // A read that fails for a moment proves nothing: both marks stay.
+  let scans = 0;
+  const flaky: SqlRunner = async (path, query) => {
+    if (query.includes("UNION ALL") && ++scans > 1) throw new Error("database is locked");
+    return sqliteJson(path, query);
+  };
+  await expect(
+    readSharedSource(rt, sub, [other, sub], later, { sql: flaky, gws: noGws }),
+  ).rejects.toThrow("retention gap");
+
+  const first = await readSharedSource(rt, sub, [other, sub], later + 60_000, io);
+  expect(first.fresh.map(({ id, editOf }) => [id, editOf])).toEqual([["100|1", "100|1"]]);
+  expect(first.max).toEqual({});
+  expect(first.editMax).toEqual({ [key]: `${edited}|1` });
+  expect(first.held).toBe(1);
+
+  // The next pass must not take the chat for a new one; new edits still arrive.
+  const edited2 = new Date(later + 90_000).toISOString();
+  tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 2", [edited2]);
+  const next = { ...sub, state: { ...sub.state, editMark: { ...first.editMax } } };
+  const second = await readSharedSource(rt, next, [other, next], later + 120_000, io);
+  expect(second.fresh.map(({ id, editOf }) => [id, editOf])).toEqual([["100|2", "100|2"]]);
+  expect(second.max).toEqual({});
+  expect(second.held).toBe(1);
+
+  // The owner's confirmed boundary is the way out.
+  const confirmed = { ...next, state: { ...next.state, rebaseGap: true as const } };
+  const resumed = await readSharedSource(rt, confirmed, [other, confirmed], later + 180_000, io);
+  expect(resumed.retentionGap).toBe(true);
+  expect(resumed.max).toEqual({ [key]: "3" });
+});
+
+test("AGT-602: an edit the probe would not deliver does not hold a chat new to its list", async () => {
+  // Made before the probe existed, or the user's own on a probe without their messages.
+  for (const [at, out] of [
+    [T0 - 3000, 0],
+    [T0 + 1000, 1],
+  ] as const) {
+    const { rt, root } = await fakeRuntime({});
+    const tg = await tgArchive(root);
+    tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+    const key = `tg:${tg.path}:100`;
+    const io = { sql: sqliteJson, gws: noGws };
+    for (const id of [1, 2]) tg.add(100, id, at, out);
+    tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 1", [
+      new Date(at + 1000).toISOString(),
+    ]);
+    const other: ReaderSubscription = {
+      source: { kind: "tg-archive", path: tg.path, chatIds: ["100"], staleMinutes: 30 },
+      state: { ...base(), cursor: { [key]: "1" }, editMark: { [key]: new Date(0).toISOString() } },
+    };
+    await readSharedSource(rt, other, [other], T0 + 5000, io);
+    const later = T0 + 8 * DAY_MS;
+    tg.add(100, 3, later);
+    await tg.touch(later);
+    const sub: ReaderSubscription = { source: dynamic(tg.path), state: base() };
+    const read = await readSharedSource(rt, sub, [other, sub], later, io);
+    expect(read.held).toBeUndefined();
+    expect(read.fresh.map(({ id }) => id)).toEqual(["100|3"]);
+    expect(read.max).toEqual({ [key]: "3" });
+  }
+});
+
+test("AGT-602: a chat without a mark is judged by all its edit pages, not by the first one", async () => {
+  // The user's own edits only: nothing to deliver. Or the first edited row is gone, the second is not.
+  for (const own of [true, false]) {
+    const { rt, root } = await fakeRuntime({});
+    const tg = await tgArchive(root);
+    tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+    const key = `tg:${tg.path}:100`;
+    const io = { sql: sqliteJson, gws: noGws };
+    for (const id of [1, 2]) tg.add(100, id, T0 + 1000, own ? 1 : 0);
+    const edit = (id: number, at: number) =>
+      tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = ?", [
+        new Date(at).toISOString(),
+        id,
+      ]);
+    const other: ReaderSubscription = {
+      source: { kind: "tg-archive", path: tg.path, chatIds: ["100"], staleMinutes: 30 },
+      state: { ...base(), cursor: { [key]: "1" }, editMark: { [key]: new Date(0).toISOString() } },
+    };
+    // Two edits read a day apart leave the journal a day apart: two pages.
+    edit(1, T0 + 2000);
+    await readSharedSource(rt, other, [other], T0 + 5000, io);
+    edit(2, T0 + DAY_MS);
+    await readSharedSource(rt, other, [other], T0 + DAY_MS + 5000, io);
+    const current = { ...other, state: { ...other.state, rebaseGap: true as const } };
+    await readSharedSource(rt, current, [current], T0 + 7.5 * DAY_MS, io);
+    const later = T0 + 9 * DAY_MS;
+    tg.add(100, 3, later);
+    if (!own) tg.db.run("DELETE FROM messages WHERE message_id = 1");
+    await tg.touch(later);
+    const sub: ReaderSubscription = { source: dynamic(tg.path), state: base() };
+    const read = await readSharedSource(rt, sub, [other, sub], later, io);
+    expect(read.fresh.map(({ id }) => id)).toEqual([own ? "100|3" : "100|2"]);
+    expect(read.max).toEqual(own ? { [key]: "3" } : {});
+    expect(read.held).toBe(own ? undefined : 1);
+    expect(read.editMax).toEqual({ [key]: `${new Date(T0 + DAY_MS).toISOString()}|2` });
+  }
+});
+
+test("AGT-602: messages the journal can prove reach a chat without a mark even when its edits cannot be proven", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+  const key = `tg:${tg.path}:100`;
+  const io = { sql: sqliteJson, gws: noGws };
+  for (const id of [1, 2]) tg.add(100, id, T0 + 1000);
+  // The other probe already had an edit mark, so the journal's edits start above the epoch.
+  const other: ReaderSubscription = {
+    source: { kind: "tg-archive", path: tg.path, chatIds: ["100"], staleMinutes: 30 },
+    state: {
+      ...base(),
+      cursor: { [key]: "0" },
+      editMark: { [key]: new Date(T0 + 500).toISOString() },
+    },
+  };
+  await readSharedSource(rt, other, [other], T0 + 2000, io);
+  tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 1", [
+    new Date(T0 + 3000).toISOString(),
+  ]);
+  await readSharedSource(rt, other, [other], T0 + 5000, io);
+  const later = T0 + 8 * DAY_MS;
+  tg.add(100, 3, later);
+  await tg.touch(later);
+  const sub: ReaderSubscription = { source: dynamic(tg.path), state: base() };
+  const read = await readSharedSource(rt, sub, [other, sub], later, io);
+  expect(read.fresh.map(({ id }) => id).sort()).toEqual(["100|1", "100|2", "100|3"]);
+  expect(read.max).toEqual({ [key]: "3" });
+  // The edits start at the journal's edge: message 1 was just delivered as it stands now.
+  expect(read.editMax).toEqual({ [key]: `${new Date(T0 + 3000).toISOString()}|1` });
+});
+
 test("AGT-602: pages one subscriber cannot restore do not use up another subscriber's turn", async () => {
   const dead = [100, 101, 102, 103];
   const { rt, tg, io, key, later } = await prunedArchive([...dead, 200]);

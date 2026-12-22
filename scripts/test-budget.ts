@@ -233,7 +233,10 @@ import { testPlan } from "./test-area.ts";
 // an evicted edit are replayed, a new chat is not held, dead pages do not starve another reader.
 // AGT-604 (second round): +6 for a replacement that fails to start: after its load, in it, before
 // its claim; its chat records kept; no access or pause change without the place; an unreadable mark.
-const TEST_CEILING = 2342;
+// AGT-602 (R23): +4 for a chat without a mark whose one direction only can be restored: its edits
+// arrive and its messages stay held, an edit nobody would get holds nothing, several edit pages are
+// judged together, messages arrive when the edits have no proof.
+const TEST_CEILING = 2346;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

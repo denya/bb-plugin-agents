@@ -72,12 +72,15 @@ type Reader = {
   recovered: Map<string, ProbeMessage[]>;
   /** Replay pages that could not be restored the last time they were tried. */
   failed: ReadonlySet<string>;
+  /** The failed ones whose rows the source answered for and no longer has whole. */
+  gone: ReadonlySet<string>;
 };
 export type ReaderSubscription = { source: ProbeSource; state: ReadState };
 type InFlight = { promise: Promise<Reader>; at: number };
 const readers = new WeakMap<Runtime, Map<string, InFlight>>();
 /** Per journal: when each wanted replay page was last tried and whether it was restored. */
-const replayTries = new WeakMap<Runtime, Map<string, Map<string, { at: number; ok: boolean }>>>();
+type ReplayTry = { at: number; ok: boolean; gone?: true };
+const replayTries = new WeakMap<Runtime, Map<string, Map<string, ReplayTry>>>();
 const recentMailboxes = new WeakMap<Runtime, { connection: string; at: number; mailbox: string }>();
 
 /** Telegram's snapshot link is stable across archive rotations. */
@@ -336,12 +339,29 @@ function replayId(proof: ReplayProof): string {
 
 /** One direction (messages or edits) where the journal dropped rows past a subscriber's mark. */
 type Missed = { edit: boolean; lost: string; unmarked: boolean; proof?: ReplayProof };
+type MissedChat = {
+  missed: Missed[];
+  /** The chat has no mark and one direction has no proof: it is new if the other's pages give nothing. */
+  unsure?: true;
+  /** Dropped messages have no proof: they keep their missing mark, the edits go on. */
+  holdMessages?: true;
+};
+
+/** When a chat without a mark counts as enrolled; undefined when its rows are never delivered. */
+function enrolledAt(target: ProbeSource, state: ReadState): string | undefined {
+  if (target.kind !== "tg-archive" || !target.chats || !("privateOnly" in target.chats)) return;
+  return state.since ?? state.lastReadAt ?? undefined;
+}
 
 /**
  * What a subscriber missed in one chat. A chat of a dynamic Telegram list without
- * a mark gets the pages the journal can prove from its very start. Without such a
- * proof in every unmarked direction it is new to this subscriber and starts at the
- * journal's present edge, so rows dropped before it joined are no loss (AGT-602).
+ * a mark gets the pages the journal can prove from its very start. Without any such
+ * proof it is new to this subscriber and starts at the journal's present edge, so
+ * rows dropped before it joined are no loss (AGT-602). With a proof in one direction
+ * only, that direction is replayed. Messages without a proof are then held, and an
+ * edit mark without a message mark says so to the next pass. Edits without a proof
+ * start at the edge: the replayed messages are read as they stand now, so only edits
+ * of messages older than those pages are skipped, and the log says so.
  */
 function missedIn(
   snapshot: Journal,
@@ -349,7 +369,7 @@ function missedIn(
   target: ProbeSource,
   targetKey: string,
   state: ReadState,
-): Missed[] {
+): MissedChat {
   const missed: Missed[] = [];
   for (const edit of [false, true]) {
     const lost = (edit ? snapshot.droppedEdits : snapshot.dropped)[key];
@@ -366,11 +386,40 @@ function missedIn(
     );
     missed.push({ edit, lost, unmarked: mark === undefined, ...(proof ? { proof } : {}) });
   }
-  const joined =
-    target.kind === "tg-archive" &&
-    !!target.chats &&
-    missed.some(({ unmarked, proof }) => unmarked && !proof);
-  return joined ? missed.filter(({ unmarked }) => !unmarked) : missed;
+  const unproven = missed.filter(({ unmarked, proof }) => unmarked && !proof);
+  if (target.kind !== "tg-archive" || !target.chats || !unproven.length) return { missed };
+  const marked = missed.filter(({ unmarked }) => !unmarked);
+  const enrolled = enrolledAt(target, state);
+  const messages = unproven.some(({ edit }) => !edit);
+  if (enrolled && messages && state.editMark?.[targetKey] !== undefined)
+    return { missed: marked, holdMessages: true };
+  const provable = missed.find(({ unmarked, proof }) => unmarked && proof);
+  // Edits from before the enrollment are never delivered, so they decide nothing.
+  if (
+    !enrolled ||
+    !provable ||
+    (provable.edit && Date.parse(provable.lost.split("|")[0]!) <= Date.parse(enrolled))
+  )
+    return { missed: marked };
+  const { edit, lost } = provable;
+  const chain: ReplayProof[] = [];
+  for (let page = provable.proof; page && chain.length < REPLAY_PAGES; ) {
+    const { to } = page;
+    chain.push(page);
+    page = snapshot.replay.find(
+      (entry) =>
+        entry.key === key && entry.edit === edit && entry.from === to && later(edit, entry.to, to),
+    );
+  }
+  return {
+    missed: chain.map((proof, index) => ({
+      ...provable,
+      proof,
+      lost: index < chain.length - 1 ? proof.to : lost,
+    })),
+    unsure: true,
+    ...(messages ? { holdMessages: true as const } : {}),
+  };
 }
 
 function sliceSource(source: ProbeSource, key: string): ProbeSource {
@@ -589,7 +638,7 @@ async function poll(
     if (state.rebaseGap) continue;
     for (const chat of chatsOf(subscribed)) {
       const key = chatKey(source, chat);
-      const missed = missedIn(next, key, original, sourceKey(source, key, original), state);
+      const { missed } = missedIn(next, key, original, sourceKey(source, key, original), state);
       const pages = missed.flatMap(
         ({ proof }): Array<[string, ReplayProof]> => (proof ? [[replayId(proof), proof]] : []),
       );
@@ -619,9 +668,10 @@ async function poll(
   const scopedIO = { ...io, gws: gwsForMailbox(io.gws, mailbox) };
   for (const [page, proof] of turn) {
     if (rt.disposed || rt.settings.probesStopped) break;
-    const items = await recoverPage(source, proof, next, now, scopedIO).catch(() => null);
+    // null: the source answered and the page is no longer whole; undefined: it did not answer.
+    const items = await recoverPage(source, proof, next, now, scopedIO).catch(() => undefined);
     if (items) recovered.set(page, items);
-    tries.set(page, { at: now, ok: !!items });
+    tries.set(page, { at: now, ok: !!items, ...(items === null ? { gone: true as const } : {}) });
   }
   const perJournal = replayTries.get(rt) ?? new Map<string, typeof tries>();
   replayTries.set(rt, perJournal.set(id, tries));
@@ -633,6 +683,7 @@ async function poll(
     matches: new Map(),
     recovered,
     failed: new Set([...tries].flatMap(([page, { ok }]) => (ok ? [] : [page]))),
+    gone: new Set([...tries].flatMap(([page, { gone }]) => (gone ? [page] : []))),
     ...(mailbox ? { mailbox } : {}),
   };
 }
@@ -693,22 +744,56 @@ export async function readSharedSource(
   let recoveryPending = false;
   /** Chats that wait for a replay page; `lost` of them cannot be restored now. */
   const held = new Set<string>();
+  /** Chats that deliver edits only: their dropped messages have no proof. */
+  const heldMessages = new Set<string>();
   let lost = 0;
   let joined = 0;
+  let editsAtEdge = 0;
   const replayed: ProbeMessage[] = [];
   const replayAges = new Map<string, number>();
   const bounds = new Map<string, { cursor?: string; edit?: string }>();
   for (const key of watched) {
     const targetKey = sourceKey(shared.source, key, source);
     if (shared.read.lastOut?.[key] !== undefined) lastOut[targetKey] = shared.read.lastOut[key]!;
-    const missed = missedIn(shared.snapshot, key, source, targetKey, state);
+    let { missed, unsure, holdMessages } = missedIn(shared.snapshot, key, source, targetKey, state);
     const pages: Array<Missed & { proof: ReplayProof; items: ProbeMessage[] }> = [];
-    if (headOnly || state.rebaseGap) retentionGap ||= missed.length > 0;
+    if (headOnly || state.rebaseGap) retentionGap ||= missed.length > 0 || !!holdMessages;
     else {
-      if (state.cursor[targetKey] === undefined && !missed.length && shared.snapshot.dropped[key])
+      const restored = (proof?: ReplayProof): ProbeMessage[] | undefined => {
+        if (!proof) return;
+        const page = replayId(proof);
+        return shared.recovered.get(page) ?? (unsure && shared.gone.has(page) ? [] : undefined);
+      };
+      const enrolled = Date.parse(enrolledAt(source, state) ?? "");
+      // A chat without a mark is new to this subscriber when its provable pages are
+      // gone or hold nothing it would get.
+      const nothing = ({ edit, lost, proof }: Missed): boolean => {
+        const items = restored(proof);
+        return (
+          !!proof &&
+          !!items &&
+          !later(edit, lost, proof.to) &&
+          !items.some(
+            (item) =>
+              (!item.own || ("includeOwner" in source && source.includeOwner)) &&
+              (item.at ?? 0) > enrolled,
+          )
+        );
+      };
+      if (unsure && missed.every(nothing)) {
+        missed = [];
+        holdMessages = undefined;
+      }
+      if (unsure && missed.length && !holdMessages) editsAtEdge += 1;
+      if (
+        state.cursor[targetKey] === undefined &&
+        !missed.length &&
+        !holdMessages &&
+        shared.snapshot.dropped[key]
+      )
         joined += 1;
       for (const miss of missed) {
-        const items = miss.proof && shared.recovered.get(replayId(miss.proof));
+        const items = restored(miss.proof);
         if (miss.proof && items) pages.push({ ...miss, proof: miss.proof, items });
       }
       // The chat keeps its marks and delivers nothing, so nothing in it is skipped;
@@ -719,8 +804,13 @@ export async function readSharedSource(
         else recoveryPending = true;
         continue;
       }
+      if (holdMessages) {
+        heldMessages.add(key);
+        lost += 1;
+      }
     }
-    if (shared.snapshot.cursor[key] !== undefined) max[targetKey] = shared.snapshot.cursor[key]!;
+    if (shared.snapshot.cursor[key] !== undefined && !heldMessages.has(key))
+      max[targetKey] = shared.snapshot.cursor[key]!;
     if (shared.snapshot.edits[key] !== undefined) editMax[targetKey] = shared.snapshot.edits[key]!;
     for (const { edit, lost: dropped, proof, items } of pages) {
       replayed.push(...items);
@@ -741,7 +831,11 @@ export async function readSharedSource(
   }
   if (joined)
     rt.bb.log.info(`probe reader: ${joined} chat(s) new to a list start at the journal's edge`);
-  if (lost && lost === watched.size)
+  if (editsAtEdge)
+    rt.bb.log.info(
+      `probe reader: messages of ${editsAtEdge} chat(s) new to a list are replayed, edits of older messages start at the journal's edge`,
+    );
+  if (lost && lost === watched.size && !heldMessages.size)
     throw new Error(
       "Probe source retention gap: messages left the reader's journal unread and could not be restored. The cursor is kept.",
     );
@@ -785,6 +879,7 @@ export async function readSharedSource(
       (item) =>
         watched.has(item.key) &&
         !held.has(item.key) &&
+        (!!item.v || !heldMessages.has(item.key)) &&
         (!item.own || ("includeOwner" in source && source.includeOwner)),
     )
     .map((item) => ({
@@ -793,13 +888,8 @@ export async function readSharedSource(
     }))
     .filter((item) => {
       if (source.kind === "tg-archive" && source.chats && state.cursor[item.key] === undefined) {
-        const enrolledAt = state.since ?? state.lastReadAt;
-        if (
-          !("privateOnly" in source.chats) ||
-          !enrolledAt ||
-          (item.at ?? 0) <= Date.parse(enrolledAt)
-        )
-          return false;
+        const enrolled = enrolledAt(source, state);
+        if (!enrolled || (item.at ?? 0) <= Date.parse(enrolled)) return false;
       }
       if (item.v) {
         const edit = `${new Date(item.v).toISOString()}|${item.id.split("|").at(-1)}`;
