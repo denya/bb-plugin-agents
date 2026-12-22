@@ -191,6 +191,7 @@ export function closeRoutedMessage(task: Task, now = Date.now()): Effects {
   task.closedAt = nowIso(now);
   task.finishedAt = task.finishedAt ?? task.closedAt;
   task.needsYou = null;
+  delete task.unread;
   return { ...none, card: { event: "closed", text: "" } };
 }
 

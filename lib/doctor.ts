@@ -544,7 +544,7 @@ export async function doctorFix(rt: Runtime, home = homedir()): Promise<string[]
     await rt.store.run(slug, async () => {
       const fd = rt.store.require(slug).agent.frontDesk;
       if (fd.threadId && (await threadState(rt, fd.threadId)) === "gone") {
-        rt.forgetFrontDesk(slug);
+        await rt.forgetFrontDesk(slug);
         done.push(`${label}: dropped a front desk whose session is gone`);
       }
       await rt.store.saveAgent(slug);

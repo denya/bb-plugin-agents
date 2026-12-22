@@ -2,7 +2,8 @@
 // Synthetic data only. The fake refuses a page over its byte budget, as BB does (8 MiB).
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { DESK_STALL_MS, DESK_START_MS } from "./deskWatch.ts";
-import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, tick, userTurn, waitFor } from "./fakes.ts";
+import { trackRoute } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { correlationKeysOf } from "./stateblock.ts";
 import type { EventRowLike } from "./turns.ts";
@@ -42,17 +43,24 @@ async function world(role: "worker" | "front-desk" = "worker") {
     stops: 0,
     retries: 0,
     spawns: 0,
+    /** Threads BB no longer has. */
+    gone: new Set<string>(),
   };
+  const thread = (id: string) => ({
+    id,
+    providerId: id === "thr_new" ? "codex" : "claude-code",
+    environmentId: "env_1",
+    projectId: "proj_personal",
+    status: w.status,
+    archivedAt: null,
+    deletedAt: null,
+    queuedMessageCount: 0,
+  });
   const f = await fakeRuntime({
-    get: async ({ threadId }: { threadId: string }) => ({
-      id: threadId,
-      environmentId: "env_1",
-      projectId: "proj_personal",
-      status: w.status,
-      archivedAt: null,
-      deletedAt: null,
-      queuedMessageCount: 0,
-    }),
+    get: async ({ threadId }: { threadId: string }) => {
+      if (w.gone.has(threadId)) throw fail(404, "gone");
+      return thread(threadId);
+    },
     list: async () => [],
     send: async () => {
       w.sends++;
@@ -75,6 +83,8 @@ async function world(role: "worker" | "front-desk" = "worker") {
     queuedMessages: { list: async () => [], delete: async () => ({}) },
     events: {
       list: async (a: Args) => {
+        if (w.gone.has(a.threadId)) throw fail(404, "gone");
+        if (a.threadId === "thr_new") return [];
         if (w.down && (!w.down.type || a.types?.includes(w.down.type)))
           throw fail(w.down.status, "down");
         const limit = Number(a.limit ?? 100);
@@ -147,8 +157,8 @@ async function world(role: "worker" | "front-desk" = "worker") {
     add("turn/completed", { status: "completed" });
   };
   /** The plugin's own ways in: the thread's idle event, then the 10-minute pass. */
-  const idle = async () => {
-    f.rt.onThreadSettled({ id: threadId, status: "idle" } as never);
+  const idle = async (failure?: { error: string | null }) => {
+    f.rt.onThreadSettled({ id: threadId, status: "idle" } as never, failure);
     await f.store.run("s", async () => {});
   };
   const pass = async (minutes: number, step = 10) => {
@@ -164,7 +174,34 @@ async function world(role: "worker" | "front-desk" = "worker") {
     f.store
       .view("s")
       .flatMap((e) => (e.kind === "notice" && e.eventKey?.startsWith("unread:") ? [e] : []));
-  return Object.assign(w, { ...f, task, turn, idle, pass, cards, told });
+  const say = (text: string, provider: string) =>
+    f.rt.chatSend("s", {
+      clientKey: `ck_${text.replace(/\W/g, "").padEnd(16, "0")}`,
+      text,
+      attachments: [],
+      sender: { kind: "user" },
+      replyTo: null,
+      pick: { provider, model: "m", reasoning: "high", label: "M" },
+    });
+  const answers = (text: string) =>
+    f.store.view("s").filter((e) => e.kind === "agent" && e.text.includes(text)).length;
+  const notices = (key: string) =>
+    f.store.view("s").flatMap((e) => (e.kind === "notice" && e.eventKey?.includes(key) ? [e] : []));
+  const message = (text: string) =>
+    f.store.view("s").find((e): e is UserEntry => e.kind === "user" && e.text === text);
+  return Object.assign(w, {
+    ...f,
+    task,
+    turn,
+    idle,
+    pass,
+    cards,
+    told,
+    say,
+    answers,
+    notices,
+    message,
+  });
 }
 
 test("1 a page over the limit is read in smaller parts: the result comes at once", async () => {
@@ -510,3 +547,213 @@ for (const [kind, limit] of [
     expect(shown).toEqual(["The late answer.", "The next answer."]);
     expect(sent).toEqual([next.clientKey]);
   });
+
+// ----- the next message, and how an unread turn ends (review of the first fix) -----
+
+for (const provider of ["codex", "claude-code"])
+  test(`an answer not read yet survives the next message (${provider}): it waits, then goes`, async () => {
+    const w = await world("front-desk");
+    w.rt.unreadRetryMs = 5;
+    await userTurn(w.store, "s", "First question");
+    w.turn(1, 10, "First answer.");
+    w.down = { status: 503 };
+    await w.idle();
+    await w.say("Second question", provider);
+    expect(w.message("Second question")).toMatchObject({ delivery: "queued", held: true });
+    expect(w.store.require("s").agent.frontDesk).toMatchObject({ threadId: "thr_fd" });
+    expect(w.notices("unread-wait:")).toHaveLength(1);
+    // The wait and its reason survive a reload.
+    const fd = w.store.require("s").agent.frontDesk;
+    fd.unread = JSON.parse(JSON.stringify(fd.unread));
+    await tick(20);
+    expect([w.sends, w.spawns]).toEqual([0, 0]);
+    w.down = null;
+    // Not the 10-minute pass: the reread itself lets the message go.
+    await waitFor(() => w.sends + w.spawns === 1);
+    await w.pass(120);
+    expect(w.answers("First answer.")).toBe(1);
+    expect(w.notices("unread-wait:")).toHaveLength(1);
+    expect(w.message("Second question")?.held).toBe(false);
+    expect([w.sends, w.spawns]).toEqual(provider === "codex" ? [0, 1] : [1, 0]);
+  });
+
+test("the wait has an end: after an hour one line with the thread, and the next message goes", async () => {
+  const w = await world("front-desk");
+  await userTurn(w.store, "s", "First question");
+  w.turn(1, 10, "First answer.");
+  w.down = { status: 503 };
+  await w.idle();
+  await w.say("Second question", "codex");
+  await w.pass(50);
+  expect([w.spawns, w.notices("unread-end:").length]).toEqual([0, 0]);
+  await w.pass(70);
+  expect(w.spawns).toBe(1);
+  expect(w.notices("unread-end:")).toHaveLength(1);
+  expect(w.notices("unread-end:")[0]?.text).toContain("bb thread output thr_fd");
+});
+
+test("after the end of the wait an answer that can be read still comes, once", async () => {
+  const w = await world("front-desk");
+  await userTurn(w.store, "s", "First question");
+  w.turn(1, 10, "First answer.");
+  w.down = { status: 503 };
+  await w.idle();
+  await w.pass(180);
+  expect(w.notices("unread-end:")).toHaveLength(1);
+  w.down = null;
+  await w.pass(30);
+  expect(w.answers("First answer.")).toBe(1);
+  expect(w.notices("unread-end:")).toHaveLength(1);
+});
+
+for (const how of ["the event", "the pass", "the next message"])
+  test(`a desk gone with its answer unread (${how}): one line with Retry, and the next message goes`, async () => {
+    const w = await world("front-desk");
+    const first = await userTurn(w.store, "s", "First question");
+    w.turn(1, 10, "First answer.");
+    w.down = { status: 503 };
+    await w.idle();
+    w.gone.add("thr_fd");
+    if (how === "the event") {
+      w.rt.onThreadGone({ id: "thr_fd", deletedAt: 1 } as never);
+      await w.store.run("s", async () => {});
+    }
+    if (how !== "the next message") await w.pass(10);
+    await w.say("Second question", "codex");
+    await w.pass(30);
+    expect(w.notices("unread-gone:")).toMatchObject([
+      { action: "retry-front-desk", retryEntry: first },
+    ]);
+    expect(w.notices("unread-wait:")).toHaveLength(0);
+    expect(w.spawns).toBe(1);
+  });
+
+test("a desk that died while it could not be read says so once it can, with Retry", async () => {
+  const w = await world("front-desk");
+  const first = await userTurn(w.store, "s", "First question");
+  w.turn(1, 10);
+  w.rows.pop();
+  w.down = { status: 503 };
+  await w.idle({ error: "The provider process exited" });
+  w.down = null;
+  await w.pass(30);
+  const failed = w.notices(":failed:");
+  expect(failed).toMatchObject([{ action: "retry-front-desk", retryEntry: first }]);
+  expect(failed[0]?.text).toContain("The provider process exited");
+  expect(w.store.require("s").agent.frontDesk.unread).toBeUndefined();
+});
+
+test("work that died while it could not be read goes on as after any provider error; a turn begun since is left alone", async () => {
+  for (const again of [false, true]) {
+    const w = await world();
+    w.turn(1, 10);
+    w.rows.pop();
+    w.down = { status: 503 };
+    await w.idle({ error: "Tool crashed for good" });
+    expect(w.task.unread?.failure?.error).toBe("Tool crashed for good");
+    if (again)
+      w.rows.push({
+        seq: w.rows.length + 1,
+        type: "turn/started",
+        scope: { kind: "turn", turnId: "u2" },
+        createdAt: w.now + 5 * MIN,
+        data: {},
+      });
+    w.status = again ? "active" : "error";
+    w.down = null;
+    await w.pass(10);
+    expect(w.task.unread).toBeUndefined();
+    // The same as a failure that was read at once: the ladder of a provider error.
+    expect([w.task.recovery?.cause, w.task.eventCursor]).toEqual(
+      again ? [undefined, 0] : ["transient", w.rows.length],
+    );
+    expect(w.task.state).toBe("running");
+  }
+});
+
+for (const step of ["prepared", "sending"] as const)
+  test(`work whose thread is gone ends, though a send to another model waits (${step})`, async () => {
+    const w = await world();
+    w.task.recovery = {
+      phase: "continuing",
+      cause: "limit",
+      step,
+      sendKey: "k_send",
+      since: new Date(T0).toISOString(),
+    } as never;
+    w.gone.add("thr_w");
+    await w.pass(10);
+    expect(w.task.state).toBe("stopped");
+    expect(w.cards("stopped")).toBe(1);
+  });
+
+test("a message sent to a thread: not readable is one line, then the result once", async () => {
+  const w = await world();
+  w.rt.roles.delete("thr_w");
+  Object.assign(w.task, {
+    threadId: null,
+    route: {
+      threadId: "thr_w",
+      title: "Another thread",
+      rule: "named",
+      deliverySeq: 1,
+      queuedMessageId: null,
+      intentSeq: 0,
+      requestSeq: 1,
+      requestId: null,
+      turnId: "u1",
+    },
+  });
+  w.turn(1, 10, "Routed answer.");
+  w.down = { status: 503 };
+  await w.store.run("s", () => trackRoute(w.rt, "s", w.task));
+  expect(w.task.unread?.threadId).toBe("thr_w");
+  // BB refuses the thread itself too.
+  const get = w.rt.sdk.threads.get;
+  w.rt.sdk.threads.get = (async () => {
+    throw fail(503, "down");
+  }) as never;
+  await w.pass(24 * 60);
+  expect(w.task.state).toBe("running");
+  expect(w.told()).toHaveLength(1);
+  expect(w.told()[0]?.link?.threadId).toBe("thr_w");
+  w.rt.sdk.threads.get = get;
+  w.down = null;
+  await w.pass(20);
+  expect(w.cards("result")).toBe(1);
+  expect(w.told()).toHaveLength(1);
+  expect(w.task.unread).toBeUndefined();
+});
+
+test("a desk at its limit whose steps cannot be read moves on only after they are read", async () => {
+  const w = await world("front-desk");
+  const first = await userTurn(w.store, "s", "First question");
+  w.rt.settings.fallbackChain = "claude-code/m, claude-code/m2";
+  Object.assign(w.rt.sdk, {
+    providers: {
+      list: async () => [{ id: "claude-code", available: true }],
+      models: async () => ({
+        models: ["m", "m2"].map((model) => ({ model, id: model, displayName: model })),
+      }),
+    },
+  });
+  w.turn(1, 10);
+  const end = w.rows.at(-1);
+  if (end)
+    end.data = { status: "failed", error: { message: "You've hit your m limit · resets 3pm" } };
+  w.down = { status: 503, type: "item/started" };
+  // The turn's own rows are read; only the later read of its steps fails.
+  const mark = w.rt.listEvents.bind(w.rt);
+  w.rt.listEvents = ((id: string, after: number, types: string[] | null, max: number) =>
+    types?.length === 1 && types[0] === "item/started"
+      ? Promise.resolve([])
+      : mark(id, after, types, max)) as never;
+  await w.idle();
+  const fd = w.store.require("s").agent.frontDesk;
+  expect([fd.eventCursor, !!fd.unread, fd.route?.pending ?? false]).toEqual([0, true, false]);
+  w.down = null;
+  await w.pass(10);
+  expect(fd.route).toMatchObject({ key: first, current: { model: "m2" } });
+  await waitFor(() => w.sends === 1);
+  expect(w.notices(":failover")).toHaveLength(1);
+});

@@ -268,7 +268,10 @@ import { testPlan } from "./test-area.ts";
 // (lib/check.test.ts): for the caller and for avoid, on a fresh run and on a stored answer.
 // AGT-606 (WP2): +3 for the state file (lib/recovery.test.ts): a delivery and a quota update keep each
 // other's changes, the loaded plugin finds the file, no registered location opens nothing.
-const TEST_CEILING = 2410;
+// AGT-605 follow-up: +13 for how an unread turn ends (lib/eventsUnread.test.ts): the next message
+// waits for the answer (2), the end of the wait (2), a desk gone (3), a failure told late (2),
+// a gone thread with a send pending (2), a routed message, a desk at its limit.
+const TEST_CEILING = 2423;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

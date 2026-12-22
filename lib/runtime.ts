@@ -258,6 +258,7 @@ import {
   runningTurn,
   solicitedTurn,
   splitResultDetails,
+  startedAfter,
   TURN_EVENT_TYPES,
   type TurnOutcome,
   turnRequests,
@@ -284,7 +285,7 @@ import type {
   WakeDelivery,
   WorkerModel,
 } from "./types.ts";
-import { notesLimitOf, OPEN_STATES } from "./types.ts";
+import { notesLimitOf, OPEN_STATES, type Unread } from "./types.ts";
 import { rootMetric, rootOfExchange } from "./userRoot.ts";
 import { verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
@@ -600,6 +601,10 @@ export function isLive(t: Task): boolean {
 
 /** AGT-605: a thread that stays unreadable this long gets one line in the chat. */
 export const UNREAD_TELL_MS = 10 * 60_000;
+/** AGT-605: the front desk's next message waits this long at most for a reply that cannot be read. */
+export const UNREAD_HOLD_MS = 60 * 60_000;
+/** A read inside a turn's handling failed: the turn is left as not read, its cursor stays. */
+class UnreadError extends Error {}
 /** AGT-552: how long a routine run waits for its case steps before it reports without them. */
 export const CASE_WAIT_MS = 30 * 60_000;
 /** How long an unanswered browser question keeps the agent's browser for its task. */
@@ -1841,6 +1846,7 @@ export class Runtime {
       return;
     }
     if (switchDesk) {
+      if (desk === "missing") await this.endUnread(slug, "gone");
       await this.switchDeskIfNeeded(slug, want.provider, thread?.providerId ?? null);
       if (desk === "missing") await this.reconcileSends(slug);
     }
@@ -2164,6 +2170,7 @@ export class Runtime {
     const fd = this.store.require(slug).agent.frontDesk;
     if (!fd.threadId || want === was) return;
     const old = fd.threadId;
+    await this.endUnread(slug, "end");
     this.dropFrontDesk(slug);
     // AGT-51: remembered, so archiving the agent archives it too.
     const agent = this.store.require(slug).agent;
@@ -2315,6 +2322,10 @@ export class Runtime {
       (await this.flushStranded(slug, thread))
     )
       return "waiting";
+    if (fd.unread?.threadId === threadId) {
+      await this.waitForUnread(slug, threadId);
+      return "waiting";
+    }
     this.awaiting.delete(slug);
     return thread;
   }
@@ -2669,7 +2680,8 @@ export class Runtime {
   }
 
   /** AGT-260 (doctor --fix): a front desk whose session is gone; a new one starts with the next message. */
-  forgetFrontDesk(slug: string): void {
+  async forgetFrontDesk(slug: string): Promise<void> {
+    await this.endUnread(slug, "gone");
     this.dropFrontDesk(slug);
   }
 
@@ -2685,6 +2697,7 @@ export class Runtime {
     fd.turnsSinceReset = 0;
     fd.eventCursor = 0;
     delete fd.unread;
+    this.timers.clear("unread", slug);
     fd.countedTurns = [];
     fd.pendingReset = null;
     fd.lastOpenTasksHash = null;
@@ -3423,8 +3436,13 @@ export class Runtime {
     try {
       rows = await this.readRows(threadId, cursor);
     } catch (err) {
-      return this.noteUnread(slug, threadId, err);
+      return this.noteUnread(slug, threadId, err, failure);
     }
+    const unread = this.threadHolder(slug, threadId)?.holder.unread;
+    // The thread failed while it could not be read: reported now, unless it went on since.
+    const late =
+      !failure && unread?.failure && !startedAfter(rows, unread.failure.at) ? unread.failure : null;
+    const ended = failure ?? late;
     const outcomes = reduceTurns(rows);
     if (task && info.role === "worker" && outcomes.length) {
       this.workerTurnMetrics ??= new WorkerTurnMetrics(this.store.root, (message) =>
@@ -3446,17 +3464,17 @@ export class Runtime {
     // died) carries the cause the thread.failed message drops.
     const sys = newestSystemError(rows);
     const sysText = sys ? [sys.message, sys.detail].filter(Boolean).join(": ") : null;
-    if (outcomes.length === 0 && failure && !rows.some((r) => r.type === "turn/started")) {
+    if (outcomes.length === 0 && ended && !rows.some((r) => r.type === "turn/started")) {
       const at = rows[rows.length - 1]?.seq ?? cursor;
       outcomes.push({
         turnId: "start",
         status: "failed",
         text: "",
-        error: sysText ?? failure.error,
+        error: sysText ?? ended.error,
         seq: at,
         errorCategory: sys?.code === "thread_provisioning_failed" ? "provisioning" : null,
       });
-    } else if (outcomes.length === 0 && failure && info.role === "worker") {
+    } else if (outcomes.length === 0 && ended && (info.role === "worker" || late)) {
       // W2 live: the thread failed while its turn was open (the process died,
       // the daemon disconnected): no turn/completed will come.
       const open = runningTurn(rows);
@@ -3466,15 +3484,15 @@ export class Runtime {
           turnId: open,
           status: "failed",
           text: "",
-          error: sysText ?? failure.error ?? "The thread failed.",
+          error: sysText ?? ended.error ?? "The thread failed.",
           seq: at,
           errorCategory: "thread-error",
         });
       }
     }
-    if (failure) {
+    if (ended) {
       const last = outcomes[outcomes.length - 1];
-      if (last && last.status === "failed" && !last.error) last.error = failure.error;
+      if (last && last.status === "failed" && !last.error) last.error = ended.error;
     }
     try {
       await markWritten(outcomes, () =>
@@ -3482,10 +3500,15 @@ export class Runtime {
       );
     } catch (err) {
       // Whether the turn finished or failed is not known without them.
-      return this.noteUnread(slug, threadId, err);
+      return this.noteUnread(slug, threadId, err, failure);
     }
+    // A late answer belongs to its own turn: its message, its asker, its Retry.
+    const desk = record.agent.frontDesk;
+    const resumed =
+      info.role === "front-desk" && !desk.turnEntryId && !!unread?.entry && outcomes.length > 0;
+    if (resumed) desk.turnEntryId = unread?.entry ?? null;
     let bgRows: EventRowLike[] | undefined;
-    let bgFailed: { err: unknown } | null = null;
+    let notRead: { err: unknown } | null = null;
     for (const outcome of outcomes) {
       if (info.role === "front-desk" && record.agent.frontDesk.threadId !== threadId) break;
       if (
@@ -3494,8 +3517,8 @@ export class Runtime {
         outcome.seq <= record.agent.frontDesk.eventCursor
       )
         continue;
-      if (info.role === "front-desk")
-        await this.onFrontDeskOutcome(slug, threadId, outcome, {
+      if (info.role === "front-desk") {
+        const who = {
           // Only a turn the plugin dispatched speaks to the user. The
           // synthetic "start" outcome (spawn failed) is the plugin's own.
           solicited: outcome.turnId === "start" || solicitedTurn(rows, outcome.turnId),
@@ -3514,8 +3537,18 @@ export class Runtime {
               )
               .find((id) => id !== null) ??
             (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
-        });
-      else if (task?.threadId === threadId) {
+        };
+        try {
+          await this.onFrontDeskOutcome(slug, threadId, outcome, who);
+        } catch (err) {
+          if (!(err instanceof UnreadError)) {
+            if (resumed) await this.endTurn(slug);
+            throw err;
+          }
+          notRead = { err };
+          break;
+        }
+      } else if (task?.threadId === threadId) {
         if (outcome.turnId !== "start" && outcome.seq <= task.eventCursor) continue;
         if (
           task.creditRevision === task.revision &&
@@ -3560,7 +3593,7 @@ export class Runtime {
             ).filter((x) => x.type !== "item/started" || isBackgroundStart(x));
           } catch (err) {
             // The text may be interim: no result yet, and the cursor stays before it.
-            bgFailed = { err };
+            notRead = { err };
             break;
           }
           const later = outcomes.some((o) => o.seq > outcome.seq);
@@ -3630,7 +3663,8 @@ export class Runtime {
       const { reconcileWorkerFollowup } = await import("./tasks.ts");
       await reconcileWorkerFollowup(this, slug, task, rows);
     }
-    if (bgFailed) await this.noteUnread(slug, threadId, bgFailed.err);
+    if (resumed) await this.endTurn(slug);
+    if (notRead) await this.noteUnread(slug, threadId, notRead.err, failure);
     else await this.clearUnread(slug, threadId);
     if (info.role === "front-desk" && outcomes.length > 0) {
       const anyStarted = rows.some((r) => r.type === "turn/started");
@@ -3656,21 +3690,43 @@ export class Runtime {
   /**
    * AGT-605: a failed read says nothing about the turn. The fact is kept, the
    * thread is read again, and after UNREAD_TELL_MS the chat hears it once.
+   * `routed`: a message sent to a thread that is not the plugin's (route.ts).
    */
-  private async noteUnread(slug: string, threadId: string, err: unknown): Promise<void> {
+  async noteUnread(
+    slug: string,
+    threadId: string,
+    err: unknown,
+    failure?: { error: string | null },
+    routed?: Task,
+  ): Promise<void> {
     this.bb.log.warn(`events of ${threadId} not read: ${errMessage(err)}`);
-    const h = this.threadHolder(slug, threadId);
+    const h = routed
+      ? {
+          task: routed,
+          desk: this.store.require(slug).agent.frontDesk,
+          holder: routed,
+          save: () => this.store.saveTasks(slug),
+        }
+      : this.threadHolder(slug, threadId);
     if (!h) return;
     // Only running work, or a desk that owes an answer, has something to miss.
-    if (h.task ? h.task.state !== "running" : !h.desk.turnEntryId && !h.desk.unread) return;
+    if (h.task ? !routed && h.task.state !== "running" : !h.desk.turnEntryId && !h.desk.unread)
+      return;
     let u = h.holder.unread;
     if (u?.threadId !== threadId) {
       u = { threadId, since: nowIso(), error: errMessage(err) };
+      if (!h.task && h.desk.turnEntryId) u.entry = h.desk.turnEntryId;
       h.holder.unread = u;
-      this.timers.after(this.unreadRetryMs, () =>
-        this.queue(slug, () => this.processThread(slug, threadId)),
-      );
+      if (h.task)
+        this.timers.after(this.unreadRetryMs, () =>
+          this.queue(slug, () =>
+            routed ? trackRoute(this, slug, routed) : this.processThread(slug, threadId),
+          ),
+        );
+      else this.rereadDesk(slug, threadId);
     }
+    if (failure) u.failure = { error: failure.error, at: nowIso() };
+    if (!h.task && (await this.settleUnread(slug, threadId, u))) return;
     if (!u.told && Date.now() - Date.parse(u.since) >= UNREAD_TELL_MS) {
       const title = h.task
         ? scrub(h.task.title, this.titleOf(slug), this.noteIdOf(slug))
@@ -3686,6 +3742,89 @@ export class Runtime {
       u.told = true;
     }
     await h.save();
+  }
+
+  /** The desk's thread is read again in a minute; then what waited for it may go. */
+  private rereadDesk(slug: string, threadId: string): void {
+    if (this.timers.has("unread", slug)) return;
+    this.timers.set("unread", slug, this.unreadRetryMs, () =>
+      this.queue(slug, async () => {
+        const { agent } = this.store.require(slug);
+        if (agent.frontDesk.threadId !== threadId) return;
+        await this.processThread(slug, threadId);
+        if (!agent.archivedAt) await this.drainOutbox(slug, false);
+      }),
+    );
+  }
+
+  /** AGT-605: the next message waits for a reply that is not read yet, and the chat says why. */
+  private async waitForUnread(slug: string, threadId: string): Promise<void> {
+    this.rereadDesk(slug, threadId);
+    const u = this.store.require(slug).agent.frontDesk.unread;
+    if (this.nextHeld(slug)?.entry?.sender.kind !== "user") return;
+    await this.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: "Your message waits: the agent's previous reply cannot be read yet. It goes by itself once that reply is read, or in an hour at the latest.",
+      eventKey: `unread-wait:${threadId}:${u?.since}`,
+    });
+  }
+
+  /** The desk's unread turn is over: its thread is gone, or UNREAD_HOLD_MS passed. */
+  private async settleUnread(slug: string, threadId: string, u: Unread): Promise<boolean> {
+    let status: string | null = null;
+    let gone = false;
+    try {
+      const t = await this.sdk.threads.get({ threadId });
+      status = t.status;
+      gone = !!(t.archivedAt || t.deletedAt);
+    } catch (err) {
+      gone = httpStatus(err) === 404;
+    }
+    if (gone) {
+      await this.deskGone(slug);
+      return true;
+    }
+    if (Date.now() - Date.parse(u.since) < UNREAD_HOLD_MS) return false;
+    // A turn that may still run is not over.
+    const over = status === "idle" || status === "error";
+    if (!over && this.store.require(slug).agent.frontDesk.turnEntryId) return false;
+    await this.endUnread(slug, "end");
+    await this.endTurn(slug);
+    return true;
+  }
+
+  /**
+   * Ends the desk's unread episode with one line. The cursor stays: while the
+   * same desk goes on, an answer that can be read later still shows.
+   */
+  private async endUnread(slug: string, how: "gone" | "end"): Promise<void> {
+    const { agent } = this.store.require(slug);
+    const u = agent.frontDesk.unread;
+    if (!u) return;
+    const key = u.entry ?? agent.frontDesk.turnEntryId;
+    const entry = key ? this.store.entry(slug, key) : undefined;
+    const mine = entry?.kind === "user" && entry.sender.kind === "user" ? entry.id : null;
+    if (!agent.archivedAt)
+      await this.append(slug, {
+        kind: "notice",
+        level: "error",
+        details: u.failure?.error ?? u.error,
+        eventKey: `unread-${how}:${u.threadId}:${u.since}`,
+        ...(how === "gone"
+          ? {
+              text: `The agent's session is gone and its reply could not be read.${mine ? " Retry sends your message again." : ""}`,
+              ...(mine ? { action: "retry-front-desk" as const, retryEntry: mine } : {}),
+            }
+          : {
+              text: `The agent's reply could not be read from its thread; new messages no longer wait for it. Read it with: bb thread output ${u.threadId}`,
+              link: { threadId: u.threadId, title: agent.name },
+            }),
+      });
+    delete agent.frontDesk.unread;
+    await this.store.saveAgent(slug);
+    // What the wake carried is shown as it is: no words of the desk will come.
+    if (key?.startsWith("wake:")) await this.wakeLost(slug, key);
   }
 
   private async clearUnread(slug: string, threadId: string): Promise<void> {
@@ -4144,6 +4283,18 @@ export class Runtime {
     const fd = this.store.require(slug).agent.frontDesk;
     const entry = turnKey && !turnKey.startsWith("wake:") ? this.store.entry(slug, turnKey) : null;
     const pick = entry?.kind === "user" ? (entry.pick ?? null) : null;
+    // AGT-605: the next model must know what was done. Read before the limit is booked:
+    // a failed read leaves the turn as not read, and it is judged again from the start.
+    const rows = turnKey
+      ? await this.listEvents(
+          threadId,
+          fd.eventCursor,
+          ["item/started", "item/completed"],
+          5000,
+        ).catch((err: unknown) => {
+          throw new UnreadError(errMessage(err));
+        })
+      : [];
     const previous = fd.route?.key === turnKey ? fd.route : undefined;
     const failed = previous?.current ?? this.deskModel(slug, pick);
     const book = await this.loadLimitBook();
@@ -4187,12 +4338,6 @@ export class Runtime {
           .require(slug)
           .tasks.tasks.filter((t) => t.turn === turnKey || t === task)
           .map((t) => t.ref);
-        const rows = await this.listEvents(
-          threadId,
-          fd.eventCursor,
-          ["item/started", "item/completed"],
-          5000,
-        ).catch(() => []);
         const steps = stepLines(rows, rows.length);
         let last = "";
         for (const row of rows) {
@@ -6845,11 +6990,14 @@ export class Runtime {
           continue;
         }
       }
-      // AGT-501: a turn held for its background task is not idle work: no nudge.
-      const held = this.heldSince.get(task);
-      if (held !== undefined && now - held < BACKGROUND_HOLD_MAX_MS) continue;
-      if (task.recovery?.sendKey && task.recovery.step !== "switch") continue;
       const d = diagnose({ task, thread, newestRowAt, now });
+      // A thread that is gone ends the work whatever else waits for it.
+      if (d?.w !== "W1") {
+        // AGT-501: a turn held for its background task is not idle work: no nudge.
+        const held = this.heldSince.get(task);
+        if (held !== undefined && now - held < BACKGROUND_HOLD_MAX_MS) continue;
+        if (task.recovery?.sendKey && task.recovery.step !== "switch") continue;
+      }
       if (!d) continue;
       if (d.w === "W1") {
         await this.endGone(slug, task, d.why);
@@ -8280,6 +8428,24 @@ export class Runtime {
     });
   }
 
+  /** The front desk's thread is gone. Inside the queue. */
+  private async deskGone(slug: string): Promise<void> {
+    const record = this.store.require(slug);
+    await this.endUnread(slug, "gone");
+    this.dropFrontDesk(slug);
+    await this.store.saveAgent(slug);
+    // The turn that ran there is over. What still waited for that thread
+    // can no longer arrive and gets its Retry; what was held behind it goes
+    // to a new front desk now, not at the next message or reload. An
+    // archived agent starts nothing.
+    await this.endTurn(slug);
+    if (!record.agent.archivedAt) {
+      await this.reconcileSends(slug);
+      await this.drainOutbox(slug);
+    }
+    this.signal(slug, "front-desk-gone");
+  }
+
   onThreadGone(thread: ThreadDto): void {
     const info = this.roles.get(thread.id);
     if (!info) {
@@ -8288,21 +8454,8 @@ export class Runtime {
     }
     this.queue(info.slug, async () => {
       if (info.role === "front-desk") {
-        const record = this.store.require(info.slug);
-        const fd = record.agent.frontDesk;
-        if (fd.threadId !== thread.id) return;
-        this.dropFrontDesk(info.slug);
-        await this.store.saveAgent(info.slug);
-        // The turn that ran there is over. What still waited for that thread
-        // can no longer arrive and gets its Retry; what was held behind it goes
-        // to a new front desk now, not at the next message or reload. An
-        // archived agent starts nothing.
-        await this.endTurn(info.slug);
-        if (!record.agent.archivedAt) {
-          await this.reconcileSends(info.slug);
-          await this.drainOutbox(info.slug);
-        }
-        this.signal(info.slug, "front-desk-gone");
+        if (this.store.require(info.slug).agent.frontDesk.threadId === thread.id)
+          await this.deskGone(info.slug);
         return;
       }
       const task = this.store.task(info.slug, info.ref ?? "");
@@ -9247,12 +9400,12 @@ export class Runtime {
             notes.push(
               "front desk was archived or deleted; a new one starts with the next message",
             );
-            this.dropFrontDesk(slug);
+            await this.forgetFrontDesk(slug);
           }
         } catch (err) {
           if (httpStatus(err) === 404) {
             notes.push("front desk is missing; a new one starts with the next message");
-            this.dropFrontDesk(slug);
+            await this.forgetFrontDesk(slug);
           }
         }
       }
@@ -9304,11 +9457,13 @@ export class Runtime {
     // Routed messages repeat the same search from their intentSeq.
     for (const task of record.tasks.tasks.filter(isRoutedOpen)) {
       try {
-        const t = await this.sdk.threads.get({ threadId: task.route?.threadId ?? "" });
-        if (t.archivedAt || t.deletedAt) await routeGone(this, slug, task);
+        const t = await this.sdk.threads
+          .get({ threadId: task.route?.threadId ?? "" })
+          .catch((err: unknown) => (httpStatus(err) === 404 ? ("gone" as const) : null));
+        if (t === "gone" || t?.archivedAt || t?.deletedAt) await routeGone(this, slug, task);
         else await trackRoute(this, slug, task);
       } catch (err) {
-        if (httpStatus(err) === 404) await routeGone(this, slug, task);
+        this.bb.log.warn(`routed ${task.ref}: ${errMessage(err)}`);
       }
     }
     await this.checkInteractions(slug);

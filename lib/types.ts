@@ -46,6 +46,10 @@ export interface Unread {
   error: string;
   /** The chat was told (once per episode). */
   told?: true;
+  /** The front desk's turn (its entry or wake key) this answer belongs to. */
+  entry?: string;
+  /** The thread failed meanwhile, at `at`: reported once it can be read. */
+  failure?: { error: string | null; at: string };
 }
 
 export interface FrontDesk {

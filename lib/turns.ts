@@ -627,6 +627,13 @@ export function runningTurn(rows: readonly EventRowLike[]): string | null {
   return null;
 }
 
+/** Whether a turn began after `at` (ISO): the thread went on after its failure. */
+export function startedAfter(rows: readonly EventRowLike[], at: string): boolean {
+  return rows.some(
+    (r) => isRootStart(r) && r.createdAt != null && +new Date(r.createdAt) > Date.parse(at),
+  );
+}
+
 // ----- background tasks (AGT-501) ------------------------------------
 
 /** Rows that start or end a provider background task (a backgrounded command, a monitor). */

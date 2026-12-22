@@ -1106,6 +1106,7 @@ async function finish(
   const r = task.route as NonNullable<Task["route"]>;
   task.state = state;
   task.needsYou = null;
+  delete task.unread;
   task.finishedAt = nowIso();
   task.result = { status: state === "done" ? "done" : "failed", text, turnId: r.turnId };
   await rt.store.saveTasks(slug);
@@ -1130,8 +1131,11 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   try {
     rows = await rt.listEvents(r.threadId, r.intentSeq ?? 0, [...TURN_EVENT_TYPES], 20_000);
   } catch (err) {
-    rt.bb.log.warn(`routed events failed: ${errMessage(err)}`);
-    return;
+    return rt.noteUnread(slug, r.threadId, err, undefined, task);
+  }
+  if (task.unread) {
+    delete task.unread;
+    await rt.store.saveTasks(slug);
   }
   const b = bindRoute(rows, r);
   if (b.state === "none") return;

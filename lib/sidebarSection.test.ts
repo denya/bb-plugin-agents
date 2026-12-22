@@ -310,7 +310,7 @@ test("AGT-467: a replaced agent chat the user put in a section starts there, not
   })) as typeof rt.sdk.threads.get;
   const fd = rt.store.require("s").agent.frontDesk;
   fd.threadId = "thr_fd_old";
-  rt.forgetFrontDesk("s");
+  await rt.forgetFrontDesk("s");
   expect(fd.prevThreadId).toBe("thr_fd_old");
   const entry = await rt.store.append("s", {
     kind: "user",
