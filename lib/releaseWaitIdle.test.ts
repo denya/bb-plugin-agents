@@ -32,6 +32,8 @@ test("the wait before an install never reads a failure as a quiet plugin", () =>
     // An agent whose counter is missing or is not a number is not known to be idle.
     expect(run(`echo '[{"name":"a","running":0},{"name":"b"}]'`)).toBe(1);
     expect(run(`echo '[{"name":"a","running":"0"}]'`)).toBe(1);
+    // Zero is the only quiet number.
+    expect(run(`echo '[{"name":"a","running":-1}]'`)).toBe(1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -15,7 +15,7 @@ while :; do
       if type != "array" then error("not a list")
       elif length == 0 then error("no agents listed")
       elif any(.[]; (.running | type) != "number") then error("an agent has no running counter")
-      else [.[] | select(.running > 0) | "\(.name) \(.running)"] | join(", ") | if . == "" then "-" else . end
+      else [.[] | select(.running != 0) | "\(.name) \(.running)"] | join(", ") | if . == "" then "-" else . end
       end'); then
     echo "the plugin's answer about running workers could not be read" >&2
     exit 1
