@@ -241,7 +241,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-605 (R22): +6 for an unread desk whose newest event is old: Retry for a sent and for an
 // unconfirmed message; the stop after 30 or 10 minutes for a sent and an unconfirmed message, a
 // wake and another agent's message, with the next message sent and a late answer shown once.
-const TEST_CEILING = 2353;
+// AGT-602 (D-175): +1 for a replay page whose digest does not match (lib/probe-reader.test.ts):
+// it is empty only when the archive answered and holds no row left to deliver.
+const TEST_CEILING = 2354;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
