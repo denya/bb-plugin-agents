@@ -2625,10 +2625,8 @@ export class Runtime {
         thread = httpStatus(err) === 404 ? "missing" : "unknown";
       }
     }
-    // An unread turn may have started without the message being marked sent.
-    const unsure = e.delivery === "pending" || e.delivery === "uncertain";
     const p = diagnoseDesk({
-      entry: { delivery: fd.unread && unsure ? "sent" : e.delivery, ts: e.sentAt ?? e.ts },
+      entry: { delivery: e.delivery, ts: e.sentAt ?? e.ts },
       threadId: fd.threadId,
       thread,
       newestRowAt,
@@ -2641,8 +2639,14 @@ export class Runtime {
     });
     if (!p) return;
     // AGT-605: a turn that could not be read is no silence. Two facts need no history: a
-    // session that is gone, and a running one whose newest event was read and is old (R22).
-    if (fd.unread && p.kind !== "missing" && p.kind !== "stalled") return;
+    // session that is gone, and a running one whose newest event was read and is old (R22):
+    // past the stall limit, or the start limit for a message not confirmed as sent.
+    const unstarted =
+      p.kind === "not-started" &&
+      p.status !== "idle" &&
+      newestRowAt !== null &&
+      Date.now() - newestRowAt >= DESK_START_MS;
+    if (fd.unread && p.kind !== "missing" && p.kind !== "stalled" && !unstarted) return;
     this.bb.log.warn(
       `desk watch: ${slug} ${p.kind} after ${p.minutes} min (session ${p.status ?? "none"})`,
     );

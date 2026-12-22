@@ -1,6 +1,7 @@
 // AGT-605: a turn whose events could not be read is «not read», never «no result».
 // Synthetic data only. The fake refuses a page over its byte budget, as BB does (8 MiB).
 import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { DESK_STALL_MS, DESK_START_MS } from "./deskWatch.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
 import { correlationKeysOf } from "./stateblock.ts";
@@ -396,12 +397,16 @@ async function unreadDesk(status: string, delivery: "sent" | "pending" = "sent")
 
 test("the front desk: while its turn is not read, no Retry line and no stop without a stale event", async () => {
   // A failed session; a session that still writes; one whose newest event cannot be read either.
-  for (const [status, newest] of [
-    ["error", "old"],
-    ["active", "fresh"],
-    ["active", "unreadable"],
-  ]) {
-    const w = await unreadDesk(status as string);
+  // For a message not confirmed as sent also a finished session: its answer may wait there.
+  for (const [status, newest, delivery] of [
+    ["error", "old", "sent"],
+    ["active", "fresh", "sent"],
+    ["active", "unreadable", "sent"],
+    ["idle", "old", "pending"],
+    ["active", "fresh", "pending"],
+    ["active", "unreadable", "pending"],
+  ] as const) {
+    const w = await unreadDesk(status, delivery);
     if (newest === "unreadable") w.down = { status: 503 };
     for (let i = 0; i < 18; i++) {
       const last = w.rows.at(-1);
@@ -415,8 +420,11 @@ test("the front desk: while its turn is not read, no Retry line and no stop with
   }
 });
 
-for (const delivery of ["sent", "pending"] as const)
-  test(`a stale active desk that is not read (${delivery}): Retry stops it and the next message goes through`, async () => {
+for (const [delivery, delay] of [
+  ["sent", DESK_STALL_MS / MIN],
+  ["pending", DESK_START_MS / MIN],
+] as const)
+  test(`a stale active desk that is not read (${delivery}): Retry after ${delay} min stops it and the next message goes through`, async () => {
     const w = await unreadDesk("active", delivery);
     const stopped: string[] = [];
     w.rt.sdk.threads.stop = (async ({ threadId }: { threadId: string }) => {
@@ -431,7 +439,9 @@ for (const delivery of ["sent", "pending"] as const)
       sender: { kind: "user" },
     });
     expect(next.held).toBe(true);
-    await w.pass(20);
+    await w.pass(delay - 1, 1);
+    expect(w.retryLines()).toHaveLength(0);
+    await w.pass(1, 1);
     expect(w.retryLines()).toHaveLength(1);
     expect(w.retryLines()[0]?.retryEntry).toBe(w.entry);
     expect([stopped.length, w.spawns]).toEqual([0, 0]);
