@@ -238,9 +238,10 @@ import { testPlan } from "./test-area.ts";
 // judged together, messages arrive when the edits have no proof.
 // AGT-604 (D-168): +1 for the wait before a beta install (lib/releaseWaitIdle.test.ts): a failed
 // call, an empty or malformed answer and an agent without its counter are never «quiet».
-// AGT-605 (R22): +3 for an unread desk whose newest event is old: Retry for a sent and for an
-// unconfirmed message, and nothing stopped or sent again without the user's Retry.
-const TEST_CEILING = 2350;
+// AGT-605 (R22): +6 for an unread desk whose newest event is old: Retry for a sent and for an
+// unconfirmed message; the stop after 30 or 10 minutes for a sent and an unconfirmed message, a
+// wake and another agent's message, with the next message sent and a late answer shown once.
+const TEST_CEILING = 2353;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

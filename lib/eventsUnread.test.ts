@@ -3,8 +3,9 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
+import { correlationKeysOf } from "./stateblock.ts";
 import type { EventRowLike } from "./turns.ts";
-import type { Task } from "./types.ts";
+import type { Task, UserEntry } from "./types.ts";
 
 const MIN = 60_000;
 const BUDGET = 8 * 1024 * 1024;
@@ -124,13 +125,20 @@ async function world(role: "worker" | "front-desk" = "worker") {
     f.store.require("s").tasks.tasks.push(task);
     f.rt.roles.set("thr_w", { slug: "s", role: "worker", ref: task.ref });
   }
-  const scope = { kind: "turn", turnId: "u1" };
   /** A finished turn: `heavy` tool rows of `bytes` each, then the final report. */
-  const turn = (heavy: number, bytes: number, text = "All rows are filled.\nSTATUS: done") => {
+  const turn = (
+    heavy: number,
+    bytes: number,
+    text = "All rows are filled.\nSTATUS: done",
+    turnId = "u1",
+    key?: string,
+  ) => {
+    const scope = { kind: "turn", turnId };
+    const input = key ? [{ type: "text", text: `<agents-key>${key}</agents-key>` }] : [];
     let seq = w.rows.length;
     const add = (type: string, data: unknown, b?: number) =>
       w.rows.push({ seq: ++seq, type, scope, createdAt: w.now, data, ...(b ? { bytes: b } : {}) });
-    add("client/turn/requested", { originPluginId: "agents", input: [] });
+    add("client/turn/requested", { originPluginId: "agents", input });
     add("turn/started", {});
     for (let i = 0; i < heavy; i++)
       add("item/completed", { item: { type: "imageGeneration", id: `i${i}` } }, bytes);
@@ -436,9 +444,59 @@ for (const delivery of ["sent", "pending"] as const)
     expect(w.store.entry("s", next.id)).toMatchObject({ held: false, delivery: "sent" });
   });
 
-test("a stale active desk that is not read: without the user's Retry nothing is stopped or sent again", async () => {
-  const w = await unreadDesk("active");
-  await w.pass(190);
-  expect(w.retryLines()).toHaveLength(1);
-  expect([w.sends, w.stops, w.retries, w.spawns]).toEqual([0, 0, 0, 0]);
-});
+for (const [kind, limit] of [
+  ["sent", 30],
+  ["pending", 30],
+  ["wake", 10],
+  ["another agent", 10],
+] as const)
+  test(`a stale active desk that is not read (${kind}) is stopped after ${limit} min: the next message goes out, a late answer shows once`, async () => {
+    const w = await unreadDesk("active", kind === "pending" ? "pending" : "sent");
+    const first = w.store.entry("s", w.entry) as UserEntry;
+    const background = limit === 10;
+    if (kind === "wake") startTurn(w.store.require("s").agent.frontDesk, "wake:t_x:1");
+    if (kind === "another agent")
+      await w.store.patch("s", w.entry, {
+        sender: { kind: "agent", slug: "other", name: "Other" } as unknown as UserEntry["sender"],
+      });
+    const sent: string[] = [];
+    w.rt.sdk.threads.send = (async (a: { mode: string; input: unknown[] }) => {
+      if (a.mode === "queue-if-active") {
+        sent.push(...correlationKeysOf(a.input));
+        w.turn(0, 0, "Not readable yet.", "u2");
+      }
+      return { delivery: "sent" };
+    }) as never;
+    w.rt.sdk.threads.stop = (async () => {
+      w.stops++;
+      w.status = "idle";
+    }) as never;
+    const next = await w.rt.chatSend("s", {
+      clientKey: "ck_next_message_0001",
+      text: "Next message",
+      attachments: [],
+      replyTo: null,
+      sender: { kind: "user" },
+    });
+    await w.pass(limit - 5, 5);
+    expect([w.stops, sent.length]).toEqual([0, 0]);
+    await w.pass(5, 5);
+    // The stopped message is not sent again; for the user's own there is a Retry line.
+    expect(w.stops).toBe(1);
+    expect(sent).toEqual([next.clientKey]);
+    await w.pass(60);
+    expect(w.stops).toBe(1);
+    expect(sent).toEqual([next.clientKey]);
+    expect(w.spawns).toBe(0);
+    expect(w.retryLines().map((e) => e.retryEntry)).toEqual(background ? [] : [w.entry]);
+
+    // The history can be read: the stopped turn had an answer after all.
+    w.rows.length = 0;
+    w.turn(0, 0, "The late answer.", "u1", kind === "wake" ? "wake:t_x:1" : first.clientKey);
+    w.turn(0, 0, "The next answer.", "u2", next.clientKey);
+    w.down = null;
+    await w.pass(30);
+    const shown = w.store.view("s").flatMap((e) => (e.kind === "agent" ? [e.text] : []));
+    expect(shown).toEqual(["The late answer.", "The next answer."]);
+    expect(sent).toEqual([next.clientKey]);
+  });

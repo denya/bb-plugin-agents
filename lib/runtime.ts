@@ -2488,7 +2488,9 @@ export class Runtime {
     } catch {
       return false;
     }
-    if (status === "idle" || status === "error" || fd.unread) return false;
+    if (status === "idle" || status === "error") return false;
+    // AGT-605 (R22): the newest event alone says a turn is quiet, also when its history is
+    // not read; what it answered is still read later. With no newest event nothing is known.
     const newest = await this.newestRowAt(fd.threadId);
     if (newest === null) return false;
     const limit = background ? DESK_QUIET_MS : DESK_QUIET_USER_MS;
