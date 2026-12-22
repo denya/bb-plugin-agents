@@ -136,6 +136,31 @@ export function isBooked(
   return !!model && (book[`${provider}/${model}`] ?? 0) > now;
 }
 
+/** Removes active limit bookings for a provider or provider/model. Returns true if changed. */
+export function clearLimit(
+  book: LimitBook,
+  provider: string,
+  model: string | null,
+  opts: { clearAccount?: boolean } = {},
+): boolean {
+  let changed = false;
+  if (opts.clearAccount && provider in book) {
+    delete book[provider];
+    changed = true;
+  }
+  if (model) {
+    const key = `${provider}/${model}`;
+    if (key in book) {
+      delete book[key];
+      changed = true;
+    }
+  } else if (provider in book) {
+    delete book[provider];
+    changed = true;
+  }
+  return changed;
+}
+
 /** Drops expired rows. */
 export function pruneBook(book: LimitBook, now = Date.now()): LimitBook {
   const out: LimitBook = {};

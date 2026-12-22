@@ -174,8 +174,9 @@ export async function readQuota(
   model: string,
   expected: string[],
   after: number,
+  forceRefresh = false,
 ) {
-  for (const refresh of [false, true]) {
+  for (const refresh of forceRefresh ? [true] : [false, true]) {
     const raw = await rt.sdk.plugins.callRpc({
       pluginId: res.pluginId,
       method: "provider-usage.v1.getResource",
@@ -264,32 +265,63 @@ export async function timed<T>(call: Promise<T>) {
     clearTimeout(timer);
   }
 }
+/** Recheck an active journal.book entry against live provider-usage after this TTL. */
+export const BOOK_RECHECK_TTL_MS = 60_000;
+
 export async function observe(rt: Runtime, res: Resource, model: string, recheck = false) {
   const root = rt.store.root;
   const k = keyFor(res.account, model);
   const now = Date.now();
   const found = transaction(root, (j) => {
     const q = j.cache[k];
-    const after = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
-    if (after > now) return { reset: after };
-    const freshAfter = Math.max(after, (j.auth?.[res.account] ?? -1) + 1);
-    if (!recheck && q && q.until > now && q.observed >= freshAfter && q.observed <= now)
+    const accBook = j.book[res.account];
+    const modBook = j.book[k];
+    const after = Math.max(accBook?.until ?? 0, modBook?.until ?? 0);
+    const booked = after > now;
+    const bookedObserved = Math.max(
+      accBook && accBook.until > now ? accBook.observed : 0,
+      modBook && modBook.until > now ? modBook.observed : 0,
+    );
+    const staleBook =
+      (!!accBook && accBook.until > now && now - accBook.observed >= BOOK_RECHECK_TTL_MS) ||
+      (!!modBook && modBook.until > now && now - modBook.observed >= BOOK_RECHECK_TTL_MS);
+    if (booked && !recheck && !staleBook) return { reset: after };
+    const freshAfter = Math.max(booked ? bookedObserved : after, (j.auth?.[res.account] ?? -1) + 1);
+    if (!booked && !recheck && q && q.until > now && q.observed >= freshAfter && q.observed <= now)
       return { q };
-    if ((j.refresh[res.account] ?? 0) > now) return null;
+    if ((j.refresh[res.account] ?? 0) > now) return booked ? { reset: after } : null;
     j.refresh[res.account] = now + 5000;
-    return { expected: q?.windows ?? [], after: freshAfter };
+    return {
+      expected: booked ? [] : (q?.windows ?? []),
+      after: freshAfter,
+      forceRefresh: booked,
+      bookedReset: booked ? after : 0,
+    };
   });
   if (!found?.expected) return found;
-  const q = await timed(readQuota(rt, res, model, found.expected, found.after)).catch(() => null);
+  const q = await timed(
+    readQuota(rt, res, model, found.expected, found.after, found.forceRefresh),
+  ).catch(() => null);
   return transaction(root, (j) => {
     if (j.refresh[res.account] !== now + 5000) return null;
-    if (!q || q.observed <= (j.auth?.[res.account] ?? -1)) return null;
+    if (!q || q.observed <= (j.auth?.[res.account] ?? -1)) {
+      return found.bookedReset ? { reset: found.bookedReset } : null;
+    }
     delete j.refresh[res.account];
     j.cache[k] = q;
+    const accEntry = j.book[res.account];
+    const modEntry = j.book[k];
+    if (!q.accountBlocked && accEntry && accEntry.observed <= q.observed)
+      delete j.book[res.account];
+    if (!q.blocked && modEntry && modEntry.observed <= q.observed) delete j.book[k];
     if (q.blocked) {
       const scope = q.accountBlocked ? res.account : k;
-      if ((j.book[scope]?.until ?? 0) < q.until)
-        j.book[scope] = { until: q.until, observed: q.observed, source: q.source };
+      const prev = j.book[scope];
+      j.book[scope] = {
+        until: Math.max(prev?.until ?? 0, q.until),
+        observed: Math.max(prev?.observed ?? 0, q.observed),
+        source: (prev?.until ?? 0) > q.until ? prev!.source : q.source,
+      };
     }
     return { q };
   });

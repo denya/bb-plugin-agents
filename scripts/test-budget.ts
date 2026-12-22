@@ -208,7 +208,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-591 / AGT-592: +4 for unified visible persistent thread rules and case-step unpark/anonymous quota.
 // AGT-593 (D-150): +2 for partial-record probe `done` and preserving worker report/files/details on `blocking`.
 // AGT-594: +3 for antigravity-plus page vision with anonymous quota (gemini-4-neon/gemini-helium), non-PAGE_PROVIDERS fallback, and direct/fallback gemini-helium task start.
-const TEST_CEILING = 2258;
+// AGT-595: +1 for rechecking stale limits.json and journal.book entries against live provider-usage and preserving real 100% fallback.
+const TEST_CEILING = 2259;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

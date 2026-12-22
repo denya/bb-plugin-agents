@@ -124,6 +124,7 @@ import { ledgerLines } from "./ledger.ts";
 import {
   bookLimit,
   classifyFailure,
+  clearLimit,
   isBooked,
   isLimitError,
   type LimitBook,
@@ -1770,6 +1771,11 @@ export class Runtime {
     if (!this.settings.frontDeskProvider.trim() || this.deskError) await this.refreshDesk();
     const desk = read ?? (await this.readDesk(slug));
     const thread = typeof desk === "object" ? desk : null;
+    const deskBase = entry.pick
+      ? { provider: entry.pick.provider, model: entry.pick.model, reasoning: entry.pick.reasoning }
+      : this.agentModel(slug);
+    if (isBooked(this.limitCache, deskBase.provider, deskBase.model))
+      await this.recheckBookedLimit(deskBase.provider, deskBase.model, this.limitCache);
     const want =
       fd.route?.pending && fd.route.key === entry.id
         ? fd.route.current
@@ -3050,6 +3056,9 @@ export class Runtime {
     const provider = typeof thread === "object" ? thread.providerId : null;
     // AGT-558 (D-124): the agent's model moved to another provider: the result goes
     // to a new session there, as a message does, once nothing is unconfirmed in the old one.
+    const deskBase = this.agentModel(slug);
+    if (isBooked(this.limitCache, deskBase.provider, deskBase.model))
+      await this.recheckBookedLimit(deskBase.provider, deskBase.model, this.limitCache);
     const want = this.deskModel(slug, null);
     if (
       typeof thread === "object" &&
@@ -3982,18 +3991,23 @@ export class Runtime {
       ))
     )
       return false;
+    const canRecheck = Boolean(this.primaryHostId && this.sdk.plugins?.experimental_discoverRpc);
     if (tried.length <= PER_REVISION)
       for (const link of chainAfter(this.fallbackRows(), failed.provider, failed.model)) {
-        if (tried.includes(linkKey(link)) || isBooked(book, link.provider, link.model)) continue;
+        if (
+          tried.includes(linkKey(link)) ||
+          (!canRecheck && isBooked(book, link.provider, link.model))
+        )
+          continue;
         const reasoning = link.reasoning ?? pick?.reasoning ?? this.agentModel(slug).reasoning;
         const resolved = await this.resolveLink(
           { kind: "text", where: { mode: "scratch" }, reasoning },
           link,
         );
+        if (typeof resolved === "string" || tried.includes(linkKey(resolved))) continue;
         if (
-          typeof resolved === "string" ||
-          tried.includes(linkKey(resolved)) ||
-          isBooked(book, resolved.provider, resolved.model)
+          isBooked(book, resolved.provider, resolved.model) &&
+          !(canRecheck && (await this.recheckBookedLimit(resolved.provider, resolved.model, book)))
         )
           continue;
         const current = { provider: resolved.provider, model: resolved.model, reasoning };
@@ -5893,19 +5907,22 @@ export class Runtime {
       const tried: Task["attempts"] = parked
         ? []
         : (task.attempts ?? []).filter((a) => a.revision === task.revision);
+      const canRecheck = Boolean(
+        (task.hostId ?? this.primaryHostId) && this.sdk.plugins?.experimental_discoverRpc,
+      );
       for (;;) {
         const choice = nextLink({
           task: { ...task, attempts: tried },
           rows,
           scope: cls.scope,
-          isBooked: (p, m) => isBooked(book, p, m),
+          isBooked: (p, m) => !canRecheck && isBooked(book, p, m),
         });
         for (const s of choice.skipped) this.bb.log.info(`fallback «${task.title}»: skip ${s}`);
         if (!choice.link) break;
         const resolved = await this.resolveLink(task, choice.link);
         if (
           typeof resolved === "string" ||
-          isBooked(book, resolved.provider, resolved.model) ||
+          (!canRecheck && isBooked(book, resolved.provider, resolved.model)) ||
           tried.some((a) => a.provider === resolved.provider && a.model === resolved.model) ||
           task.avoid?.includes(linkKey(resolved)) ||
           (parked ? ["unknown", "limit", "unmetered"] : ["unknown", "limit"]).includes(
@@ -6284,6 +6301,41 @@ export class Runtime {
       });
   }
 
+  /**
+   * AGT-595: recheck a booked limit against live provider-usage. Clears stale
+   * bookings in limits.json (and journal.book via observe) when live quota is free.
+   */
+  private async recheckBookedLimit(
+    provider: string,
+    model: string,
+    book: LimitBook,
+    hostId?: string | null,
+  ): Promise<boolean> {
+    const host = hostId ?? this.primaryHostId;
+    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return false;
+    const res = await timed(lookupResource(this, host, provider)).catch(() => null);
+    if (!res) return false;
+    if (res.anonymous) {
+      if (anonymousAvailability(res.anonymous, provider, model) === "free") {
+        if (clearLimit(book, provider, model, { clearAccount: true }))
+          await this.saveLimitBook(book);
+        return true;
+      }
+      return false;
+    }
+    const reading = await observe(this, res, model, true).catch(() => null);
+    if (!reading || "reset" in reading || !reading.q) return false;
+    if (reading.q.blocked) {
+      if (!reading.q.accountBlocked && clearLimit(book, provider, null)) {
+        bookLimit(book, provider, model, reading.q.until);
+        await this.saveLimitBook(book);
+      }
+      return false;
+    }
+    if (clearLimit(book, provider, model, { clearAccount: true })) await this.saveLimitBook(book);
+    return true;
+  }
+
   // Check before choosing the thread: a healthy successor must not be
   // replaced just because the original selection was pinned.
   private async workerAvailability(
@@ -6293,23 +6345,38 @@ export class Runtime {
     book: LimitBook,
     primary?: { configured: boolean; allowAnonymous?: boolean },
   ) {
-    if (isBooked(book, provider, model)) return "limit";
+    const booked = isBooked(book, provider, model);
     const host = task.hostId ?? this.primaryHostId;
-    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return "unmetered";
+    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return booked ? "limit" : "unmetered";
     const res = await timed(lookupResource(this, host, provider)).catch(() => null);
-    if (!res) return primary?.configured === false ? "unmetered" : "unknown";
+    if (!res) return booked ? "limit" : primary?.configured === false ? "unmetered" : "unknown";
     if (res.anonymous) {
       if (
         !primary?.allowAnonymous &&
         (!primary || task.attempts?.some((a) => a.revision === task.revision))
       )
-        return "unknown";
-      return anonymousAvailability(res.anonymous, provider, model);
+        return booked ? "limit" : "unknown";
+      const avail = anonymousAvailability(res.anonymous, provider, model);
+      if (avail === "free" && booked) {
+        if (clearLimit(book, provider, model, { clearAccount: true }))
+          await this.saveLimitBook(book);
+        return "free";
+      }
+      return avail === "unknown" && booked ? "limit" : avail;
     }
     const reading = await observe(this, res, model, true).catch(() => null);
     if (reading && "reset" in reading && reading.reset) return "limit";
-    if (!reading?.q) return "unknown";
-    return reading.q.blocked ? "limit" : "free";
+    if (!reading?.q) return booked ? "limit" : "unknown";
+    if (reading.q.blocked) {
+      if (!reading.q.accountBlocked && clearLimit(book, provider, null)) {
+        bookLimit(book, provider, model, reading.q.until);
+        await this.saveLimitBook(book);
+      }
+      return "limit";
+    }
+    if (booked && clearLimit(book, provider, model, { clearAccount: true }))
+      await this.saveLimitBook(book);
+    return "free";
   }
 
   async avoidBookedModel(task: Task): Promise<string | null> {
@@ -6336,12 +6403,15 @@ export class Runtime {
     const from = task.modelLabel || task.model;
     const scope = isBooked(book, task.provider, null) ? "account" : "model";
     const tried = (task.attempts ?? []).filter((a) => a.revision === task.revision);
+    const canRecheck = Boolean(
+      (task.hostId ?? this.primaryHostId) && this.sdk.plugins?.experimental_discoverRpc,
+    );
     for (;;) {
       const choice = nextLink({
         task: { ...task, attempts: tried },
         rows,
         scope,
-        isBooked: (p, m) => isBooked(book, p, m),
+        isBooked: (p, m) => !canRecheck && isBooked(book, p, m),
       });
       const link = choice.link;
       if (!link) return `${from} ${reason}. No eligible fallback is available.`;

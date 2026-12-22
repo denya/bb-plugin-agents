@@ -1509,3 +1509,191 @@ test("AGT-594: direct task start and fallback accept antigravity-plus/gemini-hel
   expect(String(task.recoveryNote)).toContain("is at its limit");
   rt.dispose();
 });
+
+test("AGT-595: stale limits.json and journal.book entries clear when live provider-usage is free, while 100% still falls back", async () => {
+  const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
+  const { keyFor, transaction } = await import("./caseJournal.ts");
+  const { BOOK_RECHECK_TTL_MS, observe, resource } = await import("./caseQuota.ts");
+  const { writeLimitBook } = await import("./limits.ts");
+
+  rt.settings.fallbackChain =
+    "claude-code/claude-fable-5-2, claude-code/claude-opus-5-6, antigravity-plus/gemini-4-neon";
+  const futureReset = Date.now() + 24 * 3_600_000;
+  let claudeWeeklyUsed = 0;
+  let claudeFableUsed = 0;
+  let refreshCalls = 0;
+
+  Object.assign(rt.sdk, {
+    providers: {
+      list: async () => [
+        {
+          id: "claude-code",
+          available: true,
+          capabilities: { permissionModes: ["auto", "accept-edits"] },
+        },
+        {
+          id: "antigravity-plus",
+          available: true,
+          capabilities: { permissionModes: ["auto", "accept-edits"] },
+        },
+      ],
+      models: async ({ providerId }: { providerId: string }) => ({
+        models:
+          providerId === "claude-code"
+            ? [
+                { model: "claude-fable-5-2", id: "claude-fable-5-2", displayName: "Fable 5.2" },
+                { model: "claude-opus-5-6", id: "claude-opus-5-6", displayName: "Opus 5.6" },
+              ]
+            : [{ model: "gemini-4-neon", id: "gemini-4-neon", displayName: "Gemini 4 Neon" }],
+      }),
+    },
+    plugins: {
+      experimental_discoverRpc: async () => [
+        { pluginId: "provider-claude-code" },
+        { pluginId: "antigravity-plus" },
+      ],
+      callRpc: async ({
+        pluginId,
+        method,
+        input,
+      }: {
+        pluginId: string;
+        method: string;
+        input: { refresh?: boolean };
+      }) => {
+        const providerId = pluginId.replace(/^provider-/, "");
+        if (method.endsWith("listResources")) {
+          return {
+            resources: [
+              {
+                id: `host-${providerId}`,
+                providerId,
+                accountKey: providerId === "antigravity-plus" ? null : "acct-claude-ultra",
+                scope: { hostId: "host_1", kind: "host" },
+              },
+            ],
+          };
+        }
+        if (providerId === "antigravity-plus") {
+          return {
+            accountKey: null,
+            observedAt: Date.now(),
+            usage: {
+              status: "ok",
+              windows: [
+                {
+                  id: "0:Gemini 5h",
+                  usedPercent: 10,
+                  resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+                },
+              ],
+            },
+          };
+        }
+        if (input.refresh) refreshCalls++;
+        return {
+          accountKey: "acct-claude-ultra",
+          observedAt: Date.now(),
+          usage: {
+            status: "ok",
+            windows: [
+              {
+                id: "0:Weekly limit",
+                usedPercent: claudeWeeklyUsed,
+                resetsAt: new Date(futureReset).toISOString(),
+              },
+              {
+                id: "1:Fable",
+                model: "fable",
+                usedPercent: claudeFableUsed,
+                resetsAt: new Date(futureReset).toISOString(),
+              },
+            ],
+          },
+        };
+      },
+    },
+  });
+
+  // Seed both stale bookings: limits.json + case-delivery.sqlite (journal.book & journal.cache).
+  const res = (await resource(rt, "host_1", "claude-code"))!;
+  expect(res).not.toBeNull();
+  const fableKey = keyFor(res.account, "claude-fable-5-2");
+  const staleObserved = Date.now() - 2 * 3_600_000;
+  await writeLimitBook(rt.store.root, { "claude-code": futureReset });
+  transaction(rt.store.root, (j) => {
+    j.book[res.account] = {
+      until: futureReset,
+      observed: staleObserved,
+      source: "provider-claude-code",
+    };
+    j.cache[fableKey] = {
+      account: res.account,
+      source: "provider-claude-code",
+      observed: staleObserved,
+      until: futureReset,
+      blocked: true,
+      accountBlocked: true,
+      windows: ["0:Weekly limit", "1:Fable"],
+    };
+  });
+
+  // (b) observe(..., recheck=true) must NOT return early before readQuota() and must clear journal.book.
+  const obs = await observe(rt, res, "claude-fable-5-2", true);
+  expect(refreshCalls).toBeGreaterThanOrEqual(1);
+  expect(obs && "q" in obs ? obs.q?.blocked : true).toBe(false);
+  const bookAfterObserve = transaction(rt.store.root, (j) => ({ ...j.book }));
+  expect(bookAfterObserve[res.account]).toBeUndefined();
+  expect(bookAfterObserve[fableKey]).toBeUndefined();
+
+  // Also verify observe(..., recheck=false) rechecks once a booking is older than BOOK_RECHECK_TTL_MS.
+  transaction(rt.store.root, (j) => {
+    j.book[res.account] = {
+      until: futureReset,
+      observed: Date.now() - BOOK_RECHECK_TTL_MS - 1_000,
+      source: "provider-claude-code",
+    };
+  });
+  const obsTtl = await observe(rt, res, "claude-fable-5-2", false);
+  expect(obsTtl && "q" in obsTtl ? obsTtl.q?.blocked : true).toBe(false);
+  expect(transaction(rt.store.root, (j) => j.book[res.account])).toBeUndefined();
+
+  // (a) Stale limits.json + journal.book are cleared when live provider-usage returns 0%.
+  await writeLimitBook(rt.store.root, { "claude-code": futureReset });
+  transaction(rt.store.root, (j) => {
+    j.book[res.account] = {
+      until: futureReset,
+      observed: staleObserved,
+      source: "provider-claude-code",
+    };
+  });
+  task.threadId = null;
+  task.state = "queued";
+  task.provider = "claude-code";
+  task.model = "claude-fable-5-2";
+  task.modelLabel = "Fable 5.2";
+  task.recoveryNote = null;
+
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  expect(task.provider).toBe("claude-code");
+  expect(task.model).toBe("claude-fable-5-2");
+  expect(task.recoveryNote).toBeNull();
+  expect(await rt.loadLimitBook()).toEqual({});
+  expect(transaction(rt.store.root, (j) => j.book[res.account])).toBeUndefined();
+
+  // (c) Real 100% provider limit still blocks and falls back cleanly.
+  claudeWeeklyUsed = 100;
+  claudeFableUsed = 100;
+  task.provider = "claude-code";
+  task.model = "claude-fable-5-2";
+  task.modelLabel = "Fable 5.2";
+  task.recoveryNote = null;
+
+  expect(await rt.avoidBookedModel(task)).toBeNull();
+  expect(task.provider).toBe("antigravity-plus");
+  expect(task.model).toBe("gemini-4-neon");
+  expect(String(task.recoveryNote)).toContain("is at its limit");
+  expect(transaction(rt.store.root, (j) => j.book[res.account]?.until)).toBe(futureReset);
+
+  rt.dispose();
+});
