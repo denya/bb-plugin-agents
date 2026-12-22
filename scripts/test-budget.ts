@@ -221,7 +221,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-605 (D-155): +18 for a thread that cannot be read (lib/eventsUnread.test.ts, one in
 // lib/probeStall.test.ts): pages over BB's limit, no nudge, restart or failure of work or desk,
 // one line after 10 minutes, the late result once, interim text and a failed turn not judged.
-const TEST_CEILING = 2318;
+// AGT-604: +5 for an older plugin copy that writes nothing after a reload: first start, every
+// snapshot save, a write overtaken by close or a claim, two reloads, 100 reloads at random points.
+const TEST_CEILING = 2323;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -1,18 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import {
+  appendFileSync,
+  constants,
+  readFileSync,
+  renameSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 // Plain-file store: one folder per agent, one writer, a
 // per-agent queue, atomic JSON/Markdown writes and an append-only chat.
 
 import {
   access,
-  appendFile,
   mkdir,
   readdir,
   readFile,
   rename,
   stat,
-  truncate,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -82,6 +87,8 @@ export const emptyStarred = (): StarredJson => ({ schema: 1, items: [] });
 /** Test hooks; never set in normal operation. */
 export const testHooks: {
   afterChatAppend?: (entry: ChatEntry) => void;
+  /** Between a write's temp file and the check that lets it replace the file. */
+  beforeCommit?: () => Promise<void>;
 } = {};
 
 /** A write through a store whose plugin instance was reloaded or disabled. */
@@ -90,13 +97,6 @@ export class StoreClosedError extends Error {
     super("The plugin was reloaded while this was running; the change was not saved. Try again.");
     this.name = "StoreClosedError";
   }
-}
-
-async function atomicWrite(path: string, content: string, mode?: number): Promise<void> {
-  // Unique per write: two writes of one file in the same millisecond must not share a temp file.
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  await writeFile(tmp, content, { encoding: "utf8", mode });
-  await rename(tmp, path);
 }
 
 /** For files the plugin never writes (user inputs): any failure reads as absent. */
@@ -288,16 +288,33 @@ export class Store {
     this.closed = true;
   }
 
+  /**
+   * AGT-604: the temp file is written first; the check of the mark and the rename
+   * that replaces the file are then one step with no await between them. A write
+   * that a close or a newer copy's claim overtook is refused there.
+   */
   private async write(path: string, content: string, mode?: number): Promise<void> {
-    if (this.closed) throw new StoreClosedError();
-    await atomicWrite(path, content, mode);
+    this.assertWriter();
+    // Unique per write: two writes of one file in the same millisecond must not share a
+    // temp file. The token says which copy left it.
+    const tmp = `${path}.tmp-${this.writerToken ?? process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    try {
+      await writeFile(tmp, content, { encoding: "utf8", mode });
+      await testHooks.beforeCommit?.();
+      this.assertWriter();
+      renameSync(tmp, path);
+    } catch (err) {
+      await unlink(tmp).catch(() => undefined);
+      throw err;
+    }
   }
 
   /**
-   * AGT-272: the token of the plugin copy that loaded the agents folder last. Two
-   * copies alive at once (a reload that left the old one running) wrote the same
-   * chat record numbers; a copy whose token is no longer the folder's stops writing
-   * the chat (it closes), so only the newest copy numbers records.
+   * AGT-272, AGT-604: the token of the plugin copy that claimed the agents folder
+   * last. Two copies alive at once (a reload that left the old one running) wrote the
+   * same chat record numbers and old snapshots over new ones; a copy whose token is no
+   * longer the folder's closes, so only the newest copy writes. Null (never claimed,
+   * as in tests) checks nothing.
    */
   private writerToken: string | null = null;
 
@@ -305,22 +322,40 @@ export class Store {
     return join(this.root, ".writer");
   }
 
-  /** Claims the agents folder for this copy (called once its files are loaded). */
+  /**
+   * Claims the agents folder for this copy. Called BEFORE its files are loaded: what an
+   * older copy saved until now is read by the load, and nothing it saves later lands.
+   * The rename is synchronous so that it never falls inside another copy's check.
+   */
   async claimWriter(): Promise<void> {
+    await mkdir(this.root, { recursive: true });
     this.writerToken = `${process.pid}-${randomBytes(6).toString("hex")}`;
-    await atomicWrite(this.writerPath(), this.writerToken);
+    const tmp = `${this.writerPath()}.tmp-${this.writerToken}`;
+    writeFileSync(tmp, this.writerToken);
+    renameSync(tmp, this.writerPath());
+  }
+
+  /**
+   * Throws, and closes this copy, once a newer copy has claimed the folder. Synchronous:
+   * the caller writes in the same step. No mark to read (removed by hand) refuses nothing.
+   */
+  private assertWriter(): void {
+    if (this.closed) throw new StoreClosedError();
+    if (!this.writerToken) return;
+    let now: string;
+    try {
+      now = readFileSync(this.writerPath(), "utf8");
+    } catch {
+      return;
+    }
+    if (now === this.writerToken) return;
+    this.closed = true;
+    throw new StoreClosedError();
   }
 
   private async appendTo(path: string, text: string, encoding?: "utf8"): Promise<void> {
-    if (this.closed) throw new StoreClosedError();
-    if (this.writerToken) {
-      const now = await readFile(this.writerPath(), "utf8").catch(() => null);
-      if (now !== null && now !== this.writerToken) {
-        this.closed = true;
-        throw new StoreClosedError();
-      }
-    }
-    await appendFile(path, text, encoding ?? "utf8");
+    this.assertWriter();
+    appendFileSync(path, text, encoding ?? "utf8");
   }
 
   /**
@@ -341,8 +376,7 @@ export class Store {
         seen.add(line.id);
       }
       if (fixed) {
-        if (this.closed) throw new StoreClosedError();
-        await atomicWrite(
+        await this.write(
           join(this.dir(slug), "chat.jsonl"),
           record.chat.map((l) => `${JSON.stringify(l)}\n`).join(""),
         );
@@ -515,7 +549,8 @@ export class Store {
       try {
         const record = await this.load(entry.name);
         if (record) this.records.set(entry.name, record);
-      } catch {
+      } catch (err) {
+        if (err instanceof StoreClosedError) throw err;
         // One agent's unreadable file (permissions, I/O) must not stop the others loading;
         // its folder is left as it is and its slug stays taken.
         this.unreadable.push(entry.name);
@@ -860,8 +895,6 @@ export class Store {
   }
 
   async saveProbeReader(id: string, value: unknown): Promise<void> {
-    if (this.writerToken && (await readFile(this.writerPath(), "utf8")) !== this.writerToken)
-      throw new StoreClosedError();
     await this.write(join(this.root, `probe-reader-${id}.json`), JSON.stringify(value), 0o600);
   }
 
@@ -918,7 +951,9 @@ export class Store {
         entry = JSON.parse(torn) as ChatEntry;
       } catch {
         // A torn append (crash mid-write): cut it off so the next line is clean.
-        await truncate(path, Buffer.byteLength(raw, "utf8") - Buffer.byteLength(torn, "utf8"));
+        // Not once a newer copy has claimed the folder: it may have appended since.
+        this.assertWriter();
+        truncateSync(path, Buffer.byteLength(raw, "utf8") - Buffer.byteLength(torn, "utf8"));
       }
       if (entry) {
         out.push(entry);

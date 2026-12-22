@@ -775,9 +775,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     throw new Error(refusal);
   }
   const store = new Store(settings.agentsRoot);
-  await store.loadAll();
-  // AGT-272: from now on only this copy numbers chat records in this folder.
+  // AGT-272, AGT-604: from now on only this copy writes in this folder. Before the load:
+  // an older copy's last save is either read by it or refused.
   await store.claimWriter();
+  await store.loadAll();
   // Upgrade: an install with agents keeps the worker model it ran on before
   // the shipped default became "BB picks" (lib/workerModel.ts).
   try {
