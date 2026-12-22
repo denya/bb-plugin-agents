@@ -13,6 +13,7 @@ import {
   probeIO,
   probeJams,
   probeLine,
+  probeRunKeys,
   probeRunSettled,
   probeView,
   setProbeApproval,
@@ -20,7 +21,7 @@ import {
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
-import { changeRoutine, fireRoutine, saveRoutine, settleRun } from "./routines.ts";
+import { changeRoutine, fireRoutine, saveRoutine, settleRun, sweepRoutines } from "./routines.ts";
 import type { Task } from "./types.ts";
 
 const T0 = Date.parse("2026-11-30T00:00:00Z");
@@ -49,6 +50,8 @@ async function world(words = "следи за семейным чатом про
     spawn: "ok" as "ok" | { status?: number },
     search: "ok" as "ok" | "down",
     pushes: [] as string[],
+    threadStatus: "active",
+    sends: 0,
     skip: /спасибо/i,
     now: T0,
   };
@@ -73,7 +76,7 @@ async function world(words = "следи за семейным чатом про
         id: threadId,
         environmentId: null,
         projectId: "proj_personal",
-        status: "active",
+        status: w.threadStatus,
       }),
       list: async ({ archived, offset }: { archived: boolean; offset: number }) => {
         if (w.search === "down") throw new Error("the list is down");
@@ -81,7 +84,10 @@ async function world(words = "следи за семейным чатом про
       },
       experimental_listPluginMetadata: async () => ({ threads: w.threads }),
       archive: async () => ({}),
-      send: async () => ({}),
+      send: async () => {
+        w.sends++;
+        return {};
+      },
       stop: async () => ({}),
       queuedMessages: { list: async () => [], delete: async () => ({}) },
     },
@@ -707,4 +713,48 @@ test("a run by hand that cannot start stays an ordinary failed run", async () =>
   expect(w.tasks()).toHaveLength(1);
   expect(w.failedCards()).toBe(1);
   expect(w.routine().failures).toBe(1);
+});
+
+// AGT-605 with AGT-569: «not read» is not «not finished».
+test("a run whose finished turn cannot be read is not unfinished: its messages wait, nothing repeats", async () => {
+  const w = await world();
+  await w.say(2, "Record a fictional transfer.");
+  await w.run(w.now + 3 * MINUTE);
+  expect(w.spawns).toHaveLength(1);
+  const t = w.tasks()[0]!;
+  const run = () => w.runs().find((r) => r.task === t.ref);
+  const report = { type: "agentMessage", id: "m", text: "Recorded.\nSTATUS: done" };
+  const rows = [
+    { seq: 1, type: "turn/started", data: {} },
+    { seq: 2, type: "item/completed", data: { item: report } },
+    { seq: 3, type: "turn/completed", data: { status: "completed" } },
+  ].map((r) => ({ ...r, scope: { kind: "turn", turnId: "u1" }, createdAt: w.now }));
+  let down = true;
+  (w.rt.sdk.threads as unknown as Record<string, unknown>).events = {
+    list: async (a: { afterSeq?: string; types?: string[]; order?: string }) => {
+      if (down && a.order !== "desc") throw Object.assign(new Error("HTTP 413"), { status: 413 });
+      const out = rows.filter(
+        (r) => r.seq > Number(a.afterSeq ?? 0) && (!a.types || a.types.includes(r.type)),
+      );
+      return a.order === "desc" ? out.reverse() : out;
+    },
+  };
+  w.threadStatus = "idle";
+  const pass = async () => {
+    for (let i = 0; i < 10; i++) {
+      await sweepRoutines(w.rt, w.now + MINUTE);
+      await w.tick(w.now + MINUTE);
+    }
+    await w.store.run("s", () => w.rt.reconcile("s", false));
+  };
+  for (let i = 0; i < 6; i++) await pass();
+  expect(t.state).toBe("running");
+  expect(run()?.status).toBe("running");
+  expect(probeRunKeys(w.rt, "s", t)).toHaveLength(1);
+  expect([w.spawns.length, w.sends, w.failedCards()]).toEqual([1, 0, 0]);
+  down = false;
+  await pass();
+  expect(run()?.status).toBe("reported");
+  // The one send later is the usual wake of the front desk with the run's report.
+  expect([w.spawns.length, w.routine().failures]).toEqual([1, 0]);
 });

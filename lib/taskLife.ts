@@ -30,6 +30,7 @@ export function end(task: Task, to: "stopped" | "failed", text: string, now = Da
   task.state = to;
   task.needsYou = null;
   task.recovery = null;
+  delete task.unread;
   task.recoveryNote = null;
   task.stoppedByPlugin = false;
   task.finishedAt = nowIso(now);
@@ -99,6 +100,7 @@ export function stopUnstarted(task: Task, now = Date.now()): Effects {
 export function stopLive(task: Task, now = Date.now()): Effects {
   task.state = "stopped";
   task.needsYou = null;
+  delete task.unread;
   task.stoppedByPlugin = false;
   task.finishedAt = nowIso(now);
   return { ...none, card: { event: "stopped", text: "" }, drain: true };

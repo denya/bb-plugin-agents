@@ -39,8 +39,19 @@ export interface PendingReset {
   preClearSeq: number;
 }
 
+/** AGT-605: the events of `threadId` could not be read since `since`; the turn is not known. */
+export interface Unread {
+  threadId: string;
+  since: string;
+  error: string;
+  /** The chat was told (once per episode). */
+  told?: true;
+}
+
 export interface FrontDesk {
   threadId: string | null;
+  /** AGT-605: the last read of its thread failed while it owed an answer. */
+  unread?: Unread;
   /** AGT-467: the replaced chat; the next one takes the place the user gave it. */
   prevThreadId?: string | null;
   spawnTicket: string | null;
@@ -647,6 +658,8 @@ export interface Task {
   };
   /** B-146: a recovery in progress; its late events are expected, not an end. */
   recovery?: Recovery | null;
+  /** AGT-605: the last read of its thread failed: neither finished nor failed. */
+  unread?: Unread;
   /**
    * AGT-552: since when this run waits for its case steps, its own report (later turns only
    * answer about the steps; `quiet`: it ended as nothing new), and the last held turn (the
@@ -993,6 +1006,8 @@ export interface NoticeEntry extends ChatBase {
   kind: "notice";
   level: "info" | "error";
   text: string;
+  /** AGT-605: the thread the line is about; never shown as text. */
+  link?: { threadId: string; title: string };
   /** AGT-572: what the line is about, folded under it. */
   details?: string;
   action?: "retry-front-desk" | "open-front-desk-interaction" | "send-anyway" | "routine-edit";

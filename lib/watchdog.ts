@@ -41,7 +41,7 @@ export type Diagnosis =
   | null;
 
 export function diagnose(input: {
-  task: Pick<Task, "state" | "computer" | "recovery">;
+  task: Pick<Task, "state" | "computer" | "recovery" | "unread">;
   thread: ThreadRead;
   /** Epoch ms of the thread's newest event row, if known. */
   newestRowAt: number | null;
@@ -53,6 +53,8 @@ export function diagnose(input: {
   if (thread === "missing") return { w: "W1", why: "missing" };
   if (thread.deletedAt) return { w: "W1", why: "deleted" };
   if (thread.archivedAt) return { w: "W1", why: "archived" };
+  // AGT-605: its events could not be read: unknown, never «no result».
+  if (task.unread) return null;
   // A limit waits for provider-retry's decision (the runtime settles it), and
   // a fresh provider error is provider-retry's for its first minute and a half.
   if (task.recovery?.phase === "deciding") return null;

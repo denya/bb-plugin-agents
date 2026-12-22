@@ -1,0 +1,387 @@
+// AGT-605: a turn whose events could not be read is «not read», never «no result».
+// Synthetic data only. The fake refuses a page over its byte budget, as BB does (8 MiB).
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+import type { Runtime } from "./runtime.ts";
+import type { EventRowLike } from "./turns.ts";
+import type { Task } from "./types.ts";
+
+const MIN = 60_000;
+const BUDGET = 8 * 1024 * 1024;
+const T0 = Date.parse("2026-11-30T08:00:00Z");
+const live: Runtime[] = [];
+afterEach(() => {
+  for (const rt of live.splice(0)) rt.dispose();
+  setSystemTime();
+});
+
+type Row = EventRowLike & { bytes?: number };
+type Args = {
+  threadId: string;
+  afterSeq?: string;
+  types?: string[];
+  order?: string;
+  limit?: string;
+};
+const fail = (status: number, text: string) =>
+  Object.assign(new Error(`HTTP ${status}: ${text}`), { status });
+
+async function world(role: "worker" | "front-desk" = "worker") {
+  setSystemTime(new Date(T0));
+  const w = {
+    now: T0,
+    rows: [] as Row[],
+    status: "idle",
+    /** Every read fails with this status; `types`: only reads asking for this type. */
+    down: null as null | { status: number; type?: string },
+    budget: BUDGET,
+    limits: [] as number[],
+    sends: 0,
+    stops: 0,
+    retries: 0,
+    spawns: 0,
+  };
+  const f = await fakeRuntime({
+    get: async ({ threadId }: { threadId: string }) => ({
+      id: threadId,
+      environmentId: "env_1",
+      projectId: "proj_personal",
+      status: w.status,
+      archivedAt: null,
+      deletedAt: null,
+      queuedMessageCount: 0,
+    }),
+    list: async () => [],
+    send: async () => {
+      w.sends++;
+      return { delivery: "sent" };
+    },
+    stop: async () => {
+      w.stops++;
+      return {};
+    },
+    retry: async () => {
+      w.retries++;
+      return {};
+    },
+    spawn: async () => {
+      w.spawns++;
+      return { id: "thr_new" };
+    },
+    storageLocation: async () => ({ storageRootPath: null }),
+    interactions: { list: async () => [] },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+    events: {
+      list: async (a: Args) => {
+        if (w.down && (!w.down.type || a.types?.includes(w.down.type)))
+          throw fail(w.down.status, "down");
+        const limit = Number(a.limit ?? 100);
+        const found = w.rows.filter(
+          (r) => r.seq > Number(a.afterSeq ?? 0) && (!a.types?.length || a.types.includes(r.type)),
+        );
+        if (a.order === "desc") found.reverse();
+        else w.limits.push(limit);
+        const page = found.slice(0, limit);
+        if (page.reduce((n, r) => n + (r.bytes ?? 200), 0) > w.budget)
+          throw fail(413, "Event response exceeds the 8 MiB limit");
+        return page;
+      },
+    },
+  });
+  live.push(f.rt);
+  const threadId = role === "worker" ? "thr_w" : "thr_fd";
+  const task = {
+    ref: "t_unread",
+    revision: 1,
+    title: "Fill the table",
+    kind: "text",
+    state: "running",
+    threadId: "thr_w",
+    projectId: "proj_personal",
+    environmentId: "env_1",
+    provider: "claude-code",
+    model: "w",
+    modelLabel: "W",
+    reasoning: "medium",
+    where: { mode: "scratch" },
+    sources: [],
+    attachments: [],
+    authorised: [],
+    wake: false,
+    wakeDelivery: null,
+    brief: "Fill the table.",
+    lastInstruction: null,
+    eventCursor: 0,
+    needsYou: null,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: new Date(T0).toISOString(),
+    startedAt: new Date(T0).toISOString(),
+    finishedAt: null,
+    closedAt: null,
+  } as unknown as Task;
+  if (role === "worker") {
+    f.store.require("s").tasks.tasks.push(task);
+    f.rt.roles.set("thr_w", { slug: "s", role: "worker", ref: task.ref });
+  }
+  const scope = { kind: "turn", turnId: "u1" };
+  /** A finished turn: `heavy` tool rows of `bytes` each, then the final report. */
+  const turn = (heavy: number, bytes: number, text = "All rows are filled.\nSTATUS: done") => {
+    let seq = w.rows.length;
+    const add = (type: string, data: unknown, b?: number) =>
+      w.rows.push({ seq: ++seq, type, scope, createdAt: w.now, data, ...(b ? { bytes: b } : {}) });
+    add("client/turn/requested", { originPluginId: "agents", input: [] });
+    add("turn/started", {});
+    for (let i = 0; i < heavy; i++)
+      add("item/completed", { item: { type: "imageGeneration", id: `i${i}` } }, bytes);
+    add("item/completed", { item: { type: "agentMessage", id: "m", text } });
+    add("turn/completed", { status: "completed" });
+  };
+  /** The plugin's own ways in: the thread's idle event, then the 10-minute pass. */
+  const idle = async () => {
+    f.rt.onThreadSettled({ id: threadId, status: "idle" } as never);
+    await f.store.run("s", async () => {});
+  };
+  const pass = async (minutes: number, step = 10) => {
+    for (let m = 0; m < minutes; m += step) {
+      w.now += step * MIN;
+      setSystemTime(new Date(w.now));
+      await f.store.run("s", () => f.rt.reconcile("s", false));
+    }
+  };
+  const cards = (event: string) =>
+    f.store.view("s").filter((e) => e.kind === "task" && e.event === event).length;
+  const told = () =>
+    f.store
+      .view("s")
+      .flatMap((e) => (e.kind === "notice" && e.eventKey?.startsWith("unread:") ? [e] : []));
+  return Object.assign(w, { ...f, task, turn, idle, pass, cards, told });
+}
+
+test("1 a page over the limit is read in smaller parts: the result comes at once", async () => {
+  const w = await world();
+  w.turn(12, 1024 * 1024);
+  await w.idle();
+  expect(w.task.state).toBe("done");
+  expect(w.task.result?.text).toContain("All rows are filled.");
+  expect(w.cards("result")).toBe(1);
+  expect(w.sends).toBe(0);
+  expect(w.told()).toHaveLength(0);
+});
+
+test("2 many rows: a shortened page is not taken for the last one, none is lost or doubled", async () => {
+  const w = await world();
+  w.turn(230, 200 * 1024);
+  const rows = await w.rt.listEvents("thr_w", 0, null, 20_000);
+  expect(rows.map((r) => r.seq)).toEqual(w.rows.map((r) => r.seq));
+  expect(Math.max(...w.limits)).toBe(100);
+  expect(w.limits.length).toBeLessThan(30);
+});
+
+test("3 only «too large» is split; another error is one request", async () => {
+  const w = await world();
+  w.turn(1, 10);
+  w.down = { status: 503 };
+  await expect(w.rt.listEvents("thr_w", 0, null, 20_000)).rejects.toThrow("503");
+  w.down = null;
+  w.budget = 1;
+  await expect(w.rt.listEvents("thr_w", 0, null, 20_000)).rejects.toThrow("413");
+  expect(w.limits).toEqual([100, 50, 25, 12, 6, 3, 1]);
+});
+
+for (const status of [413, 503])
+  test(`4 not readable (${status}): no nudge, no restart, no failure; one line with the thread`, async () => {
+    const w = await world();
+    w.turn(1, 10);
+    w.down = { status };
+    await w.idle();
+    expect(w.told()).toHaveLength(0);
+    await w.pass(24 * 60);
+    expect(w.task.state).toBe("running");
+    expect([w.sends, w.stops, w.retries, w.spawns]).toEqual([0, 0, 0, 0]);
+    expect(w.cards("failed")).toBe(0);
+    expect(w.told()).toHaveLength(1);
+    expect(w.told()[0]?.text).toContain("Fill the table");
+    expect(w.told()[0]?.link?.threadId).toBe("thr_w");
+  });
+
+test("5 readable again after the line: one result, no second line", async () => {
+  const w = await world();
+  w.turn(1, 10);
+  w.down = { status: 503 };
+  await w.idle();
+  await w.pass(60);
+  w.down = null;
+  await w.pass(30);
+  expect(w.task.state).toBe("done");
+  expect(w.cards("result")).toBe(1);
+  expect(w.told()).toHaveLength(1);
+  expect(w.task.unread).toBeUndefined();
+});
+
+test("6 a short outage says nothing", async () => {
+  const w = await world();
+  w.turn(1, 10);
+  w.down = { status: 503 };
+  await w.idle();
+  w.down = null;
+  await w.pass(10);
+  expect(w.task.state).toBe("done");
+  expect(w.told()).toHaveLength(0);
+});
+
+test("7 thread in error or silent, events unreadable: also no retry, restart or stop", async () => {
+  for (const status of ["error", "active"]) {
+    const w = await world();
+    w.turn(1, 10);
+    w.status = status;
+    w.down = { status: 413, type: "turn/completed" };
+    await w.pass(120);
+    expect(w.task.state).toBe("running");
+    expect([w.sends, w.stops, w.retries, w.spawns]).toEqual([0, 0, 0, 0]);
+  }
+});
+
+test("8 the watchdog still works when the events are read and hold no result (control)", async () => {
+  const w = await world();
+  w.rows.push({
+    seq: 1,
+    type: "turn/started",
+    createdAt: T0,
+    scope: { kind: "turn", turnId: "u" },
+  });
+  await w.pass(30);
+  expect(w.sends).toBe(1);
+  expect(w.task.state).toBe("failed");
+  expect(w.task.result?.text).toContain("stopped without a result");
+});
+
+test("9 background tasks not readable: interim text is not published as the result", async () => {
+  const w = await world();
+  w.turn(0, 0, "Still checking, one minute.");
+  w.down = { status: 503, type: "item/backgroundTask/completed" };
+  await w.idle();
+  expect(w.task.state).toBe("running");
+  expect(w.cards("result")).toBe(0);
+  w.down = null;
+  await w.pass(10);
+  expect(w.task.state).toBe("review");
+  expect(w.task.result?.text).toContain("Still checking");
+});
+
+test("10 the start of the wait and the line survive a reload", async () => {
+  const w = await world();
+  w.turn(1, 10);
+  w.down = { status: 503 };
+  await w.idle();
+  const saved = JSON.parse(JSON.stringify(w.task)) as Task;
+  expect(Date.parse(saved.unread?.since ?? "")).toBe(T0);
+  await w.pass(20);
+  w.store.require("s").tasks.tasks[0] = JSON.parse(JSON.stringify(w.task));
+  await w.pass(60);
+  expect(w.told()).toHaveLength(1);
+});
+
+test("11 finished work with unreadable later events says nothing", async () => {
+  const w = await world();
+  w.turn(1, 10);
+  await w.idle();
+  w.down = { status: 413 };
+  await w.pass(60);
+  expect(w.task.state).toBe("done");
+  expect(w.told()).toHaveLength(0);
+});
+
+test("12 the front desk: heavy turn is read; unreadable gives one line, the answer comes later once", async () => {
+  const w = await world("front-desk");
+  await userTurn(w.store, "s", "Hello");
+  w.turn(12, 1024 * 1024, "Here is the answer.");
+  w.down = { status: 503 };
+  await w.idle();
+  await w.pass(40);
+  expect(w.told()).toHaveLength(1);
+  w.down = null;
+  await w.pass(20);
+  const answers = w.store
+    .view("s")
+    .filter((e) => e.kind === "agent" && e.text.includes("Here is the answer."));
+  expect(answers).toHaveLength(1);
+  expect(w.told()).toHaveLength(1);
+});
+
+test("a turn of more rows than the old cap is read whole; a page that repeats is an error, no end", async () => {
+  const w = await world();
+  w.turn(20_100, 10);
+  await w.idle();
+  expect(w.task.state).toBe("done");
+  expect(w.cards("result")).toBe(1);
+  const events = (w.rt.sdk.threads as unknown as { events: { list: unknown } }).events;
+  const page = w.rows.slice(0, 100);
+  events.list = async () => page;
+  await expect(w.rt.listEvents("thr_w", 0, null, 20_000)).rejects.toThrow("same page");
+});
+
+test("not read: no move to another model and no denial stop, but a thread that is gone ends the work", async () => {
+  const w = await world();
+  w.turn(1, 10);
+  w.down = { status: 503, type: "turn/completed" };
+  await w.idle();
+  const recovery = {
+    phase: "deciding",
+    cause: "limit",
+    step: "switch",
+    since: "2026-11-30T07:00:00Z",
+  };
+  w.task.recovery = recovery as never;
+  await w.pass(60);
+  expect(w.task.recovery).toEqual(recovery as never);
+  w.task.recovery = null;
+  for (let i = 0; i < 6; i++)
+    w.rows.push({
+      seq: w.rows.length + 1,
+      type: "provider/warning",
+      scope: { kind: "turn", turnId: "u2" },
+      createdAt: w.now,
+      data: { summary: "Denied automatically" },
+    });
+  w.status = "active";
+  await w.pass(10);
+  expect([w.sends, w.stops, w.retries, w.spawns]).toEqual([0, 0, 0, 0]);
+  expect(w.task.state).toBe("running");
+  w.rt.sdk.threads.get = (async () => {
+    throw fail(404, "gone");
+  }) as never;
+  await w.pass(10);
+  expect(w.task.state).toBe("stopped");
+  expect(w.task.unread).toBeUndefined();
+});
+
+test("a failed turn whose started items cannot be read is not judged until they can", async () => {
+  const w = await world();
+  w.turn(0, 0);
+  const end = w.rows.at(-1);
+  if (end) end.data = { status: "failed", error: { message: "The provider closed the stream" } };
+  w.down = { status: 503, type: "item/started" };
+  await w.idle();
+  expect([w.task.state, w.task.eventCursor, !!w.task.unread]).toEqual(["running", 0, true]);
+  w.down = null;
+  await w.pass(10);
+  expect(w.task.state).not.toBe("running");
+  expect(w.task.unread).toBeUndefined();
+});
+
+test("the front desk: while its turn is not read, no Retry line and no stop", async () => {
+  for (const status of ["error", "active"]) {
+    const w = await world("front-desk");
+    const entry = await userTurn(w.store, "s", "Hello");
+    startTurn(w.store.require("s").agent.frontDesk, entry);
+    w.turn(1, 10);
+    w.status = status;
+    w.down = { status: 503, type: "turn/completed" };
+    await w.pass(180);
+    expect(w.told()).toHaveLength(1);
+    expect(w.told()[0]?.link?.threadId).toBe("thr_fd");
+    expect(w.store.view("s").filter((e) => e.kind === "notice" && e.action)).toHaveLength(0);
+    expect(w.stops).toBe(0);
+  }
+});

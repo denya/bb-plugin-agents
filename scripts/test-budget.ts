@@ -218,7 +218,10 @@ import { testPlan } from "./test-area.ts";
 // the card mark, requests to other agents and the follow-up search, +1 a shared card.
 // AGT-601: +2 for the WhatsApp store's watch: a read without the bridge wakes nothing (a write
 // still does), and a storm of file events is read about once a minute with its last event kept.
-const TEST_CEILING = 2300;
+// AGT-605 (D-155): +18 for a thread that cannot be read (lib/eventsUnread.test.ts, one in
+// lib/probeStall.test.ts): pages over BB's limit, no nudge, restart or failure of work or desk,
+// one line after 10 minutes, the late result once, interim text and a failed turn not judged.
+const TEST_CEILING = 2318;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

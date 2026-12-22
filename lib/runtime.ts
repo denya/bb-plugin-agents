@@ -591,6 +591,8 @@ export function isLive(t: Task): boolean {
   return t.state === "needs_you" && !!t.needsYou?.interactionId && t.needsYou.type !== "question";
 }
 
+/** AGT-605: a thread that stays unreadable this long gets one line in the chat. */
+export const UNREAD_TELL_MS = 10 * 60_000;
 /** AGT-552: how long a routine run waits for its case steps before it reports without them. */
 export const CASE_WAIT_MS = 30 * 60_000;
 /** How long an unanswered browser question keeps the agent's browser for its task. */
@@ -757,6 +759,8 @@ export class Runtime {
   interactionCheckMs = 1500;
   /** AGT-503: how often and how many times a self-wake is looked for before it is stopped. */
   selfWakeRetryMs = 1000;
+  /** AGT-605: the one early read after a failed one; then the 10-minute pass. */
+  unreadRetryMs = 60_000;
   selfWakeChecks = 5;
   /**
    * How long the user's message waits for the next one before the front desk
@@ -2484,7 +2488,7 @@ export class Runtime {
     } catch {
       return false;
     }
-    if (status === "idle" || status === "error") return false;
+    if (status === "idle" || status === "error" || fd.unread) return false;
     const newest = await this.newestRowAt(fd.threadId);
     if (newest === null) return false;
     const limit = background ? DESK_QUIET_MS : DESK_QUIET_USER_MS;
@@ -2619,6 +2623,8 @@ export class Runtime {
         thread = httpStatus(err) === 404 ? "missing" : "unknown";
       }
     }
+    // AGT-605: a turn that could not be read is no silence; a session that is gone is a fact.
+    if (fd.unread && typeof thread === "object" && !thread.archivedAt && !thread.deletedAt) return;
     const p = diagnoseDesk({
       entry: { delivery: e.delivery, ts: e.sentAt ?? e.ts },
       threadId: fd.threadId,
@@ -2662,6 +2668,7 @@ export class Runtime {
     fd.baselineTokens = null;
     fd.turnsSinceReset = 0;
     fd.eventCursor = 0;
+    delete fd.unread;
     fd.countedTurns = [];
     fd.pendingReset = null;
     fd.lastOpenTasksHash = null;
@@ -3188,8 +3195,9 @@ export class Runtime {
 
   // ----- reading turns -------------------------------------------
 
+  /** Every row after `afterSeq`, or an error: a cut read could hide a turn's end (AGT-605). */
   private readRows(threadId: string, afterSeq: number): Promise<EventRowLike[]> {
-    return this.listEvents(threadId, afterSeq, [...TURN_EVENT_TYPES], 20_000);
+    return this.listEvents(threadId, afterSeq, [...TURN_EVENT_TYPES], Number.POSITIVE_INFINITY);
   }
 
   /**
@@ -3285,7 +3293,10 @@ export class Runtime {
     return out;
   }
 
-  /** Pages threads.events.list (BB caps a page at 100 rows). */
+  /**
+   * Pages threads.events.list (BB caps a page at 100 rows). AGT-605: BB refuses a
+   * page over 8 MiB whole (413): the same rows are asked for in smaller pages.
+   */
   async listEvents(
     threadId: string,
     afterSeq: number,
@@ -3294,20 +3305,32 @@ export class Runtime {
   ): Promise<EventRowLike[]> {
     const rows: EventRowLike[] = [];
     let cursor = afterSeq;
+    let limit = 100;
     while (rows.length < maxRows) {
-      const batch = (await this.sdk.threads.events.list({
-        threadId,
-        afterSeq: String(cursor),
-        ...(types?.length
-          ? { types: types as unknown as Parameters<Sdk["threads"]["events"]["list"]>[0]["types"] }
-          : {}),
-        order: "asc",
-        limit: "100",
-      })) as unknown as EventRowLike[];
-      if (batch.length === 0) break;
+      let batch: EventRowLike[];
+      try {
+        batch = (await this.sdk.threads.events.list({
+          threadId,
+          afterSeq: String(cursor),
+          ...(types?.length
+            ? {
+                types: types as unknown as Parameters<Sdk["threads"]["events"]["list"]>[0]["types"],
+              }
+            : {}),
+          order: "asc",
+          limit: String(limit),
+        })) as unknown as EventRowLike[];
+      } catch (err) {
+        if (httpStatus(err) !== 413 || limit === 1) throw err;
+        limit = Math.floor(limit / 2);
+        continue;
+      }
       rows.push(...batch);
-      cursor = batch[batch.length - 1]?.seq ?? cursor;
-      if (batch.length < 100) break;
+      if (batch.length < limit) break;
+      const next = batch[batch.length - 1]?.seq ?? cursor;
+      if (next <= cursor) throw new Error("events.list gives the same page again");
+      cursor = next;
+      limit = Math.min(100, limit * 2);
     }
     return rows;
   }
@@ -3330,8 +3353,7 @@ export class Runtime {
     try {
       rows = await this.readRows(threadId, cursor);
     } catch (err) {
-      this.bb.log.warn(`events.list failed for ${threadId}: ${errMessage(err)}`);
-      return;
+      return this.noteUnread(slug, threadId, err);
     }
     const outcomes = reduceTurns(rows);
     if (task && info.role === "worker" && outcomes.length) {
@@ -3384,13 +3406,16 @@ export class Runtime {
       const last = outcomes[outcomes.length - 1];
       if (last && last.status === "failed" && !last.error) last.error = failure.error;
     }
-    await markWritten(outcomes, () =>
-      this.listEvents(threadId, cursor, ["item/started"], 20_000).catch((err) => {
-        this.bb.log.warn(`started items of ${threadId}: ${errMessage(err)}`);
-        return null;
-      }),
-    );
+    try {
+      await markWritten(outcomes, () =>
+        this.listEvents(threadId, cursor, ["item/started"], Number.POSITIVE_INFINITY),
+      );
+    } catch (err) {
+      // Whether the turn finished or failed is not known without them.
+      return this.noteUnread(slug, threadId, err);
+    }
     let bgRows: EventRowLike[] | undefined;
+    let bgFailed: { err: unknown } | null = null;
     for (const outcome of outcomes) {
       if (info.role === "front-desk" && record.agent.frontDesk.threadId !== threadId) break;
       if (
@@ -3454,12 +3479,20 @@ export class Runtime {
           parseEnvelope(outcome.text).status === null &&
           task.cliEnvelope?.rev !== task.revision
         ) {
-          bgRows ??= await this.listEvents(threadId, cursor, [...BACKGROUND_EVENT_TYPES], 20_000)
-            .then((r) => r.filter((x) => x.type !== "item/started" || isBackgroundStart(x)))
-            .catch((err) => {
-              this.bb.log.warn(`background events of ${threadId}: ${errMessage(err)}`);
-              return [];
-            });
+          try {
+            bgRows ??= (
+              await this.listEvents(
+                threadId,
+                cursor,
+                [...BACKGROUND_EVENT_TYPES],
+                Number.POSITIVE_INFINITY,
+              )
+            ).filter((x) => x.type !== "item/started" || isBackgroundStart(x));
+          } catch (err) {
+            // The text may be interim: no result yet, and the cursor stays before it.
+            bgFailed = { err };
+            break;
+          }
           const later = outcomes.some((o) => o.seq > outcome.seq);
           const hold = backgroundHold(rows, bgRows, outcome, later, Date.now());
           if (hold === "hold") {
@@ -3527,6 +3560,8 @@ export class Runtime {
       const { reconcileWorkerFollowup } = await import("./tasks.ts");
       await reconcileWorkerFollowup(this, slug, task, rows);
     }
+    if (bgFailed) await this.noteUnread(slug, threadId, bgFailed.err);
+    else await this.clearUnread(slug, threadId);
     if (info.role === "front-desk" && outcomes.length > 0) {
       const anyStarted = rows.some((r) => r.type === "turn/started");
       if (anyStarted) await this.markFirstSendSent(slug);
@@ -3535,6 +3570,59 @@ export class Runtime {
       const last = outcomes[outcomes.length - 1];
       if (last?.status === "completed") await this.resetCheck(slug, false);
     }
+  }
+
+  /** The work or front desk whose current thread this is. */
+  private threadHolder(slug: string, threadId: string) {
+    const info = this.roles.get(threadId);
+    const { agent, tasks } = this.store.require(slug);
+    const task = info?.role === "front-desk" ? null : tasks.tasks.find((t) => t.ref === info?.ref);
+    const holder = task === null ? agent.frontDesk : task;
+    if (!holder || holder.threadId !== threadId) return null;
+    const save = () => (task ? this.store.saveTasks(slug) : this.store.saveAgent(slug));
+    return { task: task ?? null, desk: agent.frontDesk, holder, save };
+  }
+
+  /**
+   * AGT-605: a failed read says nothing about the turn. The fact is kept, the
+   * thread is read again, and after UNREAD_TELL_MS the chat hears it once.
+   */
+  private async noteUnread(slug: string, threadId: string, err: unknown): Promise<void> {
+    this.bb.log.warn(`events of ${threadId} not read: ${errMessage(err)}`);
+    const h = this.threadHolder(slug, threadId);
+    if (!h) return;
+    // Only running work, or a desk that owes an answer, has something to miss.
+    if (h.task ? h.task.state !== "running" : !h.desk.turnEntryId && !h.desk.unread) return;
+    let u = h.holder.unread;
+    if (u?.threadId !== threadId) {
+      u = { threadId, since: nowIso(), error: errMessage(err) };
+      h.holder.unread = u;
+      this.timers.after(this.unreadRetryMs, () =>
+        this.queue(slug, () => this.processThread(slug, threadId)),
+      );
+    }
+    if (!u.told && Date.now() - Date.parse(u.since) >= UNREAD_TELL_MS) {
+      const title = h.task
+        ? scrub(h.task.title, this.titleOf(slug), this.noteIdOf(slug))
+        : this.store.require(slug).agent.name;
+      await this.append(slug, {
+        kind: "notice",
+        level: "error",
+        text: `${h.task ? `The result of «${title}»` : "The agent's reply"} cannot be read from its thread yet. It will show here by itself once it can be read.`,
+        details: u.error,
+        link: { threadId, title },
+        eventKey: `unread:${threadId}:${u.since}`,
+      });
+      u.told = true;
+    }
+    await h.save();
+  }
+
+  private async clearUnread(slug: string, threadId: string): Promise<void> {
+    const h = this.threadHolder(slug, threadId);
+    if (!h?.holder.unread) return;
+    delete h.holder.unread;
+    await h.save();
   }
 
   /** The message that spawned the front desk becomes sent on its first turn. */
@@ -5685,6 +5773,8 @@ export class Runtime {
    */
   async decideLimits(slug: string, now = Date.now()): Promise<void> {
     for (const task of [...this.store.require(slug).tasks.tasks]) {
+      // AGT-605: what the thread did since is not known: no move to another model.
+      if (task.unread) continue;
       if (task.recovery?.step === "park") {
         await this.unpark(slug, task, now);
         continue;
@@ -6721,7 +6811,7 @@ export class Runtime {
    */
   async checkDenials(slug: string, task: Task): Promise<boolean> {
     const threadId = task.threadId;
-    if (task.state !== "running" || !threadId || task.recovery) return false;
+    if (task.state !== "running" || !threadId || task.recovery || task.unread) return false;
     // Incremental: each check reads only the rows after the last one it saw.
     const seen = this.denialScan.get(threadId);
     const after = Math.max(task.eventCursor, seen?.seq ?? 0);
