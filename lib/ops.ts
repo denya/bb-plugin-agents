@@ -21,7 +21,7 @@ import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
 import { cachedProbes } from "./probes.ts";
 import { takeBack } from "./route.ts";
-import { AGENTS_ROOT_DENY, CASE_WAIT_MS, errMessage, isSandbox, type Runtime } from "./runtime.ts";
+import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
@@ -256,7 +256,7 @@ export async function houseRead(rt: Runtime, now = Date.now()): Promise<HouseWor
       };
     }),
   );
-  return houseWorks(agents, now, { approvalMs: APPROVAL_WAIT_MS, stepsMs: CASE_WAIT_MS });
+  return houseWorks(agents, now, { approvalMs: APPROVAL_WAIT_MS });
 }
 
 /** The owner can open About; an agent can only read a card it can reach. */

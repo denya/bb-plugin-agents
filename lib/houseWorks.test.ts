@@ -55,8 +55,7 @@ const agent = (slug: string, tasks: Task[], extra: Partial<HouseAgent> = {}): Ho
   activity: new Map(),
   ...extra,
 });
-const read = (...agents: HouseAgent[]) =>
-  houseWorks(agents, NOW, { approvalMs: 120 * 60_000, stepsMs: 30 * 60_000 });
+const read = (...agents: HouseAgent[]) => houseWorks(agents, NOW, { approvalMs: 120 * 60_000 });
 const lines = (rows: WorkRow[]) => rows.map((r) => [r.title, r.status, r.by?.word ?? null]);
 
 test("a question that was read and not answered waits on you, in a store read again too", async () => {
@@ -139,7 +138,7 @@ test("put off by you: it waits until then, and comes back by itself", () => {
     status: "put off by you",
     by: { word: "until", at: until },
   });
-  expect(houseWorks([a], NOW + 91 * 60_000, { approvalMs: 0, stepsMs: 0 }).waits).toHaveLength(1);
+  expect(houseWorks([a], NOW + 91 * 60_000, { approvalMs: 0 }).waits).toHaveLength(1);
 });
 
 test("failed work shows for seven days, unless closed or a later run of its routine worked", () => {
@@ -190,8 +189,7 @@ test("work past its own time, silent, unreadable or behind work that ended in va
         t("t_6", "running", { startedAt: ago(53), ...wait("limit", ago(11)) }),
         t("t_7", "running", {
           startedAt: ago(52),
-          caseWait: { since: ago(10) },
-          ...wait("case-step", ago(1)),
+          ...wait("access", ago(1)),
         }),
         t("t_8", "running", { startedAt: ago(51), unread: { since: ago(12) } }),
         t("t_9", "queued", { after: { ref: "x", title: "First", ended: "failed" } }),
@@ -219,7 +217,7 @@ test("work past its own time, silent, unreadable or behind work that ended in va
     ["Work t_3", "working", null],
     ["Work t_4", "working", null],
     ["Work t_5", "waits for the model limit to reset", "until"],
-    ["Work t_7", "waits for its steps to be confirmed", "until"],
+    ["Work t_7", "waits for its next check", "until"],
   ]);
   expect(s.running[0]?.at).toBe(ago(1));
 });

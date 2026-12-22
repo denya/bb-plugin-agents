@@ -72,7 +72,6 @@ export const LATE_RULE = `Failed in the last ${FAILED_DAYS} days and not closed,
 const WAIT_CAUSE: Record<string, string> = {
   limit: "the model limit to reset",
   auth: "the provider sign-in",
-  "case-step": "its steps to be confirmed",
 };
 
 type Placed = { section: "waits" | "late" | "running" | "done"; row: WorkRow; order: string };
@@ -99,7 +98,7 @@ function queuedState(t: Task, slotsFull: boolean): State {
   return slotsFull ? waits("a free slot") : { status: "waits to start", by: null };
 }
 
-function runningState(t: Task, active: number | undefined, now: number, stepsMs: number): State {
+function runningState(t: Task, active: number | undefined, now: number): State {
   if (t.unread)
     return {
       status: "its thread cannot be read",
@@ -108,11 +107,11 @@ function runningState(t: Task, active: number | undefined, now: number, stepsMs:
     };
   const wait = t.recovery?.phase === "waiting" ? t.recovery : null;
   if (wait) {
-    const status = `waits for ${WAIT_CAUSE[wait.cause] ?? "the provider to answer again"}`;
-    const until =
-      wait.cause === "case-step" && t.caseWait
-        ? iso(Date.parse(t.caseWait.since) + stepsMs)
-        : wait.until;
+    // A parked work of a cause this list has no words for waits for its own next check
+    // (D-157: the list names no one's kind of work).
+    const other = wait.step === "park" ? "its next check" : "the provider to answer again";
+    const status = `waits for ${WAIT_CAUSE[wait.cause] ?? other}`;
+    const until = wait.until;
     if (!until) return { status, by: null };
     const late = now - Date.parse(until) > GRACE_MS;
     return { status, by: { word: late ? "due" : "until", at: until }, late };
@@ -125,8 +124,8 @@ function runningState(t: Task, active: number | undefined, now: number, stepsMs:
 export function houseWorks(
   agents: readonly HouseAgent[],
   now: number,
-  /** How long an approval and a run's own steps may wait (the runtime's limits). */
-  limits: { approvalMs: number; stepsMs: number },
+  /** How long an approval may wait (the runtime's limit). */
+  limits: { approvalMs: number },
 ): HouseWorks {
   const live = agents.filter((a) => !a.archived && !a.sandbox);
   const placed: Placed[] = [];
@@ -260,7 +259,7 @@ export function houseWorks(
         case "starting":
         case "running": {
           const active = a.activity.get(t.ref);
-          const { late, ...s } = runningState(t, active, now, limits.stepsMs);
+          const { late, ...s } = runningState(t, active, now);
           const started = t.startedAt ?? t.createdAt;
           put(late ? "late" : "running", { ...s, at: active ? iso(active) : started }, started);
           break;
