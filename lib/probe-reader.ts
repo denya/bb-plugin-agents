@@ -28,6 +28,8 @@ const LIMIT = 10_000;
 const POLL_MS = 120_000;
 const PAGE_PROOFS = 500;
 const REPLAY_PAGE = 500;
+/** Replay pages restored in one source turn. */
+const REPLAY_PAGES = 4;
 const replayProof = z.object({
   key: z.string(),
   from: z.string(),
@@ -68,10 +70,14 @@ type Reader = {
   matches: Map<string, Promise<Set<string>>>;
   mailbox?: string;
   recovered: Map<string, ProbeMessage[]>;
+  /** Replay pages that could not be restored the last time they were tried. */
+  failed: ReadonlySet<string>;
 };
 export type ReaderSubscription = { source: ProbeSource; state: ReadState };
 type InFlight = { promise: Promise<Reader>; at: number };
 const readers = new WeakMap<Runtime, Map<string, InFlight>>();
+/** Per journal: when each wanted replay page was last tried, so all of them get a turn. */
+const replayTries = new WeakMap<Runtime, Map<string, Map<string, { at: number; ok: boolean }>>>();
 const recentMailboxes = new WeakMap<Runtime, { connection: string; at: number; mailbox: string }>();
 
 /** Telegram's snapshot link is stable across archive rotations. */
@@ -328,6 +334,41 @@ function replayId(proof: ReplayProof): string {
   return JSON.stringify([proof.key, proof.edit, proof.from, proof.to, proof.digest]);
 }
 
+/** One direction (messages or edits) where the journal dropped rows past a subscriber's mark. */
+type Missed = { edit: boolean; lost: string; proof?: ReplayProof };
+
+/**
+ * What a subscriber missed in one chat. A chat of a dynamic Telegram list without
+ * a mark is new to this subscriber: it starts at the journal's present edge, as
+ * poll() starts it, so rows dropped before it joined are not a loss (AGT-602).
+ */
+function missedIn(
+  snapshot: Journal,
+  key: string,
+  target: ProbeSource,
+  targetKey: string,
+  state: ReadState,
+): Missed[] {
+  const missed: Missed[] = [];
+  for (const edit of [false, true]) {
+    const lost = (edit ? snapshot.droppedEdits : snapshot.dropped)[key];
+    if (!lost) continue;
+    const mark = edit ? state.editMark?.[targetKey] : state.cursor[targetKey];
+    if (mark === undefined && target.kind === "tg-archive" && target.chats) continue;
+    const from = mark ?? (edit ? new Date(0).toISOString() : "0");
+    if (!later(edit, lost, from)) continue;
+    const proof = snapshot.replay.find(
+      (entry) =>
+        entry.key === key &&
+        entry.edit === edit &&
+        !later(edit, entry.from, from) &&
+        later(edit, entry.to, from),
+    );
+    missed.push({ edit, lost, ...(proof ? { proof } : {}) });
+  }
+  return missed;
+}
+
 function sliceSource(source: ProbeSource, key: string): ProbeSource {
   if (source.kind === "wa-db") return { ...source, jids: [key.slice("wa:".length)] };
   if (source.kind === "tg-archive")
@@ -380,6 +421,7 @@ async function poll(
   rt: Runtime,
   connectionId: string,
   peers: ReaderSubscription[],
+  caller: ReaderSubscription,
   now: number,
   io: SourceIO,
 ): Promise<Reader> {
@@ -535,30 +577,45 @@ async function poll(
   await rt.store.saveProbeReader(id, next);
   const recovered = new Map<string, ProbeMessage[]>();
   // The account reader alone replays a bounded number of pages, after committing its head.
-  const wanted = new Map<string, ReplayProof>();
-  for (const proof of next.replay) {
-    const subscribers = lists.filter(({ source: subscribed }) =>
-      chatsOf(subscribed).some((chat) => chatKey(source, chat) === proof.key),
-    );
-    for (const { original, state } of subscribers) {
-      if (state.rebaseGap) continue;
-      const key = sourceKey(source, proof.key, original);
-      const mark =
-        (proof.edit ? state.editMark?.[key] : state.cursor[key]) ??
-        (proof.edit ? new Date(0).toISOString() : "0");
-      if (!later(proof.edit, proof.from, mark) && later(proof.edit, proof.to, mark)) {
-        wanted.set(replayId(proof), proof);
-        break;
+  // One entry per subscriber and chat: its message and edit pages are useful only together.
+  const old = replayTries.get(rt)?.get(id);
+  const tries: NonNullable<typeof old> = new Map();
+  const wanted: Array<{ mine: boolean; at: number; pages: Array<[string, ReplayProof]> }> = [];
+  for (const { source: subscribed, original, state } of lists) {
+    if (state.rebaseGap) continue;
+    for (const chat of chatsOf(subscribed)) {
+      const key = chatKey(source, chat);
+      const missed = missedIn(next, key, original, sourceKey(source, key, original), state);
+      const pages = missed.flatMap(
+        ({ proof }): Array<[string, ReplayProof]> => (proof ? [[replayId(proof), proof]] : []),
+      );
+      if (!pages.length || pages.length < missed.length) continue;
+      for (const [page] of pages) {
+        const tried = old?.get(page);
+        if (tried) tries.set(page, tried);
       }
+      const at = Math.min(...pages.map(([page]) => old?.get(page)?.at ?? 0));
+      wanted.push({ mine: original === caller.source, at, pages });
     }
   }
+  // The caller first (another slow subscriber must not use up its turn), then the
+  // pages that waited longest, so pages that cannot be restored do not block the rest.
+  wanted.sort((a, b) => Number(b.mine) - Number(a.mine) || a.at - b.at);
+  const turn = new Map<string, ReplayProof>();
+  for (const { pages } of wanted) {
+    const added = pages.filter(([page]) => !turn.has(page));
+    if (turn.size + added.length > REPLAY_PAGES) continue;
+    for (const [page, proof] of added) turn.set(page, proof);
+  }
   const scopedIO = { ...io, gws: gwsForMailbox(io.gws, mailbox) };
-  // Prefer one earlier page per chat so a slow subscriber cannot consume the source turn.
-  for (const proof of [...wanted.values()].slice(0, 4)) {
+  for (const [page, proof] of turn) {
     if (rt.disposed || rt.settings.probesStopped) break;
     const items = await recoverPage(source, proof, next, now, scopedIO).catch(() => null);
-    if (items) recovered.set(replayId(proof), items);
+    if (items) recovered.set(page, items);
+    tries.set(page, { at: now, ok: !!items });
   }
+  const perJournal = replayTries.get(rt) ?? new Map<string, typeof tries>();
+  replayTries.set(rt, perJournal.set(id, tries));
   return {
     identity: id,
     source,
@@ -566,6 +623,7 @@ async function poll(
     read,
     matches: new Map(),
     recovered,
+    failed: new Set([...tries].flatMap(([page, { ok }]) => (ok ? [] : [page]))),
     ...(mailbox ? { mailbox } : {}),
   };
 }
@@ -606,7 +664,7 @@ export async function readSharedSource(
         subscriptions.map(async (sub) => ((await connection(sub.source)) === id ? sub : null)),
       );
       const matching = peers.filter((peer) => peer !== null);
-      return poll(rt, id, matching.length ? matching : [subscription], now, io);
+      return poll(rt, id, matching.length ? matching : [subscription], subscription, now, io);
     })();
     flight = { promise, at: now };
     registry.set(id, flight);
@@ -624,39 +682,41 @@ export async function readSharedSource(
   const lastOut: Record<string, number> = {};
   let retentionGap = false;
   let recoveryPending = false;
+  /** Chats that wait for a replay page; `lost` of them cannot be restored now. */
+  const held = new Set<string>();
+  let lost = 0;
+  let joined = 0;
   const replayed: ProbeMessage[] = [];
   const replayAges = new Map<string, number>();
   const bounds = new Map<string, { cursor?: string; edit?: string }>();
   for (const key of watched) {
     const targetKey = sourceKey(shared.source, key, source);
-    if (shared.snapshot.cursor[key] !== undefined) max[targetKey] = shared.snapshot.cursor[key]!;
-    if (shared.snapshot.edits[key] !== undefined) editMax[targetKey] = shared.snapshot.edits[key]!;
     if (shared.read.lastOut?.[key] !== undefined) lastOut[targetKey] = shared.read.lastOut[key]!;
-    for (const edit of [false, true]) {
-      const lost = (edit ? shared.snapshot.droppedEdits : shared.snapshot.dropped)[key];
-      const mark =
-        (edit ? state.editMark?.[targetKey] : state.cursor[targetKey]) ??
-        (edit ? new Date(0).toISOString() : "0");
-      if (!lost || !later(edit, lost, mark)) continue;
-      if (headOnly || state.rebaseGap) {
-        retentionGap = true;
+    const missed = missedIn(shared.snapshot, key, source, targetKey, state);
+    const pages: Array<Missed & { proof: ReplayProof; items: ProbeMessage[] }> = [];
+    if (headOnly || state.rebaseGap) retentionGap ||= missed.length > 0;
+    else {
+      if (state.cursor[targetKey] === undefined && !missed.length && shared.snapshot.dropped[key])
+        joined += 1;
+      for (const miss of missed) {
+        const items = miss.proof && shared.recovered.get(replayId(miss.proof));
+        if (miss.proof && items) pages.push({ ...miss, proof: miss.proof, items });
+      }
+      // The chat keeps its marks and delivers nothing, so nothing in it is skipped;
+      // the other chats of the source go on.
+      if (pages.length < missed.length) {
+        held.add(key);
+        if (missed.some(({ proof }) => !proof || shared.failed.has(replayId(proof)))) lost += 1;
+        else recoveryPending = true;
         continue;
       }
-      const proof = shared.snapshot.replay.find(
-        (entry) =>
-          entry.key === key &&
-          entry.edit === edit &&
-          !later(edit, entry.from, mark) &&
-          later(edit, entry.to, mark),
-      );
-      const recovered = proof && shared.recovered.get(replayId(proof));
-      if (!proof || !recovered)
-        throw new Error(
-          "Probe source retention gap. To confirm the new boundary, pause and resume without catch-up.",
-        );
-      replayed.push(...recovered);
-      for (const item of recovered) replayAges.set(item.id, proof.since);
-      if (later(edit, lost, proof.to)) {
+    }
+    if (shared.snapshot.cursor[key] !== undefined) max[targetKey] = shared.snapshot.cursor[key]!;
+    if (shared.snapshot.edits[key] !== undefined) editMax[targetKey] = shared.snapshot.edits[key]!;
+    for (const { edit, lost: dropped, proof, items } of pages) {
+      replayed.push(...items);
+      for (const item of items) replayAges.set(item.id, proof.since);
+      if (later(edit, dropped, proof.to)) {
         recoveryPending = true;
         const position = bounds.get(key) ?? {};
         if (edit) {
@@ -670,6 +730,12 @@ export async function readSharedSource(
       }
     }
   }
+  if (joined)
+    rt.bb.log.info(`probe reader: ${joined} chat(s) new to a list start at the journal's edge`);
+  if (lost && lost === watched.size)
+    throw new Error(
+      "Probe source retention gap: messages left the reader's journal unread and could not be restored. The cursor is kept.",
+    );
   if (
     source.kind === "gmail" &&
     state.gmailConnection &&
@@ -708,7 +774,9 @@ export async function readSharedSource(
   let fresh = [...distinct.values()]
     .filter(
       (item) =>
-        watched.has(item.key) && (!item.own || ("includeOwner" in source && source.includeOwner)),
+        watched.has(item.key) &&
+        !held.has(item.key) &&
+        (!item.own || ("includeOwner" in source && source.includeOwner)),
     )
     .map((item) => ({
       ...item,
@@ -809,6 +877,7 @@ export async function readSharedSource(
     ...(recheckedGmail ? { recheckedGmail } : {}),
     lastOut,
     covered: {},
+    ...(lost ? { held: lost } : {}),
     ...(gmailConnection ? { gmailConnection } : {}),
     ...(selection ? { selection } : {}),
     ...(shared.read.snapshot ? { snapshot: shared.read.snapshot } : {}),

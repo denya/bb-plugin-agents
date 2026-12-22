@@ -2192,9 +2192,10 @@ async function checkProbeOnce(
       readOf.set(s, read);
       health(
         s,
-        read.stale || read.selection?.stale ? "stale" : "ok",
+        read.stale || read.selection?.stale || read.held ? "stale" : "ok",
         [
           read.selection?.note,
+          read.held ? `${read.held} chat(s) held: unread messages cannot be restored` : undefined,
           read.stale && read.snapshot
             ? `the archive is ${Math.round(read.snapshot.ageMs / MINUTE)} min old`
             : undefined,
@@ -2204,6 +2205,15 @@ async function checkProbeOnce(
         liveText,
         read.selection?.chats.length,
       );
+      if (read.held)
+        await postNotice(
+          rt,
+          slug,
+          p,
+          `chat-gap:${sourceScope(s)}`,
+          `Probe of «${r.title}»: ${read.held} chat(s) in ${sourceName(s)} wait, because unread messages left the reader's journal and could not be restored. Their place is kept and the other chats are read. Do not resume the probe without catch-up: that would skip the unread messages.`,
+          now,
+        );
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
     } catch (err) {
@@ -2243,13 +2253,13 @@ async function checkProbeOnce(
         `Probe of «${r.title}» cannot read Gmail: ${errMessage(auth.err)}. Run \`gws auth login\` in a terminal; the other chats are still checked.`,
         now,
       );
-    else if (p.failures === RETRY_MIN.length)
+    else if (p.failures >= RETRY_MIN.length)
       await postNotice(
         rt,
         slug,
         p,
         "failing",
-        `Probe of «${r.title}» cannot read its chats (${p.note}). It keeps trying every hour; scheduled runs go on.`,
+        `Probe of «${r.title}» cannot read its chats (${p.note}). It keeps trying every hour, unread messages keep their place, and scheduled runs go on. Do not resume the probe without catch-up: that would skip them.`,
         now,
       );
     const gmailFailures = failed.flatMap(({ err }) =>

@@ -1025,6 +1025,45 @@ test("AGT-368: each source's health is kept on disk and shown without a read; a 
   expect((await w.probe()).sourceHealth?.[scope]?.state).toBe("ok");
 });
 
+test("AGT-602: a chat that cannot be replayed is named once and the other chats still reach the classifier", async () => {
+  const w = await setup();
+  w.tg.add(200, 1, T0 - 60 * MINUTE);
+  await w.save({ rules: RULES, mode: "on" }, false, [
+    { kind: "tg-archive", path: w.tg.path, chatIds: [100, 200] },
+  ]);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await sweepProbes(w.rt, T0, true, true);
+  const p = await w.probe();
+  const check = async (at: number) => {
+    await w.tg.touch(at);
+    await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", at, true));
+  };
+  const held = `tg:${w.tg.path}:100`;
+  const read = `tg:${w.tg.path}:200`;
+  w.tg.add(100, 2, T0 + MINUTE, 0, "спасибо");
+  await check(T0 + 2 * MINUTE);
+  expect(p.cursor[held]).toBe("2");
+  await check(T0 + 3 * MINUTE);
+  // The probe is put back behind a message that later leaves the journal and the archive.
+  p.cursor[held] = "1";
+  w.tg.db.run("DELETE FROM messages WHERE chat_id = 100 AND message_id = 2");
+  const later = T0 + 8 * 24 * 60 * MINUTE;
+  w.tg.add(200, 2, later, 0, "перевод 500 евро");
+  const calls = w.calls.length;
+  for (const minute of [1, 2, 20]) await check(later + minute * MINUTE);
+  expect(w.calls.length).toBe(calls + 1);
+  expect(p.cursor).toMatchObject({ [held]: "1", [read]: "2" });
+  expect(p.sourceHealth?.[`tg:${w.tg.path}`]?.state).toBe("stale");
+  expect(p.sourceHealth?.[`tg:${w.tg.path}`]?.why).toContain("1 chat(s) held");
+  const told = w.rt.store
+    .view("s")
+    .flatMap((e) =>
+      e.kind === "notice" && e.text.includes("1 chat(s) in Telegram") ? [e.text] : [],
+    );
+  expect(told).toHaveLength(1);
+  expect(told[0]).toContain("Do not resume the probe without catch-up");
+});
+
 void ({} as Runtime);
 
 test("AGT-368: the saved resolver reports its path and count and keeps classifier approval account-scoped", async () => {

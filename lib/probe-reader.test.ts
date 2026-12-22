@@ -409,3 +409,111 @@ test("R10: corrupt or invalid-schema probe-reader state is quarantined aside wit
   expect(recovered.events).toEqual([]);
   expect((await readdir(root)).some((f) => f.includes(".json.broken-"))).toBe(true);
 });
+
+const DAY_MS = 86400_000;
+/** A Telegram archive whose journal has already dropped the first message of every chat. */
+async function prunedArchive(chats: number[]) {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  const key = (chat: number) => `tg:${tg.path}:${chat}`;
+  for (const chat of chats) tg.add(chat, 1, T0);
+  const io = { sql: sqliteJson, gws: noGws };
+  const fixed: ReaderSubscription = {
+    source: { kind: "tg-archive", path: tg.path, chatIds: chats.map(String), staleMinutes: 30 },
+    state: base(),
+  };
+  await readSharedSource(rt, fixed, [fixed], T0, io);
+  const later = T0 + 8 * DAY_MS;
+  for (const chat of chats) tg.add(chat, 2, later);
+  await tg.touch(later);
+  return { rt, tg, io, key, later, fixed };
+}
+const dynamic = (path: string): ReaderSubscription["source"] => ({
+  kind: "tg-archive",
+  path,
+  chatIds: [],
+  chats: { privateOnly: true },
+  staleMinutes: 30,
+});
+
+test("AGT-602: a chat that joins a dynamic list after its history left the journal does not stop the archive", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+  const key = (chat: number) => `tg:${tg.path}:${chat}`;
+  const io = { sql: sqliteJson, gws: noGws };
+  for (const chat of [100, 200]) for (const id of [1, 2]) tg.add(chat, id, T0);
+  tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 1", [new Date(T0).toISOString()]);
+  // Another probe watched both chats from message 1 on, so the journal cannot replay from 0.
+  const marks = <T>(value: T) => ({ [key(100)]: value, [key(200)]: value });
+  const other: ReaderSubscription = {
+    source: { kind: "tg-archive", path: tg.path, chatIds: ["100", "200"], staleMinutes: 30 },
+    state: {
+      ...base(),
+      cursor: marks("1"),
+      editMark: marks(new Date(T0 - 1000).toISOString()),
+    },
+  };
+  await readSharedSource(rt, other, [other], T0, io);
+  const later = T0 + 8 * DAY_MS;
+  for (const chat of [100, 200]) tg.add(chat, 3, later);
+  await tg.touch(later);
+  // Chat 200 is behind and must be replayed; chat 100 has no cursor in this probe yet.
+  const sub: ReaderSubscription = {
+    source: dynamic(tg.path),
+    state: {
+      ...base(),
+      cursor: { [key(200)]: "1" },
+      editMark: { [key(200)]: `${new Date(T0).toISOString()}|1` },
+    },
+  };
+  const before = structuredClone(sub.state);
+  const read = await readSharedSource(rt, sub, [other, sub], later, io);
+  expect(read.fresh.map(({ id }) => id).sort()).toEqual(["100|3", "200|2", "200|3"]);
+  expect(read.max).toEqual(marks("3"));
+  expect(read.held).toBeUndefined();
+  expect(sub.state).toEqual(before);
+});
+
+test("AGT-602: a real loss in one chat holds that chat only and keeps its cursor", async () => {
+  const { rt, tg, io, key, later, fixed } = await prunedArchive([100, 200]);
+  // The archive no longer has the message the journal dropped, so its page cannot be proven.
+  tg.db.run("DELETE FROM messages WHERE chat_id = 100 AND message_id = 1");
+  const sub: ReaderSubscription = {
+    source: dynamic(tg.path),
+    state: { ...base(), cursor: { [key(100)]: "0", [key(200)]: "1" } },
+  };
+  for (const at of [later, later + 2000]) {
+    const read = await readSharedSource(rt, sub, [fixed, sub], at, io);
+    expect(read.fresh.map(({ id }) => id)).toEqual(["200|2"]);
+    expect(read.max).toEqual({ [key(200)]: "2" });
+    expect(read.held).toBe(1);
+    expect(read.more).toBeUndefined(); // No minute-by-minute retry of a page that is gone.
+  }
+});
+
+test("AGT-602: a subscriber behind in more than four chats catches up, even past chats it cannot replay", async () => {
+  const chats = Array.from({ length: 12 }, (_, index) => 100 + index);
+  const { rt, tg, io, key, later, fixed } = await prunedArchive(chats);
+  const gone = chats.slice(0, 5);
+  tg.db.run(`DELETE FROM messages WHERE message_id = 1 AND chat_id IN (${gone.join(",")})`);
+  const cursor: Record<string, string> = Object.fromEntries(chats.map((c) => [key(c), "0"]));
+  const got: string[] = [];
+  let passes = 0;
+  for (let more = true; more && passes < 10; passes += 1) {
+    const sub: ReaderSubscription = {
+      source: dynamic(tg.path),
+      state: { ...base(), cursor: { ...cursor } },
+    };
+    // The other subscriber is as far behind and must not use up this one's pages.
+    const read = await readSharedSource(rt, sub, [fixed, sub], later + passes * 60_000, io);
+    got.push(...read.fresh.map(({ id }) => id));
+    Object.assign(cursor, read.max);
+    more = read.more === true;
+  }
+  const alive = chats.slice(5);
+  expect(got.sort()).toEqual(alive.flatMap((chat) => [`${chat}|1`, `${chat}|2`]).sort());
+  for (const chat of alive) expect(cursor[key(chat)]).toBe("2");
+  for (const chat of gone) expect(cursor[key(chat)]).toBe("0");
+  expect(passes).toBeLessThanOrEqual(4);
+});

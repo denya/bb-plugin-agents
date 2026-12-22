@@ -223,7 +223,9 @@ import { testPlan } from "./test-area.ts";
 // one line after 10 minutes, the late result once, interim text and a failed turn not judged.
 // AGT-604: +5 for an older plugin copy that writes nothing after a reload: first start, every
 // snapshot save, a write overtaken by close or a claim, two reloads, 100 reloads at random points.
-const TEST_CEILING = 2323;
+// AGT-602: +4 for a probe reader that one chat cannot stop: a chat new to a dynamic list, a real
+// loss held alone, catch-up over more than four chats, and what the user is told.
+const TEST_CEILING = 2327;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

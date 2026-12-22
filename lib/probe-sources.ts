@@ -318,6 +318,8 @@ export type GmailConnection = { id: string; mailbox: string; confirmed?: true };
 
 export interface SourceRead {
   retentionGap?: true;
+  /** Chats left out of this read: unread messages left the journal and could not be restored. */
+  held?: number;
   gmailConnection?: GmailConnection;
   recheckedGmail?: string[];
   /** Highest row seen per chat key (rowid / message_id). */
