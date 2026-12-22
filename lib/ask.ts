@@ -358,6 +358,8 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     return { refused: "That thread does not exist." };
   }
   const user = exchangeOfTurn(rt, slug) ? null : userEntryOfTurn(rt, slug);
+  if (args.confirmed && user?.workPick)
+    return { refused: "The user's button chose a work; it does not answer your question." };
   // AGT-262: a routine run's own wake may ask a thread on the routine's send list.
   const forward =
     user || args.confirmed

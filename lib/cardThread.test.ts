@@ -57,13 +57,13 @@ async function world(opts: { archived?: boolean; used?: number; refuse?: boolean
   );
   rt.settings = { ...rt.settings, maxWorkers: 3 };
   const rec = rt.store.require("s");
-  const turn = async (text: string) => {
+  const turn = async (text: string, replyTo: string | null = null) => {
     const e = await rt.store.append("s", {
       kind: "user",
       text,
       clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "0")}`,
       sender: { kind: "user" },
-      replyTo: null,
+      replyTo,
       attachments: [],
       delivery: "sent",
       queuedMessageId: null,
@@ -167,4 +167,15 @@ test("AGT-574: another agent's request says to answer from what it holds; its re
     );
   expect(prompt()).toContain("answer from them in this turn");
   expect(prompt({ kind: "result", title: "Finding" })).not.toContain("answer from them in this");
+});
+
+test("AGT-600: a reply goes on in the work it answers, not in the newest work on the card", async () => {
+  const w = await world();
+  const other = { ...structuredClone(w.task), ref: "t_other1", title: "Other subject" };
+  other.threadId = "thr_other";
+  other.createdAt = "2026-12-01T10:00:00.000Z";
+  w.rec.tasks.tasks.push(other);
+  await w.turn("And the second step of this one", other.ref);
+  // The newest work on the card has another subject: the reply does not go into it.
+  expect((await w.start()).ref).toBe(other.ref);
 });

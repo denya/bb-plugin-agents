@@ -51,12 +51,21 @@ export function runText(
   return runOf(rt, slug, first)
     .map((e) => {
       // AGT-496: a tap reads as its label, its question and the action it approves.
-      const text = tappedText(rt, slug, e) ?? e.text;
+      const said = tappedText(rt, slug, e) ?? e.text;
+      // AGT-600: a tap that chose a work comes after the message it is about.
+      const text = e.workPick?.text ? `${e.workPick.text}\n\n${said}` : said;
       return verbatim ? text : text.trim();
     })
     .filter(Boolean)
     .join("\n\n");
 }
+
+/**
+ * AGT-600: the user's button only chose which work their message is about. Nothing
+ * reads such a turn, or the message it carries, as the user's yes.
+ */
+export const isWorkPick = (rt: Pick<Runtime, "store">, slug: string, first: UserEntry): boolean =>
+  runOf(rt, slug, first).some((e) => !!e.workPick);
 
 /** Their files, in order. */
 export function runAttachments(

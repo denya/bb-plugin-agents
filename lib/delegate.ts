@@ -285,7 +285,7 @@ export function answerGrade(
     !!task?.needsYou?.interactionId &&
     task.needsYou.askedOf === owner &&
     isScheduledRoutineRun(rt, owner, task) &&
-    (!e ? woken?.ref === task.ref : e.sender.kind === "user");
+    (!e ? woken?.ref === task.ref : e.sender.kind === "user" && !e.workPick);
   if (ownScheduledCard) return "requester";
   // B-197: a routine run's turn (or a wake of work it started) answers as data,
   // and so does any answer about work a routine run started or that came tainted.
@@ -351,7 +351,7 @@ export function userSourceOfTurn(
   for (const agent of where) {
     if (!rt.store.get(agent)) continue;
     const u = rt.store.entry(agent, src.entryId);
-    if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
+    if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user" || u.workPick) continue;
     const full = runText(rt, agent, u as UserEntry, true);
     if (full === src.text) return { text: src.text, ts: src.ts, agent, entryId: src.entryId };
   }

@@ -54,10 +54,25 @@ export interface MessageHeaderProps {
   details?: readonly string[] | undefined;
   ranMs?: number | undefined;
   ts: string;
+  /** AGT-600: the work the user replied to when this one began. */
+  tie?: string | undefined;
   /** A click on the title opens this thread or chat. */
   open?: { label: string; onOpen: () => void } | undefined;
   /** «closed», Retry, Take back, Show… */
   extra?: ReactNode;
+}
+
+/** AGT-600: «In reply to «A»», a line of its own so a phone keeps the title above it whole. */
+export function TieLine({ to, align = "right" }: { to: string; align?: "left" | "right" }) {
+  return (
+    <p
+      data-agents-tie=""
+      title={`In reply to «${to}»`}
+      className={`min-w-0 truncate text-xs text-muted-foreground ${align === "right" ? "text-right" : ""}`}
+    >
+      In reply to «{to}»
+    </p>
+  );
 }
 
 export function MessageHeader({
@@ -69,12 +84,13 @@ export function MessageHeader({
   details,
   ranMs,
   ts,
+  tie,
   open,
   extra,
 }: MessageHeaderProps) {
   const tip = (details ?? []).filter(Boolean).join(" · ");
   const name = <span className={`truncate font-medium ${HEADER_TONE[tone]}`}>{title}</span>;
-  return (
+  const line = (
     <div
       data-agents-header=""
       title={tip || undefined}
@@ -104,6 +120,13 @@ export function MessageHeader({
       {extra}
       {ranMs !== undefined ? <span className="shrink-0 tabular-nums">{runTime(ranMs)}</span> : null}
       <TimeStamp ts={ts} />
+    </div>
+  );
+  if (!tie) return line;
+  return (
+    <div className="min-w-0">
+      {line}
+      <TieLine to={tie} />
     </div>
   );
 }

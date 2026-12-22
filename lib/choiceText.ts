@@ -25,5 +25,10 @@ export function tapText(c: Choice, option: number): string {
   const o = c.options[option];
   const lines = [`«${o?.label ?? ""}» — tapped in the chat as the answer to: «${c.question}»`];
   if (o?.consent && c.action) lines.push(`This approves exactly: «${c.action}»`);
+  // AGT-600 (SPEC v1.1 C): it says which work is meant, never yes to a step of that work.
+  if (o?.work !== undefined)
+    lines.push(
+      "This only says which work the user's message is about. It approves no message to a person, no publication and no delete.",
+    );
   return lines.join("\n");
 }

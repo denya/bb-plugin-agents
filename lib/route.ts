@@ -10,7 +10,7 @@ import { askLimitProblem, isYes, liveAgents, savedAsks } from "./ask.ts";
 import { boundAgent } from "./bindings.ts";
 import { outsideThreadCircle, threadOutsideCircle } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
-import { replyTargetRefusal } from "./reply.ts";
+import { repliedTask, replyTargetRefusal, topicOf } from "./reply.ts";
 import { internalThreadIds, routineSendTarget, routineWakeTask } from "./routines.ts";
 import { describeInteraction, errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
@@ -589,7 +589,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const fd = agent.frontDesk;
   const threadId = parseThreadSource(args.source);
   if (!threadId) return { refused: "source must be a src:thread handle from agents_find." };
-  // AGT-441: the user's reply to one case never goes into another case's thread.
+  // AGT-441, AGT-600: the user's reply to one work never goes into another topic's thread.
   const wrongCase = replyTargetRefusal(rt, slug, { threadId });
   if (wrongCase) return { refused: wrongCase };
   // AGT-507 (D-102): in every mode, a calm pointer to the circle's communicator.
@@ -624,6 +624,11 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       }
     : null;
   if (!turn && !wakeRef) return { refused: "No request from the user is being handled." };
+  if (args.confirmed && user?.workPick)
+    return {
+      refused:
+        "The user's button chose a work, not a thread. Ask for the thread's number or exact title.",
+    };
   // AGT-262, AGT-270: a routine run's own wake passes its result into one of the
   // user's threads; the plugin writes the text, the agent adds nothing.
   const forward = !turn && wakeRef ? routineSendTarget(rt, slug, threadId) : null;
@@ -738,6 +743,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   // gets it becomes that case's home (the route learns its matter besides the
   // agent's key), so the next start of the case goes on here.
   const replyMatter = !forward && user ? taskOf(user.replyTo)?.matter : null;
+  const answered = forward ? null : repliedTask(rt, slug);
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = forward ? runResult : (pending?.userText ?? turn?.text ?? "");
   // The user's files from the message that is sent; the dispatcher does not choose.
@@ -787,6 +793,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     // A routine's forward never wakes the agent again (no loop through the thread).
     wake: forward ? false : (pending?.wake ?? args.wake === true),
     ...(forward ? { fromRoutine: true as const } : {}),
+    ...(answered ? { topic: topicOf(answered) } : {}),
     wakeDelivery: null,
     brief: text,
     lastInstruction: null,

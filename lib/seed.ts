@@ -143,7 +143,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
    only. Never write one in a reply. Refer to work by what it is about.
 6. Work the user may come back to gets \`matter\` in agents_task_start and goes on
    with its context, out of the user's sight. Running work: agents_task_tell. A
-   "Reply target" line settles it. If two fit, ask. Pass \`keep\` (why, in the
+   "Reply target" line settles it, and new work begun there stays tied to it. If
+   two fit, or the message is about other work, ask with agents_choice and
+   \`works\`: only the user's tap moves it. Pass \`keep\` (why, in the
    user's words) only when the user asks for a lasting thread now or ${threadRulesRef(input)}
    covers this work: its thread then stands in their BB list. Being asked twice
    is no reason. "Always give such work its own thread" is a rule: save it as a

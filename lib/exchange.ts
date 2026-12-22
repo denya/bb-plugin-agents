@@ -47,6 +47,7 @@ import {
   verdictOf,
 } from "./cardComment.ts";
 import { deliverDeskCard } from "./choices.ts";
+import { tappedText } from "./choiceText.ts";
 import { circleDecision } from "./circles.ts";
 import {
   delegateOfTurn,
@@ -66,7 +67,7 @@ import { alsoOnThis, overlap, overlapRefusal } from "./ledger.ts";
 import { type MetricOrigin, pairCode } from "./metrics.ts";
 import { ownerContinuationScope, ownerContinuationTarget } from "./ownerContinuation.ts";
 import { LATE_PREFIX } from "./peerLine.ts";
-import { shownBefore, USER_WORDS_WINDOW } from "./reply.ts";
+import { shownBefore, shownFor, USER_WORDS_WINDOW } from "./reply.ts";
 import { addSources, reportSources } from "./reportSources.ts";
 import {
   countsForPair,
@@ -85,7 +86,7 @@ import { delegatedSave, routineSayOfWake } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
-import { runText } from "./turnRun.ts";
+import { isWorkPick, runText } from "./turnRun.ts";
 import type {
   EndedWork,
   ExchangeItem,
@@ -173,7 +174,18 @@ export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
  * agent's own model or restart its session.
  */
 export function userCommandTurn(rt: Runtime, slug: string): boolean {
-  return turnOrigin(rt, slug) === "user" && !isTainted(rt, slug);
+  const e = turnEntry(rt, slug);
+  return cleanUserTurn(rt, slug) && !(e && isWorkPick(rt, slug, e));
+}
+
+/** The user's own clean turn, also one where a button only chose the work (AGT-600). */
+export const cleanUserTurn = (rt: Runtime, slug: string): boolean =>
+  turnOrigin(rt, slug) === "user" && !isTainted(rt, slug);
+
+/** The running turn is the user's own message and may hold their yes (AGT-600). */
+export function userMayApprove(rt: Runtime, slug: string): boolean {
+  const e = turnEntry(rt, slug);
+  return e?.sender.kind === "user" && !isWorkPick(rt, slug, e);
 }
 
 const nameOfSlug = (rt: Runtime, slug: string) => rt.store.get(slug)?.agent.name ?? slug;
@@ -825,7 +837,7 @@ function sourceOf(
     return {
       ...found,
       said: { text: runText(rt, from, e, true), ts: e.ts, entryId: e.id },
-      ...shownFields(rt, from, e),
+      ...shownToPeer(rt, from, e, about),
     };
   }
   if (direct !== null)
@@ -838,8 +850,11 @@ function sourceOf(
         label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
         quote: said,
         line: true,
-        user: { text: said, ts: e.ts, entryId: e.id },
-        ...shownFields(rt, from, e),
+        // AGT-600: a tap that chose a work approves nothing at another agent either.
+        ...(isWorkPick(rt, from, e)
+          ? { said: { text: said, ts: e.ts, entryId: e.id } }
+          : { user: { text: said, ts: e.ts, entryId: e.id } }),
+        ...shownToPeer(rt, from, e),
       };
     }
     if (e.sender.kind === "agent") {
@@ -894,6 +909,8 @@ export function workUserSource(
   label: string;
   user: { text: string; ts: string; entryId: string };
   shown?: ShownReply;
+  /** AGT-600: a tap chose the work: for meaning only. */
+  reference?: true;
 } | null {
   if (w.routine || w.fromRoutine || w.startOrigin) return null;
   if (w.exchange && w.exchange.asker !== owner) return null;
@@ -908,6 +925,7 @@ export function workUserSource(
     label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
     user: { text: said, ts: e.ts, entryId: e.id },
     ...shownFields(rt, owner, e),
+    ...(isWorkPick(rt, owner, e) ? { reference: true as const } : {}),
   };
 }
 
@@ -993,21 +1011,58 @@ export function resultPingKey(r: PendingReturn): string | null {
 /** A result ping key without its class (`card:a>b#AGT-1`). */
 export const pingBase = (key: string) => key.replace(/:(urgent|note)$/, "");
 
-function shownFields(rt: Runtime, slug: string, entry: UserEntry, now = Date.parse(entry.ts)) {
-  const shown = shownBefore(rt.store.view(slug), entry, now, nameOfSlug(rt, slug));
+function shownFields(
+  rt: Runtime,
+  slug: string,
+  entry: UserEntry,
+  now = Date.parse(entry.ts),
+): { shown?: ShownReply } {
+  const shown = shownBefore(
+    rt.store.view(slug),
+    entry,
+    now,
+    nameOfSlug(rt, slug),
+    rt.store.require(slug).tasks.tasks,
+  );
   return shown ? { shown } : {};
+}
+
+/**
+ * AGT-600: the previous message as a request to another agent carries it. An unmarked
+ * one names its work, and stays out when `about` sends the result of other work.
+ */
+function shownToPeer(rt: Runtime, slug: string, entry: UserEntry, about?: string) {
+  const { shown } = shownFields(rt, slug, entry);
+  if (!shown?.work || shown.marked) return shown ? { shown } : {};
+  const tasks = rt.store.require(slug).tasks.tasks;
+  const task = about ? (tasks.find((t) => t.ref === about) ?? null) : null;
+  if (about && !shownFor({ shown }, tasks, task).shown) return {};
+  return { shown: { ...shown, label: `${shown.label}, about «${shown.work.title}»` } };
 }
 
 export function handoffContext(rt: Runtime, slug: string): HandoffContext {
   const e = turnEntry(rt, slug);
-  if (e?.sender.kind === "user")
+  if (e?.sender.kind === "user") {
+    // The tap stands apart, so the message keeps its own language and shape.
+    const tap = e.workPick ? (tappedText(rt, slug, e) ?? e.text) : undefined;
     return {
-      userSource: { text: runText(rt, slug, e, true), ts: e.ts, entryId: e.id },
+      userSource: {
+        text: e.workPick?.text ?? runText(rt, slug, e, true),
+        ts: e.ts,
+        entryId: e.id,
+      },
       ...shownFields(rt, slug, e),
+      ...(tap ? { reference: tap } : {}),
     };
+  }
   if (e?.sender.kind === "agent" && !e.sender.returnOf) {
     const { userSource, shown } = e.sender;
-    return { ...(userSource ? { userSource } : {}), ...(shown ? { shown } : {}) };
+    // AGT-600: the asker chose what goes along, and its refs mean nothing in this chat.
+    const { work: _, ...plain } = shown ?? {};
+    return {
+      ...(userSource ? { userSource } : {}),
+      ...(shown ? { shown: plain as ShownReply } : {}),
+    };
   }
   return {};
 }
@@ -1102,7 +1157,8 @@ export function userMessageWith(
   const hits: { said: string; e: UserEntry }[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (e?.kind !== "user" || e.sender.kind !== "user") continue;
+    // AGT-600: a tap that carries a message is no second message of the user.
+    if (e?.kind !== "user" || e.sender.kind !== "user" || e.workPick) continue;
     if (now - Date.parse(e.ts) > USER_WORDS_WINDOW) break;
     const said = runText(rt, owner, e as UserEntry, true);
     if (squash(said).includes(needle) && !hits.some((h) => h.said === said))
@@ -1152,7 +1208,7 @@ export function userConsentMessage(
     const entries = rt.store.view(chat);
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
-      if (e?.kind !== "user" || e.sender.kind !== "user") continue;
+      if (e?.kind !== "user" || e.sender.kind !== "user" || e.workPick) continue;
       if (now - Date.parse(e.ts) > USER_WORDS_WINDOW) break;
       const said = runText(rt, chat, e as UserEntry, true);
       const s = squash(said);
@@ -1579,8 +1635,11 @@ async function askOnce(
           : undefined;
       // AGT-411: a worker's ask carries the user's message behind its latest instruction.
       // AGT-231: a front desk not in the user's turn points at the user's message.
+      const behind = w ? await deliveredWorkUserSource(rt, from, w) : null;
       const workSrc = w
-        ? await deliveredWorkUserSource(rt, from, w)
+        ? behind?.reference
+          ? null
+          : behind
         : !userQuoted && args.userWords && !opts.handoff
           ? userMessageWith(rt, from, args.userWords, now)
           : null;
@@ -1631,6 +1690,7 @@ async function askOnce(
         : (context.userSource ??
           ("user" in src ? src.user : undefined) ??
           ("said" in src ? src.said : undefined) ??
+          behind?.user ??
           passed?.userSource ??
           (passed ? prev?.userReference : undefined));
       if (said) requestContext.userSource = said;

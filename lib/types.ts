@@ -11,6 +11,17 @@ export interface ShownReply {
   text: string;
   ts: string;
   entryId: string;
+  /** AGT-600: the user replied to this very message. */
+  marked?: true;
+  /** AGT-600: the work the message belongs to, in the chat it was shown in. */
+  work?: { ref: string; title: string };
+}
+
+/** AGT-600: the root of a topic: its ref, its title and its matter's key at that moment. */
+export interface TaskTopic {
+  ref: string;
+  title: string;
+  key?: string;
 }
 
 export type Role = "front-desk" | "worker";
@@ -470,6 +481,11 @@ export interface Task {
   chain?: import("./chain.ts").TaskChain | null;
   /** B-168: the lasting matter this work is about; never pruned while open. */
   matter?: TaskMatter;
+  /**
+   * AGT-600 (D-153): the root work the user replied to when this one began, as it
+   * was then. Set by the plugin, never by the model; it gives no matter and no thread.
+   */
+  topic?: TaskTopic;
   wakeDelivery: WakeDelivery | null;
   /**
    * AGT-448 (D-070): this revision's result card and how it shows: "pending" while
@@ -879,6 +895,11 @@ export interface UserEntry extends ChatBase {
   turnWith?: string[] | null;
   /** AGT-496: the user tapped an option of this choice card (its id). */
   choice?: string;
+  /**
+   * AGT-600: the tap chose which work a message is about (`replyTo`; null: none of
+   * them). `text` is that message, word for word. Never a consent: see isWorkPick.
+   */
+  workPick?: { text?: string };
 }
 
 export interface OwnerContinuationProposal {
@@ -921,6 +942,8 @@ export interface ReplyQuote {
   text: string;
   /** A task card other than a result: which kind it was. */
   event?: "review" | "failed" | "needs_you";
+  /** AGT-600: the work that one was a reply to. */
+  inReplyTo?: string;
 }
 
 export interface TaskEntry extends ChatBase {
@@ -929,6 +952,8 @@ export interface TaskEntry extends ChatBase {
   thread: string | null;
   event: TaskEvent;
   title: string;
+  /** AGT-600: the title of the work the user replied to when this one began. */
+  inReplyTo?: string;
   model: string;
   text?: string;
   /** Technical verification details, folded by default. */
@@ -1576,6 +1601,8 @@ export interface ChoiceOption {
   label: string;
   /** Tapping it approves exactly the card's `action`. */
   consent?: true;
+  /** AGT-600: the work this button stands for (null: none of them); it approves nothing. */
+  work?: string | null;
 }
 
 /**
@@ -1623,6 +1650,8 @@ export interface Choice {
   key?: string;
   /** AGT-506: the user's message that began the chain of the turn that posted it (listing only). */
   root?: { agent: string; entryId: string };
+  /** AGT-600: the user's messages a question with `works` is about; its tap carries them. */
+  says?: { agent: string; entryId: string }[];
   /** AGT-506: put off by the user («Later»): open, hidden until then. */
   laterUntil?: string;
   /** AGT-506: why the card is no longer open (not set for a tap). */

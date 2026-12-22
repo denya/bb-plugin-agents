@@ -59,11 +59,11 @@ import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
 import {
   ask,
+  cleanUserTurn,
   drainReturns,
   findAgent,
   requestStatus,
   requestTimers,
-  userCommandTurn,
 } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
@@ -1114,7 +1114,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe(
-          "true for an independent opinion or parallel work on a card this agent already worked on (without it such a start goes on in the earlier thread), and when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
+          "true for an independent opinion or parallel work on a card this agent already worked on (without it such a start goes on in the earlier thread), and when the plugin asked whether this is a follow-up and it is not: another matter, or it needs files, sources, another model or a wake that a follow-up cannot carry. In a reply it is separate work inside the topic of the work replied to, never a way out of it",
         ),
       after: z
         .string()
@@ -1287,7 +1287,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     description: "Stop running, queued or waiting work.",
     labels: ["Stopping work", "Stopped work"],
     parameters: z.object({ ref: z.string() }),
-    run: (slug, args) => stopTask(rt, slug, args.ref, { byUser: userCommandTurn(rt, slug) }),
+    run: (slug, args) => stopTask(rt, slug, args.ref, { byUser: cleanUserTurn(rt, slug) }),
   });
   tool({
     name: "agents_task_close",
@@ -1510,7 +1510,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   tool({
     name: "agents_choice",
     description:
-      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496); in a turn for another agent's request, the card shows in the chat at the top of that request, where the user is (AGT-504). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) or a command the user must allow, set consent to the option that says yes and action to the exact action (the command itself); that tap then approves exactly that action once, and the agents you ask in the tap's turn carry it (they put the same action text in authorised). A question of another agent's work that only the user answers is shown to them as a card by the plugin itself; do not ask it again (about: its q_ id only when you hold it open and it is not a card yet). The tap comes back as the user's own message replying to the card. End your turn after this call.",
+      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496); in a turn for another agent's request, the card shows in the chat at the top of that request, where the user is (AGT-504). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) or a command the user must allow, set consent to the option that says yes and action to the exact action (the command itself); that tap then approves exactly that action once, and the agents you ask in the tap's turn carry it (they put the same action text in authorised). A question of another agent's work that only the user answers is shown to them as a card by the plugin itself; do not ask it again (about: its q_ id only when you hold it open and it is not a card yet). When you cannot tell which work a message is about, or the plugin refused a work because the user replied to another, pass works: one ref or null per option. The plugin writes those buttons from the works' own titles; null keeps your label for none of them («Something new»). That tap brings the user's message back with the chosen work as its Reply target; it approves nothing, so a message to a person, a publication or a delete in that work needs its own consent card. The tap comes back as the user's own message replying to the card. End your turn after this call.",
     labels: ["Asking the user", "Asked the user"],
     outsideQueue: true,
     parameters: choiceParams,

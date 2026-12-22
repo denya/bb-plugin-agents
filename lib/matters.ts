@@ -5,20 +5,13 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { outsideCircle } from "./circles.ts";
+import { matterKey } from "./matterKey.ts";
 import { httpStatus, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { ensureSidebarSection, userPlacement } from "./sidebarSection.ts";
 import type { Task, TaskMatter } from "./types.ts";
 
-/** NFKC, lower case, punctuation gone, spaces collapsed: «ООО „Ромашка“» → «ооо ромашка». */
-export function matterKey(title: string): string {
-  return title
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[\p{P}\p{S}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+export { matterKey };
 
 export function isOpenMatter(t: Task): t is Task & { matter: TaskMatter } {
   return !!t.matter && !t.matter.closedAt && t.state !== "closed";

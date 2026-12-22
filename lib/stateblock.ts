@@ -4,9 +4,16 @@ import { waitsForLine } from "./after.ts";
 import { ownBrief, plainWork, RECENT_MAX } from "./followup.ts";
 import { chatNum, sha256 } from "./ids.ts";
 import { isOpenMatter } from "./matters.ts";
-import { cutMark } from "./reply.ts";
+import { cutMark, inReplyTo } from "./reply.ts";
 import { splitResultDetails } from "./turns.ts";
-import type { AgentJson, AttachmentRecord, PublicEntry, Task, UserEntry } from "./types.ts";
+import type {
+  AgentJson,
+  AttachmentRecord,
+  PublicEntry,
+  ShownReply,
+  Task,
+  UserEntry,
+} from "./types.ts";
 import { OPEN_STATES } from "./types.ts";
 
 export interface TextItem {
@@ -26,6 +33,8 @@ export interface BuildInput {
   replyToRef: string | null;
   /** The "Replying to …" line: the message the user replied to, quoted. */
   replyQuote?: string | null;
+  /** AGT-600: no Reply target: the work the last message shown belongs to. */
+  shownWork?: ShownReply["work"] | null;
   attachments: readonly AttachmentRecord[];
   correlationKey: string;
   wakeRef: string | null;
@@ -141,7 +150,7 @@ export function openMatters(tasks: readonly Task[]): Task[] {
 export function mattersTable(tasks: readonly Task[]): string[] {
   return openMatters(tasks).map(
     (t) =>
-      `- ${one(t.matter?.key ?? "")} · «${clip(one(t.matter?.title ?? t.title), 120)}» · last used ${(t.matter?.lastUseAt ?? "").slice(0, 10)} · ${t.ref}`,
+      `- ${one(t.matter?.key ?? "")} · «${clip(one(t.matter?.title ?? t.title), 120)}»${inReplyTo(t.topic?.title)} · last used ${(t.matter?.lastUseAt ?? "").slice(0, 10)} · ${t.ref}`,
   );
 }
 
@@ -153,7 +162,7 @@ function aboutLines(t: Task, entries: readonly PublicEntry[] | undefined): strin
   const out: string[] = [];
   const first = t.turn && entries ? entries.find((e) => e.id === t.turn) : undefined;
   if (first?.kind === "user" && first.text.trim())
-    out.push(`  asked: ${clip(one(first.text), 160)}`);
+    out.push(`  asked: ${clip(one(first.workPick?.text ?? first.text), 160)}`);
   else {
     const brief = one(ownBrief(t.brief));
     if (brief) out.push(`  brief: ${clip(brief, 160)}`);
@@ -173,7 +182,7 @@ export function taskTable(
   entries?: readonly PublicEntry[],
 ): string[] {
   return openTasks(tasks).flatMap((t) => [
-    `- ${t.ref} · «${one(t.title)}» · ${t.state} · ${age(t, now)}${waitsOn(t)}${chainMark(t)}`,
+    `- ${t.ref} · «${one(t.title)}»${inReplyTo(t.topic?.title)} · ${t.state} · ${age(t, now)}${waitsOn(t)}${chainMark(t)}`,
     ...(t.route ? [] : aboutLines(t, entries)),
   ]);
 }
@@ -181,7 +190,7 @@ export function taskTable(
 /** Finished work a follow-up can still go to with agents_task_tell. */
 export function recentTable(tasks: readonly Task[], entries?: readonly PublicEntry[]): string[] {
   return recentTasks(tasks).flatMap((t) => [
-    `- ${t.ref} · «${one(t.title)}» · ${t.state} ${finishedOn(t)}${chainMark(t)}`.trimEnd(),
+    `- ${t.ref} · «${one(t.title)}»${inReplyTo(t.topic?.title)} · ${t.state} ${finishedOn(t)}${chainMark(t)}`.trimEnd(),
     ...aboutLines(t, entries),
   ]);
 }
@@ -231,12 +240,13 @@ function tailLine(entry: PublicEntry): string | null {
       return `You: ${clip(one(splitResultDetails(entry.text).text), 400)}`;
     case "task":
       if (entry.event === "result" || entry.event === "review")
-        return `Result «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
+        return `Result «${one(entry.title)}»${inReplyTo(entry.inReplyTo)}: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
       if (entry.event === "needs_you")
-        return `Needs the user «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
+        return `Needs the user «${one(entry.title)}»${inReplyTo(entry.inReplyTo)}: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
       if (entry.event === "failed")
-        return `Failed «${one(entry.title)}»: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
-      if (entry.event === "started") return `Started «${one(entry.title)}»`;
+        return `Failed «${one(entry.title)}»${inReplyTo(entry.inReplyTo)}: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;
+      if (entry.event === "started")
+        return `Started «${one(entry.title)}»${inReplyTo(entry.inReplyTo)}`;
       return null;
     default:
       return null;
@@ -249,17 +259,17 @@ function newLine(entry: PublicEntry): string | null {
   const text = preview(entry.text ?? "", 300, entry.task, !!entry.details);
   switch (entry.event) {
     case "result":
-      return `- result · «${one(entry.title)}» ${ref}: ${text}`;
+      return `- result · «${one(entry.title)}»${inReplyTo(entry.inReplyTo)} ${ref}: ${text}`;
     case "review":
-      return `- reply to check (no status line) · «${one(entry.title)}» ${ref}: ${text}`;
+      return `- reply to check (no status line) · «${one(entry.title)}»${inReplyTo(entry.inReplyTo)} ${ref}: ${text}`;
     case "needs_you":
       return entry.needsType === "question"
-        ? `- needs you · «${one(entry.title)}» ${ref}: question: ${text}`
-        : `- needs you · «${one(entry.title)}» ${ref}: ${entry.needsType === "approval" ? "an approval" : "a question"} in its own chat`;
+        ? `- needs you · «${one(entry.title)}»${inReplyTo(entry.inReplyTo)} ${ref}: question: ${text}`
+        : `- needs you · «${one(entry.title)}»${inReplyTo(entry.inReplyTo)} ${ref}: ${entry.needsType === "approval" ? "an approval" : "a question"} in its own chat`;
     case "failed":
-      return `- failed · «${one(entry.title)}» ${ref}: ${text}`;
+      return `- failed · «${one(entry.title)}»${inReplyTo(entry.inReplyTo)} ${ref}: ${text}`;
     case "stopped":
-      return `- stopped · «${one(entry.title)}» ${ref}`;
+      return `- stopped · «${one(entry.title)}»${inReplyTo(entry.inReplyTo)} ${ref}`;
     default:
       return null;
   }
@@ -327,6 +337,10 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
   if (input.extraLines?.length) parts.push(...input.extraLines);
   if (input.replyToRef) parts.push(`Reply target: ${input.replyToRef}`);
   if (input.replyQuote) parts.push(input.replyQuote);
+  if (input.shownWork)
+    parts.push(
+      `The last message shown belongs to «${one(input.shownWork.title)}» (${input.shownWork.ref}). It goes only into work of that topic: agents_task_tell, or agents_task_start with after.`,
+    );
   if (input.pickLabel)
     parts.push(
       `Front-desk model chosen ${input.sender.kind === "user" ? "by the user" : "for this message"}: ${input.pickLabel}. Workers use their own model settings and routing. When the user names a model for a task, pass it explicitly.`,

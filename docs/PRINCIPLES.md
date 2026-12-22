@@ -139,7 +139,10 @@ stays fast and cheap however long the topic lives.
    same thread within the hour, and a stopped one waits for the user's
    "Send anyway". A route that reaches a person is ban 1 (§18).
    Messages to people outside BB stay drafts. Subthreads of a bound thread
-   belong to the same agent.
+   belong to the same agent. Work begun in the user's reply to other work is
+   tied to that work and says so on its card; only the user moves a message to
+   other work, with a tap on its button or that thread's id in their own words
+   (AGT-600).
 10. **Agents can ask each other, within limits.** An agent may ask another
     agent (`agentAsksPerHour`, `agentAsksPerDay`). An answer or approval from
     the agent that requested the work settles a question of that work and

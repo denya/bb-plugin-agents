@@ -183,6 +183,7 @@ import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnl
 import {
   attemptId,
   currentProgress,
+  lastShownWork,
   quoteCut,
   quoteOf,
   replyLine,
@@ -233,7 +234,7 @@ import {
 } from "./taskLife.ts";
 import { taskWords, workerText } from "./threadMessage.ts";
 import { Timers } from "./timers.ts";
-import { runOf } from "./turnRun.ts";
+import { runOf, runText } from "./turnRun.ts";
 import {
   BACKGROUND_EVENT_TYPES,
   BACKGROUND_HOLD_MAX_MS,
@@ -268,6 +269,7 @@ import type {
   RecoveryCause,
   RoutineRun,
   Settings,
+  ShownReply,
   Task,
   TaskEntry,
   TaskEvent,
@@ -1262,11 +1264,7 @@ export class Runtime {
   // ----- chat entries ------------------------------------------------------
 
   async append(slug: string, entry: NewEntry): Promise<void> {
-    const added = await this.store.append(slug, entry);
-    if (added) {
-      this.signal(slug, entry.kind);
-      await this.afterEntry(slug, entry);
-    }
+    await this.appendEntry(slug, entry);
   }
 
   /**
@@ -1412,6 +1410,7 @@ export class Runtime {
       wakeRef: string | null;
       text: string | null;
       pickLabel?: string | null;
+      shownWork?: ShownReply["work"] | null;
       /** A wake of work started for another agent's request. */
       exchange?: Task["exchange"] | null;
       /** AGT-506: the user's message the turn's chain began with (which open cards it sees). */
@@ -1618,6 +1617,7 @@ export class Runtime {
       sender: opts.sender,
       replyToRef: opts.replyToRef,
       replyQuote: opts.replyQuote ?? null,
+      shownWork: opts.shownWork ?? null,
       attachments: opts.attachments,
       correlationKey: opts.key,
       wakeRef: opts.wakeRef,
@@ -1659,6 +1659,8 @@ export class Runtime {
       pick?: ModelPick | null;
       /** AGT-496: the user's tap on this choice card (only the tap route sets it). */
       choice?: string;
+      /** AGT-600: that tap chose a work (null: none) for the user's message it carries. */
+      workPick?: { ref: string | null; text?: string; files: AttachmentRecord[] };
     },
   ): Promise<UserEntry> {
     return this.store.run(slug, async () => {
@@ -1677,20 +1679,26 @@ export class Runtime {
         mimeType: a.mimeType,
         sourceProjectId: this.personalProjectId ?? "",
       }));
+      const pick = input.choice && input.sender.kind === "user" ? input.workPick : undefined;
+      if (pick) attachments.push(...pick.files);
       // A reply names the entry; its task and quote come from the server's copy.
       const quoted = input.replyEntry ? this.store.entry(slug, input.replyEntry) : undefined;
       const quote = quoted ? quoteOf(quoted) : null;
       const ownerContinuationProposal =
-        input.sender.kind === "user" && !attachments.length
+        input.sender.kind === "user" && !pick && !attachments.length
           ? await confirmedOwnerProposal(this, slug, input.text, quoted)
           : undefined;
       const fromEntry = quoted && quote ? workOf(quoted, record.tasks.tasks) : null;
       // A bare task ref only from callers that name no entry (old drafts, agents).
-      const replyToRef = input.replyEntry
-        ? fromEntry
-        : input.replyTo && this.store.task(slug, input.replyTo)
-          ? input.replyTo
-          : null;
+      // AGT-600: a tap that chose a work is a reply to that work, while it exists.
+      const picked = pick?.ref && this.store.task(slug, pick.ref) ? pick.ref : null;
+      const replyToRef = pick
+        ? picked
+        : input.replyEntry
+          ? fromEntry
+          : input.replyTo && this.store.task(slug, input.replyTo)
+            ? input.replyTo
+            : null;
       const added = await this.store.append(slug, {
         kind: "user",
         text: input.text,
@@ -1711,11 +1719,13 @@ export class Runtime {
         // AGT-437: only an explicit one-message pick (bb agents say --model).
         pick: input.pick ?? null,
         ...(input.choice && input.sender.kind === "user" ? { choice: input.choice } : {}),
+        ...(pick ? { workPick: pick.text ? { text: pick.text } : {} } : {}),
       });
       const entry = added as UserEntry;
       // AGT-506: the user's typed reply to a desk card of this chat answers it: the card closes.
       if (input.sender.kind === "user") await closeOnReply(this, slug, quoted, !!input.choice);
-      if (input.sender.kind === "user" && replyToRef) this.cardDecision(slug, entry, replyToRef);
+      if (input.sender.kind === "user" && replyToRef && !pick)
+        this.cardDecision(slug, entry, replyToRef);
       this.signal(slug, "user");
       const wait = !input.text.trim() && attachments.length ? this.holdFilesMs : this.holdMs;
       if (input.sender.kind === "user" && wait > 0) this.holdFor(slug, wait);
@@ -1853,9 +1863,10 @@ export class Runtime {
         extras.length && entry.sender.kind === "agent"
           ? agentDigest(this, [entry, ...extras])
           : [entry, ...extras]
-              .map((e) => e.text.trim())
+              .map((e) => (e.workPick ? runText(this, slug, e) : e.text.trim()))
               .filter(Boolean)
               .join("\n\n"),
+      shownWork: entry.sender.kind === "user" ? lastShownWork(this, slug, entry) : null,
       pickLabel: entry.pick?.label ?? null,
       root: rootOfEntry(this, slug, entry) ?? null,
     });
@@ -1965,6 +1976,9 @@ export class Runtime {
       // target and one pick (the first message's), so this one gets its own turn.
       if (
         e.quote ||
+        // AGT-600: words after a tap that chose a work never share its turn.
+        first.workPick ||
+        e.workPick ||
         (e.replyTo ?? null) !== (first.replyTo ?? null) ||
         !samePick(e.pick, first.pick)
       )
@@ -4495,6 +4509,9 @@ export class Runtime {
   }
 
   private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
+    // AGT-600: every card of tied work names the work it is a reply to, as it was then.
+    const tie = entry.kind === "task" ? this.store.task(slug, entry.task)?.topic : undefined;
+    if (tie) entry = { ...entry, inReplyTo: tie.title } as NewEntry;
     const added = await this.store.append(slug, entry);
     if (added) {
       this.signal(slug, entry.kind);

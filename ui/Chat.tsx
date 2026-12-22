@@ -149,6 +149,7 @@ import {
   MessageHeader,
   type MessageHeaderProps,
   runTime,
+  TieLine,
   TimeStamp,
 } from "./MessageHeader.tsx";
 import { PeerStack, type StackMember } from "./PeerStack.tsx";
@@ -1092,6 +1093,11 @@ function CompactResult({
           </span>
         ) : null}
       </div>
+      {entry.inReplyTo && !open ? (
+        <div className="pl-7">
+          <TieLine to={entry.inReplyTo} align="left" />
+        </div>
+      ) : null}
       <div id={id}>{open ? children : null}</div>
     </div>
   );
@@ -1197,6 +1203,7 @@ function DecisionLine({
                 title={entry.title}
                 tone="work"
                 suffix="· question"
+                tie={entry.inReplyTo}
                 ts={entry.ts}
                 open={onOpen ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
               />
@@ -1371,6 +1378,7 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
           <Icon name={entry.settled ? "Check" : "MessageSquare"} className="size-3.5 shrink-0" />
         }
         details={entry.model ? [`Worker: ${entry.model}`] : undefined}
+        tie={entry.inReplyTo}
         ts={entry.ts}
         extra={
           entry.text ? (
@@ -1523,6 +1531,7 @@ function StatusLine({
       <div className="my-2" data-entry={entry.id}>
         <MessageHeader
           title={`↗ ${routed.title}`}
+          tie={entry.inReplyTo}
           tone={approval ? "warning" : "work"}
           suffix={`— ${label}`}
           lead={
@@ -1577,6 +1586,7 @@ function StatusLine({
     >
       <MessageHeader
         title={entry.title}
+        tie={entry.inReplyTo}
         tone={approval ? "warning" : "work"}
         suffix={`· ${label}`}
         lead={
@@ -1916,6 +1926,7 @@ function CardAsk({
       <div className="my-2" data-entry={entry.id}>
         <MessageHeader
           title={entry.text ?? entry.title}
+          tie={entry.inReplyTo}
           tone="work"
           suffix={`· ${outcome ? outcomeLabel(outcome) : "closed"}`}
           lead={
@@ -1951,6 +1962,7 @@ function CardAsk({
           >
             {entry.title}
           </p>
+          {entry.inReplyTo ? <TieLine to={entry.inReplyTo} align="left" /> : null}
         </div>
         <span className="flex shrink-0 flex-wrap justify-end gap-0.5">
           {threadId ? (
@@ -3975,6 +3987,7 @@ export function AgentChat({
         const model = e.model || task?.modelLabel;
         const header: MessageHeaderProps = {
           title: link ? `↗ ${link.title}` : e.title,
+          tie: e.inReplyTo,
           tone: live ? "warning" : "work",
           suffix:
             [suffix.trim(), verdictSuffix ? `· ${verdictSuffix}` : ""].filter(Boolean).join(" ") ||

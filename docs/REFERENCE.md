@@ -230,6 +230,18 @@ relays in the same turn approves exactly the stored action, in code, within
 24 h and for one receiving turn; any other text is refused, naming the action.
 Typed answers work as before and close the card.
 
+**Which work is it about** (AGT-600, D-153). Work begun while answering the user's
+reply to work A is tied to A (`task.topic`, the root work) and its cards say
+`In reply to «A»`. A message or a start that would go to other known work is
+refused. The way out is the user's: `agents_choice` with `works`, one entry per
+option, the ref of a work or `null` for none of them. The plugin writes the
+button of a work from its stored title. The tap brings the user's own message
+back, files included, with the chosen work as its Reply target. It approves
+nothing: a message to a person, a publication or a delete in that work needs its
+own consent card. A thread id in the user's own text also allows that thread; A
+stays the Reply target. When the last message shown belongs to other work, it is
+left out of a brief, which says so in one `Left out:` line.
+
 ### Questions of work another agent asked for (B-142)
 
 A worker of work started for another agent that ends with `STATUS: question`

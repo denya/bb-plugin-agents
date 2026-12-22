@@ -184,8 +184,9 @@ export function refuseOtherAgentSetup(
 /** AGT-226: how long the user's message in an agent's chat counts as a command to bind. */
 export const BIND_COMMAND_FRESH_MS = 6 * 60 * 60 * 1000;
 
+/** The user's own message, not a tap that only chose a work (AGT-600). */
 const own = (e: PublicEntry | undefined): e is UserEntry =>
-  e?.kind === "user" && (e as UserEntry).sender.kind === "user";
+  e?.kind === "user" && e.sender.kind === "user" && !e.workPick;
 
 const fresh = (e: UserEntry | undefined, now: number) => {
   const at = e ? Date.parse(e.ts) : Number.NaN;
@@ -197,7 +198,8 @@ function lastOwnMessage(rt: Runtime, slug: string): UserEntry | undefined {
   const view = rt.store.view(slug);
   for (let i = view.length - 1; i >= 0; i--) {
     const e = view[i];
-    if (own(e)) return e;
+    // AGT-600: when the newest is a tap that only chose a work, no older one speaks for it.
+    if (e?.kind === "user" && e.sender.kind === "user") return own(e) ? e : undefined;
   }
   return undefined;
 }

@@ -83,7 +83,9 @@ test("2. a start with another case's matter is refused; the reply's own matter p
     } as never),
   ).rejects.toThrow(/Refused: the user replied to «Jurado check A»/);
   expect(replyTargetRefusal(rt, "s", { matterKey: matterKey("Client A") })).toBeNull();
-  expect(replyTargetRefusal(rt, "s", { matterKey: matterKey("Client C") })).toContain("a new case");
+  expect(replyTargetRefusal(rt, "s", { matterKey: matterKey("Client C") })).toContain(
+    "a new matter",
+  );
 });
 
 test("3. a thread send: a thread the agent does not know passes; case B's thread is refused", async () => {
@@ -100,10 +102,6 @@ test("4. the same case's successor passes; a turn with no reply is not checked",
   expect(replyTargetRefusal(one.rt, "s", { ref: "t_aaaaaa" })).toBeNull();
   const none = await world(null);
   expect(replyTargetRefusal(none.rt, "s", { ref: "t_bbbbbb" })).toBeNull();
-  // A reply to work with no matter: a start of any case passes (SPEC v1 A).
-  const plain = await world("t_aaaaaa");
-  delete (plain.a as { matter?: unknown }).matter;
-  expect(replyTargetRefusal(plain.rt, "s", { matterKey: matterKey("Client B") })).toBeNull();
 });
 
 test("5. a reply to a step card keeps its work as the Reply target", async () => {

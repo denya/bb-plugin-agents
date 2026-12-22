@@ -30,12 +30,20 @@ import {
   rootOfTurn,
 } from "./choiceLife.ts";
 import { tapText } from "./choiceText.ts";
-import { exchangeOfTurn } from "./exchange.ts";
+import { exchangeOfTurn, turnEntry } from "./exchange.ts";
 import { decideCard, deliverUserAnswer, waitsOn } from "./questionRoute.ts";
 import { QUESTION_ID_RE } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import { finish } from "./taskLife.ts";
-import type { Choice, ChoiceOption, ChoiceView, PendingReturn, Task } from "./types.ts";
+import { runAttachments, runText } from "./turnRun.ts";
+import type {
+  AttachmentRecord,
+  Choice,
+  ChoiceOption,
+  ChoiceView,
+  PendingReturn,
+  Task,
+} from "./types.ts";
 
 export const CHOICE_ID_RE = /^c_[0-9a-z]{10}$/;
 /** Open cards kept per agent; the oldest open one closes past this. */
@@ -163,6 +171,14 @@ export const choiceParams = z.object({
     .describe(
       "The id (q_…) of a question of another agent's work you hold that only the user answers: the tap then goes to that work by itself",
     ),
+  works: z
+    .array(z.string().max(40).nullable())
+    .min(2)
+    .max(4)
+    .optional()
+    .describe(
+      "For «which work is this about?»: one entry per option, the ref (t_…) of that work or null for none of them. The plugin writes the button of a ref from that work's own title. Not with consent, action or about",
+    ),
   action: z
     .string()
     .min(3)
@@ -203,6 +219,8 @@ export async function postChoice(
     shownIn?: { slug: string; entryId: string } | undefined;
     /** AGT-506: the user's message the turn that asks began with (listing only). */
     root?: Choice["root"] | undefined;
+    /** AGT-600: the user's messages a question with `works` is about. */
+    says?: Choice["says"] | undefined;
     /** AGT-519: an approval card's full subject, and its private overflow file. */
     detail?: ApprovalDetail | undefined;
     detailFullFile?: string | undefined;
@@ -247,6 +265,7 @@ export async function postChoice(
     ...(input.head ? { head: input.head.slice(0, 120) } : {}),
     ...(input.shownIn ? { shownIn: input.shownIn.slug } : {}),
     ...(input.root ? { root: input.root } : {}),
+    ...(input.says?.length ? { says: input.says } : {}),
     ...(input.detail ? { detail: input.detail } : {}),
     ...(input.detail && input.detailFullFile ? { detailFullFile: input.detailFullFile } : {}),
   };
@@ -314,18 +333,18 @@ export async function askChoiceAnywhere(
   const at = rt.store.get(slug) ? choiceDeskOf(rt, slug) : slug;
   if (at === slug || args.about) return rt.store.run(slug, () => askChoice(rt, slug, args));
   checkChoiceArgs(args);
+  const options = choiceOptions(rt, slug, args);
   // AGT-506: a question the user closed with ✕ (24 h) or put off is not asked again.
   const refused = deskReaskRefusal(rt, slug, args.question);
   if (refused) throw new Error(refused);
   const name = rt.store.get(slug)?.agent.name ?? slug;
   const id = newChoiceId();
   const head = `${name} asks`;
-  const labels = choiceLabels(args);
   const draft: Choice = {
     id,
     at: new Date().toISOString(),
     question: args.question.trim().slice(0, 600),
-    options: labels.map((label, i) => (i === args.consent ? { label, consent: true } : { label })),
+    options,
     ...(args.action && args.consent !== undefined
       ? { action: args.action.trim().slice(0, 300) }
       : {}),
@@ -338,6 +357,7 @@ export async function askChoiceAnywhere(
     shownIn: at,
     key: `c:${id}`,
     ...(rootOfTurn(rt, slug) ? { root: rootOfTurn(rt, slug) } : {}),
+    ...(args.works ? { says: askedAbout(rt, slug) } : {}),
   };
   const exchange = exchangeOfTurn(rt, slug);
   const eventKey =
@@ -388,6 +408,18 @@ export async function askChoiceAnywhere(
 function checkChoiceArgs(args: z.output<typeof choiceParams>): void {
   if (questionCount(args.question) > 1)
     throw new Error("One question per card: call agents_choice once for each question.");
+  if (args.works) {
+    if (args.consent !== undefined || args.action || args.about)
+      throw new Error(
+        "works only asks which work a message is about: no consent, action or about.",
+      );
+    if (args.works.length !== args.options.length)
+      throw new Error("works needs one entry per option: a ref, or null for none of them.");
+    const refs = args.works.filter((r) => r !== null);
+    if (!refs.length || new Set(refs).size !== refs.length || args.works.length - refs.length > 1)
+      throw new Error("works needs different refs, at least one, and at most one null.");
+    return;
+  }
   if (choiceLabels(args).length < 2) throw new Error("Give 2–4 different options.");
   if (
     args.consent !== undefined &&
@@ -402,6 +434,70 @@ const choiceLabels = (args: z.output<typeof choiceParams>) => [
   ...new Set(args.options.map((o) => o.trim()).filter(Boolean)),
 ];
 
+/** The longest button label, as the schema allows the desk's own. */
+const LABEL_MAX = 60;
+
+/**
+ * The buttons. AGT-600: one that stands for a work is written from the title the
+ * plugin stores, so what the user taps is what the tap does, whatever the desk wrote.
+ */
+function choiceOptions(
+  rt: Runtime,
+  slug: string,
+  args: z.output<typeof choiceParams>,
+): ChoiceOption[] {
+  if (!args.works)
+    return choiceLabels(args).map((label, i) =>
+      i === args.consent ? { label, consent: true } : { label },
+    );
+  const taken = new Set<string>();
+  const title = (t: Task) => {
+    const fit = (tail: string) => {
+      const room = LABEL_MAX - tail.length;
+      const name = t.title.replace(/\s+/g, " ").trim();
+      return `${name.length > room ? `${name.slice(0, room - 1)}…` : name}${tail}`;
+    };
+    // Two works with one title: the time each began tells them apart, then its ref.
+    const began = ` · ${t.createdAt.slice(0, 16).replace("T", " ")}`;
+    return [fit(""), fit(began), fit(` · ${t.ref}`)].find((l) => !taken.has(l)) ?? t.ref;
+  };
+  return args.works.map((ref, i) => {
+    const task = ref === null ? null : rt.store.task(slug, ref);
+    if (task === undefined)
+      throw new Error(`You have no work ${ref}. Take refs from agents_tasks.`);
+    let label = task ? title(task) : (args.options[i] ?? "").trim() || "Something new";
+    if (taken.has(label)) label = "Something new";
+    taken.add(label);
+    return { label, work: ref };
+  });
+}
+
+/**
+ * AGT-600: the user's messages a question of this turn is about: the one its chain
+ * began with, then the running turn's own when it is another one.
+ */
+function askedAbout(rt: Runtime, slug: string): NonNullable<Choice["says"]> {
+  const root = rootOfTurn(rt, slug);
+  const e = turnEntry(rt, slug);
+  const own = e?.sender.kind === "user" && !e.choice ? { agent: slug, entryId: e.id } : undefined;
+  const same = own && root && own.agent === root.agent && own.entryId === root.entryId;
+  return [...(root ? [root] : []), ...(own && !same ? [own] : [])];
+}
+
+/** AGT-600: what a tap on a work brings along: the user's own words and files, read now. */
+function pickedMessage(rt: Runtime, c: Choice) {
+  const said: string[] = [];
+  const files = new Map<string, AttachmentRecord>();
+  for (const { agent, entryId } of c.says ?? []) {
+    const e = rt.store.get(agent) ? rt.store.entry(agent, entryId) : undefined;
+    if (e?.kind !== "user" || e.sender.kind !== "user") continue;
+    said.push(runText(rt, agent, e, true));
+    for (const f of runAttachments(rt, agent, e)) files.set(f.handle, f);
+  }
+  const text = said.filter((t) => t.trim()).join("\n\n");
+  return { ...(text ? { text } : {}), files: [...files.values()] };
+}
+
 /** agents_choice. Inside the desk's queue. */
 export async function askChoice(
   rt: Runtime,
@@ -409,7 +505,7 @@ export async function askChoice(
   args: z.output<typeof choiceParams>,
 ): Promise<{ id: string; note: string }> {
   checkChoiceArgs(args);
-  const labels = choiceLabels(args);
+  const options = choiceOptions(rt, slug, args);
   // AGT-506: a question the user closed with ✕ (24 h) or put off is not asked again.
   const refused = deskReaskRefusal(rt, slug, args.question);
   if (refused) throw new Error(refused);
@@ -430,10 +526,11 @@ export async function askChoice(
   }
   const c = await postChoice(rt, slug, {
     question: args.question,
-    options: labels.map((label, i) => (i === args.consent ? { label, consent: true } : { label })),
+    options,
     action: args.action,
     from,
     root: rootOfTurn(rt, slug),
+    ...(args.works ? { says: askedAbout(rt, slug) } : {}),
   });
   if (c.from.kind === "held")
     return {
@@ -442,7 +539,9 @@ export async function askChoice(
     };
   return {
     id: c.id,
-    note: "The card is in the chat. End your turn: the user's tap comes back as their message, a reply to this question.",
+    note: args.works
+      ? "The card is in the chat. End your turn: the user's tap brings their message back as a reply to the work they chose. It approves nothing."
+      : "The card is in the chat. End your turn: the user's tap comes back as their message, a reply to this question.",
   };
 }
 
@@ -614,6 +713,7 @@ function answerWords(c: Choice, option: number): string {
 async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Promise<void> {
   if (c.from.kind === "desk") {
     // The user's own message in the asking desk's chat, a reply to the card: a desk turn of origin user.
+    const work = option >= 0 ? c.options[option]?.work : undefined;
     const entry = await rt.chatSend(slug, {
       clientKey: `choice:${c.id}`,
       // AGT-504 4.5: a typed answer is the user's own words, word for word.
@@ -624,6 +724,7 @@ async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Pr
       ...(c.shownIn && c.shownIn !== slug ? {} : { replyEntry: c.entryId }),
       sender: { kind: "user" },
       choice: c.id,
+      ...(work !== undefined ? { workPick: { ref: work, ...pickedMessage(rt, c) } } : {}),
     });
     await rt.store.run(slug, async () => {
       const r = choiceOf(rt, slug, c.id);
