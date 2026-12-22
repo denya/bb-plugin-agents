@@ -213,9 +213,10 @@ import { testPlan } from "./test-area.ts";
 // also after the sender's task is pruned, and in a run of its own.
 // AGT-596 (D-152): +12 for a run that waits only for its own steps: free slot, timer of the limit,
 // one report, quiet stays quiet, delivery and its steps after the run is gone, doubt told per send.
-// AGT-600 (D-153): +20 for a reply that stays with its work: +12 the tie, the refusal and the
-// left-out message, +7 the works button (words, files, no consent) and the card mark, +1 a shared card.
-const TEST_CEILING = 2293;
+// AGT-600 (D-153): +25 for a reply that stays with its work: +12 the tie, the refusal and the
+// left-out message, +12 the works button (words, files, a restart, another chat, no consent),
+// the card mark, requests to other agents and the follow-up search, +1 a shared card.
+const TEST_CEILING = 2298;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

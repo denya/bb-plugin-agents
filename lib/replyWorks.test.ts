@@ -1,7 +1,7 @@
 // AGT-600 (SPEC v1 §4, v1.1 C): the user's tap on a work moves their message there.
 // It says which work is meant and approves nothing. Topics are invented.
 import { expect, test } from "bun:test";
-import { askChoice, tapChoice } from "./choices.ts";
+import { askChoice, askChoiceAnywhere, tapChoice } from "./choices.ts";
 import { userConsent } from "./cliMore.ts";
 import {
   ask,
@@ -14,10 +14,12 @@ import {
 } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { matterKey } from "./matters.ts";
+import { userAnswerOf } from "./questionRoute.ts";
 import { quoteOf, replyTargetRefusal } from "./reply.ts";
 import { threadSend } from "./route.ts";
-import { newAgentJson } from "./store.ts";
-import { assertMayAuthorise, startTask } from "./tasks.ts";
+import { routineAuthority } from "./routines.ts";
+import { newAgentJson, Store } from "./store.ts";
+import { assertMayAuthorise, startTask, tellTask } from "./tasks.ts";
 import { runAttachments, runText } from "./turnRun.ts";
 import type { Choice, Task, TaskEntry, UserEntry } from "./types.ts";
 
@@ -43,7 +45,7 @@ const OWN = {
 async function world(text = ORIGINAL, b: object = {}) {
   let status = "idle";
   const sent: string[] = [];
-  const { rt, store } = await fakeRuntime({
+  const { rt, store, root } = await fakeRuntime({
     get: async ({ threadId }: { threadId: string }) =>
       threadId === OWN.id ? OWN : { id: threadId, status },
     list: async () => [OWN],
@@ -140,7 +142,7 @@ async function world(text = ORIGINAL, b: object = {}) {
     } as never);
     return store.task("s", ref) as Task;
   };
-  return { rt, store, sent, first, post, card, tap, turn, settle, start };
+  return { rt, store, root, sent, first, post, card, tap, turn, settle, start };
 }
 
 test("a tap on B makes B the Reply target and brings the user's own words and files", async () => {
@@ -205,6 +207,9 @@ test("v1.1 C: a bare yes to A's question, moved to B by a tap, approves nothing 
   expect([userCommandTurn(w.rt, "s"), userMayApprove(w.rt, "s")]).toEqual([false, false]);
   expect(() => assertMayAuthorise(w.rt, "s", ["send the letter"])).toThrow(/only chose which work/);
   expect(userConsent(w.rt, "thr_fd", "s")).toBeNull();
+  expect(routineAuthority(w.rt, "s")).toBe(false);
+  // Nor is it the user's answer to a question of B that waits here.
+  expect(userAnswerOf(w.rt, "s", undefined, "2026-01-01T00:00:00.000Z")).toBeNull();
   // Asked for in the user's own turn it holds; after the tap the same step is dropped.
   const step = { authorised: ["send the letter to Topic B"] };
   expect((await w.start(step)).authorised).toEqual([]);
@@ -251,6 +256,15 @@ test("another agent asked after a tap gets the words as said, never as the user'
   await w.tap(id, 0);
   const { sender, text } = await asked();
   expect(sender.userSource ?? null).toBeNull();
+  // Pointing at the original message by its words is the older rule (D-094), unchanged here.
+  const words = await ask(w.rt, "s", {
+    agent: "peer",
+    request: "And the envelope.",
+    userWords: "send the letter today, all of it is ready",
+  });
+  expect(words).toMatchObject({ state: "sent" });
+  // It goes with what those words answered, so their reader sees they were about A.
+  expect(JSON.stringify(w.store.view("peer").at(-1))).toContain("Shall I send the plan?");
   expect(text).toContain("send the letter today");
   expect(text).toContain("here it approves nothing by itself");
 });
@@ -293,4 +307,109 @@ test("a message passed to a thread from a reply to A is tied to A as well", asyn
   expect(out).toMatchObject({ state: "queued" });
   const task = w.store.require("s").tasks.tasks.find((t) => t.route);
   expect(task?.topic).toMatchObject({ ref: A, title: "Topic A plan" });
+});
+
+test("a tell to B in the tap's turn drops a step only the user may approve", async () => {
+  const w = await world("yes", { state: "running" });
+  const { id } = (await w.post()) as { id: string };
+  await w.tap(id, 0);
+  const step = ["send the letter to Topic B", "run the tests"];
+  await tellTask(w.rt, "s", { ref: B, message: "Go on", mode: "queue", authorised: step } as never);
+  expect(JSON.stringify(w.store.task("s", B)?.authorised ?? [])).not.toContain("send the letter");
+});
+
+test("the tap, its words and the tie survive a restart", async () => {
+  const w = await world();
+  const t = await w.start();
+  const { id } = (await w.post()) as { id: string };
+  expect(w.card(id).says).toEqual([{ agent: "s", entryId: w.first.id }]);
+  const e = await w.tap(id, 0);
+  const again = new Store(w.root);
+  await again.loadAll();
+  expect(again.entry("s", e.id)).toMatchObject({ workPick: { text: ORIGINAL }, replyTo: B });
+  expect(again.task("s", t.ref)?.topic?.ref).toBe(A);
+  const c = again.require("s").exchanges.choices?.find((x) => x.id === id);
+  expect([c?.says?.length, c?.options.map((o) => o.work)]).toEqual([1, [B, null]]);
+});
+
+test("a works card shown in the asking agent's chat keeps this desk's works and the user's words", async () => {
+  const w = await world();
+  await w.store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
+  const own = (await w.store.append("lead", {
+    kind: "user",
+    text: "the letter needs a new date",
+    clientKey: "ck_0000000000000009",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+  } as never)) as UserEntry;
+  w.store.require("lead").agent.frontDesk.turnEntryId = own.id;
+  setReturnScheduler(() => undefined);
+  await ask(w.rt, "lead", { agent: "s", request: "Change the date in it." });
+  const request = w.store
+    .view("s")
+    .find((x): x is UserEntry => x.kind === "user" && x.sender.kind === "agent") as UserEntry;
+  w.turn(request.id);
+  const { id } = await askChoiceAnywhere(w.rt, "s", {
+    question: "Which work is it about?",
+    options: ["x", "Something new"],
+    works: [B, null],
+  });
+  expect(w.card(id).shownIn).toBe("lead");
+  const e = await w.tap(id, 0);
+  expect([e.replyTo, e.workPick?.text]).toEqual([B, "the letter needs a new date"]);
+  expect(userMayApprove(w.rt, "s")).toBe(false);
+});
+
+test("another agent hears whose the last message is, and not the text of another work", async () => {
+  const w = await world(ORIGINAL, { result: { text: "The letter is ready." }, finishedAt: at });
+  setReturnScheduler(() => undefined);
+  await w.settle();
+  await w.store.append("s", {
+    kind: "task",
+    task: A,
+    thread: null,
+    event: "result",
+    title: "Topic A plan",
+    text: "The plan has six pages.",
+    eventKey: "r5",
+  } as never);
+  const plain = await w.rt.chatSend("s", {
+    clientKey: "ck_0000000000000004",
+    text: "is it all there?",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  w.turn(plain.id);
+  const heard = async (peer: string, about?: string) => {
+    await w.store.create(newAgentJson({ slug: peer, name: peer }), "Rules.");
+    const out = await ask(w.rt, "s", {
+      agent: peer,
+      request: `Check it for ${peer}.`,
+      ...(about ? { about } : {}),
+    });
+    expect(out).toMatchObject({ state: "sent" });
+    return JSON.stringify(w.store.view(peer).find((x) => x.kind === "user"));
+  };
+  const free = await heard("one");
+  expect(free).toContain("The plan has six pages.");
+  expect(free).toContain("about «Topic A plan»");
+  expect(await heard("two", B)).not.toContain("six pages");
+});
+
+test("the search for earlier work to continue stays inside the replied work's topic", async () => {
+  const twin = {
+    title: "Greenhouse heater invoice INV-20417",
+    brief: "Check invoice INV-20417 with @heaterco for the Greenhouse in ~/garden/heater",
+    finishedAt: at,
+  };
+  const same = { title: twin.title, brief: twin.brief, separate: undefined };
+  const free = await world(ORIGINAL, twin);
+  free.turn(free.first.id);
+  await free.store.patch("s", free.first.id, { replyTo: null } as never);
+  await expect(free.start(same)).rejects.toThrow(/matter: "topic b"/);
+  const w = await world(ORIGINAL, twin);
+  expect((await w.start(same)).topic?.ref).toBe(A);
 });

@@ -20,6 +20,7 @@ import {
   routineRootOf,
   turnEntry,
   turnOrigin,
+  userMayApprove,
   userMessageWith,
   wakeTask,
   workInstructionTurn,
@@ -130,9 +131,12 @@ export function routineSendTarget(
   return r;
 }
 
-/** A turn of the user's own message (not a wake, an agent's ask or another thread). */
+/**
+ * A turn of the user's own message (not a wake, an agent's ask or another thread).
+ * AGT-600: a tap that only chose a work sets up no routine: a routine acts on its own later.
+ */
 export function userTurn(rt: Runtime, slug: string): boolean {
-  return turnEntry(rt, slug)?.sender.kind === "user";
+  return userMayApprove(rt, slug);
 }
 
 /**
@@ -172,7 +176,7 @@ export function routineSayOfWake(
   const id = w ? workInstructionTurn(w) : null;
   if (!w) return null;
   const e = id ? rt.store.entry(slug, id) : undefined;
-  if (e?.kind !== "user" || (e as UserEntry).sender.kind !== "user") return null;
+  if (e?.kind !== "user" || e.sender.kind !== "user" || e.workPick) return null;
   const at = Date.parse(e.ts);
   if (!Number.isFinite(at) || now - at > ROUTINE_EDIT_WINDOW) return null;
   return { task: w, user: e as UserEntry };

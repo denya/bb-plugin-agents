@@ -212,7 +212,7 @@ not fail, stop or never start; a refusal names the time of the next allowed ask.
 
 When an agent needs the user's answer, choice or yes, the user taps a button
 instead of typing. A front desk calls `agents_choice { question, options,
-consent?, action?, about? }`: one question per call, 2–4 options. For an outside
+consent?, action?, about?, works? }`: one question per call, 2–4 options. For an outside
 action, `consent` names the option that says yes and `action` is the exact
 action, shown on the card. A worker ends with `STATUS: question` and the lines
 `OPTIONS: A | B` and, for an outside action, `ACTION: <exact action>`; the
