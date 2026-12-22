@@ -35,7 +35,14 @@ import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
 import { attachCase, caseMark } from "./caseFollow.ts";
-import { anonymousAvailability, lookupResource, observe, resource, timed } from "./caseQuota.ts";
+import {
+  anonymousAvailability,
+  lookupResource,
+  observe,
+  observeShared,
+  resource,
+  timed,
+} from "./caseQuota.ts";
 import {
   caseProblem,
   mayResume,
@@ -6077,7 +6084,8 @@ export class Runtime {
   private async fallBack(
     slug: string,
     task: Task,
-    cls: { scope: "model" | "account"; resetsAtMs: number | null },
+    /** `unread`: the quota could not be read, so the notes name no limit (AGT-610). */
+    cls: { scope: "model" | "account"; resetsAtMs: number | null; unread?: boolean },
   ): Promise<boolean> {
     const threadId = task.threadId as string;
     const book = await this.loadLimitBook();
@@ -6098,6 +6106,7 @@ export class Runtime {
     const until = cls.resetsAtMs
       ? ` until ${clock(cls.resetsAtMs, this.settings.routineTimezone)}`
       : "";
+    const state = cls.unread ? "has no confirmed available account" : "is at its limit";
     if (caps.ok && rows.length > 0) {
       // After a wait only a fresh positive reading can reopen an earlier attempt.
       const parked = task.recovery?.step === "park";
@@ -6145,7 +6154,7 @@ export class Runtime {
         const note =
           task.recovery?.cause === "auth"
             ? `${from} needs a new sign-in; runs on ${resolved.label}`
-            : `${task.pick ? "your pick " : ""}${from} is at its limit${until}; runs on ${resolved.label}`;
+            : `${task.pick ? "your pick " : ""}${from} ${state}${until}; runs on ${resolved.label}`;
         // provider-retry's own wait on the old model goes: the work moves now.
         if (!(await this.cancelRetries(threadId, queued))) return true;
         if ((await this.sdk.threads.get({ threadId })).status === "active" || this.disposed)
@@ -6210,7 +6219,7 @@ export class Runtime {
       resetsAtMs: cls.resetsAtMs,
       until: new Date(at).toISOString(),
     };
-    task.recoveryNote = `${from} is at its limit and no other model is free; goes on by itself at ${clock(at, this.settings.routineTimezone)}`;
+    task.recoveryNote = `${from} ${state} and no other model is free; goes on by itself at ${clock(at, this.settings.routineTimezone)}`;
     await this.store.saveTasks(slug);
     await this.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote}`);
     this.signal(slug, "task");
@@ -6233,14 +6242,13 @@ export class Runtime {
         thread.queuedMessageCount > 0
       )
         return;
-      if (
-        (await this.workerAvailability(
-          task,
-          task.provider,
-          task.model,
-          await this.loadLimitBook(),
-        )) === "free"
-      ) {
+      const status = await this.workerAvailability(
+        task,
+        task.provider,
+        task.model,
+        await this.loadLimitBook(),
+      );
+      if (status === "free") {
         task.recovery = {
           phase: "continuing",
           cause: r.cause,
@@ -6254,7 +6262,12 @@ export class Runtime {
             : "Credits restored. Continuing the same work.";
         await this.store.saveTasks(slug);
         await this.continueSwitch(slug, task);
-      } else await this.fallBack(slug, task, { scope: "account", resetsAtMs: null });
+      } else
+        await this.fallBack(slug, task, {
+          scope: "account",
+          resetsAtMs: null,
+          unread: status === "unknown",
+        });
       return;
     }
     if (!r.until) return;
@@ -6315,7 +6328,11 @@ export class Runtime {
         await this.loadLimitBook(),
       );
       if (status === "unknown" || status === "limit") {
-        await this.fallBack(slug, task, { scope: r.scope ?? "account", resetsAtMs: null });
+        await this.fallBack(slug, task, {
+          scope: r.scope ?? "account",
+          resetsAtMs: null,
+          unread: status === "unknown",
+        });
         return;
       }
     }
@@ -6557,11 +6574,25 @@ export class Runtime {
       }
       return avail === "unknown" && booked ? "limit" : avail;
     }
-    const reading = await observe(this, res, model, true).catch(() => null);
+    const { reading, joined, shared } = await observeShared(this, res, model).catch(() => ({
+      reading: null,
+      joined: false,
+      shared: false,
+    }));
+    if (shared) {
+      // AGT-610: a limit saved while the starts shared a read stays, and wins over the reading.
+      const saved = await this.loadLimitBook();
+      const newer = [provider, linkKey({ provider, model })].filter(
+        (key) => (saved[key] ?? 0) > Math.max(book[key] ?? 0, Date.now()),
+      );
+      for (const key of newer) book[key] = saved[key]!;
+      if (newer.length || (joined && booked)) return "limit";
+    }
     if (reading && "reset" in reading && reading.reset) return "limit";
     if (!reading?.q) return booked ? "limit" : "unknown";
     if (reading.q.blocked) {
-      if (!reading.q.accountBlocked && clearLimit(book, provider, null)) {
+      // Only the start that made the read moves the limit it read about.
+      if (!joined && !reading.q.accountBlocked && clearLimit(book, provider, null)) {
         bookLimit(book, provider, model, reading.q.until);
         await this.saveLimitBook(book);
       }

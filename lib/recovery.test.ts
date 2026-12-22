@@ -2,7 +2,9 @@
 // fallback on the same thread and on a new one, W3 nudge, W4 stop+continue,
 // the caps, a transient error waiting for provider-retry.
 
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { caseDispatch } from "./caseDelivery.ts";
+import { caseWorld } from "./caseFakes.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
@@ -1696,4 +1698,278 @@ test("AGT-595: stale limits.json and journal.book entries clear when live provid
   expect(transaction(rt.store.root, (j) => j.book[res.account]?.until)).toBe(futureReset);
 
   rt.dispose();
+});
+
+// AGT-610: worker starts at the same time share one quota read; nobody else waits for it.
+describe("AGT-610: concurrent quota reads", () => {
+  const MODEL = "claude-opus-5-5";
+  /** A work on an account of its own, and what the provider answers. */
+  async function quota() {
+    const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
+    rt.settings.fallbackChain = `claude-code/${MODEL}`;
+    const q = {
+      reads: 0,
+      /** Accounts looked up: each start does it once, right before it asks for the quota. */
+      lookups: 0,
+      /** Awaited before each answer about usage of the work's own provider. */
+      read: async (): Promise<unknown> => null,
+      /** The same for the backup provider. */
+      backup: async (): Promise<unknown> => null,
+      /** The reading is dated when it is asked for, or when it is answered. */
+      dated: "asked" as "asked" | "answered",
+    };
+    Object.assign(rt.sdk, {
+      plugins: {
+        experimental_discoverRpc: async () =>
+          ["claude-code", "codex"].map((id) => ({ pluginId: `provider-${id}` })),
+        callRpc: async ({ pluginId, method }: { pluginId: string; method: string }) => {
+          const providerId = pluginId.replace("provider-", "");
+          if (method.endsWith("listResources") && ++q.lookups)
+            return {
+              resources: [
+                {
+                  id: "r",
+                  providerId,
+                  accountKey: "acct",
+                  scope: { hostId: "host_1", kind: "host" },
+                },
+              ],
+            };
+          const asked = Date.now();
+          if (providerId === "claude-code") {
+            q.reads++;
+            await q.read();
+          } else await q.backup();
+          const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+          return {
+            accountKey: "acct",
+            observedAt: q.dated === "asked" ? asked : Date.now(),
+            usage: { status: "ok", windows: [{ id: "week", usedPercent: 5, resetsAt }] },
+          };
+        },
+      },
+    });
+    const { resource } = await import("./caseQuota.ts");
+    const { keyFor, transaction } = await import("./caseJournal.ts");
+    const { account } = (await resource(rt, "host_1", "claude-code"))!;
+    const book = <T>(fn: (b: Record<string, unknown>) => T) =>
+      transaction(rt.store.root, (j) => fn(j.book));
+    const start = (patch: Partial<Task> = {}) => rt.avoidBookedModel({ ...task, ...patch });
+    q.lookups = 0;
+    /** The read is under way and so many starts have asked for the quota. */
+    const reading = async (starts = 1) => {
+      while (!q.reads || q.lookups < starts) await Bun.sleep(1);
+      await Bun.sleep(3);
+    };
+    const gate = Promise.withResolvers<void>();
+    return { rt, task, q, account, key: keyFor(account, MODEL), book, start, reading, gate };
+  }
+
+  test("five works that start together keep their model with one read", async () => {
+    const { rt, task, q, reading, gate } = await quota();
+    rt.settings.fallbackChain = `claude-code/${MODEL}, codex/gpt-6.3-astra`;
+    q.read = () => gate.promise;
+    q.backup = () => Bun.sleep(5);
+    const works = Array.from({ length: 5 }, () => ({ ...task }));
+    const starts = works.map((t) => rt.avoidBookedModel(t));
+    await reading(5);
+    gate.resolve();
+    expect(await Promise.all(starts)).toEqual(Array(5).fill(null));
+    expect(works.map((t) => t.model)).toEqual(Array(5).fill(MODEL));
+    expect(q.reads).toBe(1);
+    rt.dispose();
+  });
+
+  test("a limit booked during a shared read stays, and no start gets «free»", async () => {
+    const { writeLimitBook } = await import("./limits.ts");
+    for (const place of ["account", "model", "claude-code", `claude-code/${MODEL}`]) {
+      const { rt, q, account, key, book, start, reading, gate } = await quota();
+      const inJournal = place === "account" || place === "model";
+      q.read = () => gate.promise;
+      const starts = [start(), start(), start()];
+      await reading(3);
+      const now = Date.now();
+      const until = now + 3_600_000;
+      const limit = { until, observed: now, source: "x" };
+      const scope = place === "account" ? account : key;
+      if (inJournal)
+        book((b) => {
+          b[scope] = limit;
+        });
+      else await writeLimitBook(rt.store.root, { [place]: until });
+      // This one has read the limit before it joins.
+      starts.push(start());
+      await reading(4);
+      gate.resolve();
+      for (const said of await Promise.all(starts)) expect(said).toContain("is at its limit");
+      if (inJournal) expect(book((b) => b[scope])).toEqual(limit);
+      else expect(await rt.loadLimitBook()).toEqual({ [place]: until });
+      expect(q.reads).toBe(1);
+      rt.dispose();
+    }
+  });
+
+  test("a start that joined a read keeps to the limit even when the reading is newer", async () => {
+    const { rt, q, account, book, start, reading, gate } = await quota();
+    q.read = () => gate.promise;
+    q.dated = "answered";
+    const own = start();
+    await reading();
+    const joined = [start(), start()];
+    await reading(3);
+    book((b) => {
+      b[account] = { until: Date.now() + 3_600_000, observed: Date.now(), source: "x" };
+    });
+    await Bun.sleep(3);
+    gate.resolve();
+    // The start that made the read clears an older limit, as it did before.
+    expect(await own).toBeNull();
+    for (const said of await Promise.all(joined)) expect(said).toContain("is at its limit");
+    rt.dispose();
+  });
+
+  test("a shared read that fails or takes too long is unknown for all", async () => {
+    const real = globalThis.setTimeout;
+    for (const read of [() => Promise.reject(new Error("down")), () => new Promise(() => {})]) {
+      const { rt, q, start } = await quota();
+      q.read = async () => {
+        await Bun.sleep(3);
+        return read();
+      };
+      globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+        real(fn, ms === 5000 ? 20 : ms)) as typeof setTimeout;
+      try {
+        for (const said of await Promise.all([start(), start(), start()]))
+          expect(said).toContain("has no confirmed available account");
+      } finally {
+        globalThis.setTimeout = real;
+      }
+      expect(q.reads).toBe(1);
+      rt.dispose();
+    }
+  });
+
+  test("a start on another model of the account does not wait for the read", async () => {
+    const { rt, q, start, reading, gate } = await quota();
+    // No link leads the other model back to the one being read.
+    rt.settings.fallbackChain = "claude-code/claude-fable-5-2";
+    q.read = () => gate.promise;
+    const first = start();
+    await reading();
+    // The gate is still closed: the answer came without the read.
+    expect(await start({ model: "claude-fable-5-2" })).toContain("no confirmed available account");
+    expect(q.reads).toBe(1);
+    gate.resolve();
+    expect(await first).toBeNull();
+    rt.dispose();
+  });
+
+  test("parked work whose quota cannot be read is not said to be at its limit", async () => {
+    for (const chain of [`claude-code/${MODEL}`, `claude-code/${MODEL}, codex/gpt-6.3-astra`]) {
+      const { rt, task, q } = await quota();
+      rt.settings.fallbackChain = chain;
+      q.read = () => Promise.reject(new Error("down"));
+      task.recovery = {
+        phase: "waiting",
+        cause: "limit",
+        step: "park",
+        since: new Date(0).toISOString(),
+        until: new Date(1).toISOString(),
+        scope: "account",
+      } as never;
+      await rt.decideLimits("s");
+      expect(task.provider).toBe(chain.includes("codex") ? "codex" : "claude-code");
+      expect(task.recoveryNote).toContain("has no confirmed available account");
+      expect(task.recoveryNote).not.toContain("at its limit");
+      rt.dispose();
+    }
+  });
+
+  /** A case message in BB's queue with no reading kept; `ask` is BB's dispatch check. */
+  async function queuedDispatch() {
+    const w = await caseWorld();
+    w.add("thr_root");
+    w.on.send = "silent";
+    await w.save(["thr_root"]);
+    await w.drive();
+    const q = {
+      reads: 0,
+      list: async (): Promise<unknown> => null,
+      read: async (): Promise<unknown> => null,
+    };
+    const plugins = w.rt.sdk.plugins;
+    const callRpc = plugins.callRpc.bind(plugins);
+    plugins.callRpc = (async (a: Parameters<typeof callRpc>[0]) => {
+      const raw = await callRpc(a);
+      if (a.method.endsWith("listResources")) await q.list();
+      else {
+        q.reads++;
+        await q.read();
+      }
+      return raw;
+    }) as typeof callRpc;
+    w.journal((j) => {
+      j.cache = {};
+      j.refresh = {};
+    });
+    const ask = async () =>
+      (
+        await caseDispatch(w.rt, {
+          originPluginId: "agents",
+          queuedMessages: [{ originPluginId: "agents" }],
+          input: { text: w.sends[0]!.text, blocks: [] },
+          attempt: "start-turn",
+          thread: { ...w.threads.get("thr_root")! },
+          environment: null,
+          requestedExecution: { permissionMode: "auto", providerId: "first", model: "one" },
+        } as never)
+      )?.action ?? "proceed";
+    w.rt.settings.fallbackChain = "first/one";
+    const start = (model: string) =>
+      w.rt.avoidBookedModel({
+        provider: "first",
+        model,
+        hostId: "host_1",
+        where: { mode: "scratch" },
+      } as Task);
+    return { w, q, ask, start };
+  }
+
+  test("a queued dispatch never waits for a worker start's read", async () => {
+    for (const models of [["one"], ["one", "one"], ["one", "two", "three"]])
+      for (const paused of [false, true]) {
+        const { w, q, ask, start } = await queuedDispatch();
+        const gate = Promise.withResolvers<void>();
+        q.read = () => gate.promise;
+        const starts = models.map(start);
+        while (!q.reads) await Bun.sleep(1);
+        await Bun.sleep(3);
+        if (paused) w.routine.paused = { by: "user" } as never;
+        // The gate is still closed: a check that waited for the read would never answer.
+        expect(await ask()).toBe("wait");
+        expect(q.reads).toBe(1);
+        gate.resolve();
+        await Promise.all(starts);
+        expect(await ask()).toBe(paused ? "wait" : "proceed");
+        w.rt.dispose();
+      }
+  });
+
+  test("a dispatch behind a slow but healthy provider passes, also when a start joins its read", async () => {
+    const { w, q, ask, start } = await queuedDispatch();
+    // A hundred times faster: 4.4 s for the account and 4.4 s for its usage.
+    const real = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms = 0) =>
+      real(fn, ms >= 1000 ? ms / 100 : ms)) as typeof setTimeout;
+    try {
+      const slow = () => new Promise<void>((resolve) => setTimeout(resolve, 4400));
+      q.list = slow;
+      q.read = slow;
+      const [said] = await Promise.all([ask(), start("one")]);
+      expect(said).toBe("proceed");
+    } finally {
+      globalThis.setTimeout = real;
+    }
+    w.rt.dispose();
+  });
 });

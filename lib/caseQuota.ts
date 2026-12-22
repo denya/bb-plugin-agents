@@ -299,10 +299,70 @@ export async function observe(rt: Runtime, res: Resource, model: string, recheck
     };
   });
   if (!found?.expected) return found;
+  const key = flightKey(rt, res, model);
+  const flight = { shared: false, done: settleRead(rt, res, model, now, found) };
+  flights.set(key, flight);
+  try {
+    return (await flight.done).reading;
+  } finally {
+    if (flights.get(key) === flight) flights.delete(key);
+  }
+}
+
+/**
+ * AGT-610: the reads under way in this process. `observe` only lists its read here and never
+ * waits for another caller's; `observeShared` does.
+ */
+const flights = new Map<string, { shared: boolean; done: ReturnType<typeof settleRead> }>();
+const flightKey = (rt: Runtime, res: Resource, model: string) =>
+  JSON.stringify([rt.store.root, res.account, model]);
+
+/**
+ * AGT-610: `observe` for a worker start. A start that finds a read of the same account and
+ * model under way waits for it and takes its answer (`joined`). A shared answer is never
+ * «free» over a booked limit: one that joined gives way to any limit booked when the answer
+ * came, the one that made the read to a limit newer than its reading.
+ */
+export async function observeShared(rt: Runtime, res: Resource, model: string) {
+  const key = flightKey(rt, res, model);
+  const running = flights.get(key);
+  if (running) {
+    running.shared = true;
+    const { reading, held } = await running.done;
+    return { joined: true, shared: true, reading: held ? { reset: held } : reading };
+  }
+  const own = observe(rt, res, model, true);
+  const flight = flights.get(key);
+  const reading = await own;
+  if (!flight?.shared) return { joined: false, shared: false, reading };
+  const { left } = await flight.done;
+  return { joined: false, shared: true, reading: left ? { reset: left } : reading };
+}
+
+/**
+ * Makes the read and saves it. `held`: the limit booked when the answer came; `left`: the one
+ * still booked after a free reading was saved.
+ */
+async function settleRead(
+  rt: Runtime,
+  res: Resource,
+  model: string,
+  now: number,
+  found: { expected: string[]; after: number; forceRefresh: boolean; bookedReset: number },
+) {
+  const root = rt.store.root;
+  const k = keyFor(res.account, model);
   const q = await timed(
     readQuota(rt, res, model, found.expected, found.after, found.forceRefresh),
   ).catch(() => null);
-  return transaction(root, (j) => {
+  let held = 0;
+  let left = 0;
+  const reading = transaction(root, (j) => {
+    const limit = () => {
+      const until = Math.max(j.book[res.account]?.until ?? 0, j.book[k]?.until ?? 0);
+      return until > Date.now() ? until : 0;
+    };
+    held = limit();
     if (j.refresh[res.account] !== now + 5000) return null;
     if (!q || q.observed <= (j.auth?.[res.account] ?? -1)) {
       return found.bookedReset ? { reset: found.bookedReset } : null;
@@ -322,9 +382,10 @@ export async function observe(rt: Runtime, res: Resource, model: string, recheck
         observed: Math.max(prev?.observed ?? 0, q.observed),
         source: (prev?.until ?? 0) > q.until ? prev!.source : q.source,
       };
-    }
+    } else left = limit();
     return { q };
   });
+  return { reading, held, left };
 }
 
 export async function caseCandidate(

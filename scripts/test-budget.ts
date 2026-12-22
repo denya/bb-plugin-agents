@@ -225,8 +225,9 @@ import { testPlan } from "./test-area.ts";
 // snapshot save, a write overtaken by close or a claim, two reloads, 100 reloads at random points.
 // AGT-602: +4 for a probe reader that one chat cannot stop: a chat new to a dynamic list, a real
 // loss held alone, catch-up over more than four chats, and what the user is told.
-// AGT-610: +6 for quota reads at the same time: one shared read, another model's own read, a limit
-// booked meanwhile, works that keep their model, a shared failure, and the reason in the note.
+// AGT-610: +8 for quota reads at the same time (lib/recovery.test.ts): starts that keep their model
+// with one read, a limit booked meanwhile, a newer reading, a shared failure, another model, the
+// words of a parked work, and a queued dispatch that never waits for a start's read.
 // AGT-606 (D-157): +6 for the domain guard (lib/releaseDomainGuard.test.ts): planted hits, what is
 // not a hit, text of a brief, case files and imports, counts against the baseline, --update.
 // AGT-602 (D-164): +3 for a chat without a mark (lib/probe-reader.test.ts): an evicted message and
@@ -256,7 +257,7 @@ import { testPlan } from "./test-area.ts";
 // AGT-622 (D-198): +5 for a held delivery in a run's report (lib/routineCaseSteps.test.ts): evidence
 // that does not match its input is not remembered, the plugin's own line starts no language retry,
 // a corrected report keeps the line, a wait that ran out keeps it, a run with nothing new stays quiet.
-const TEST_CEILING = 2385;
+const TEST_CEILING = 2393;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
