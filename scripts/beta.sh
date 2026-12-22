@@ -6,7 +6,8 @@
 # owner through main; a change he rejects is reverted in main.
 #   sh scripts/beta.sh <n>     from the main checkout: builds <version>-beta.<n>
 # BETA_DIR: where the clone goes (default $BB_THREAD_STORAGE, else ~/.bb/agents-betas).
-# BETA_BUILD / BETA_RELOAD replace the build and the reload (tests).
+# BETA_BUILD / BETA_WAIT / BETA_RELOAD replace the build, the wait for a quiet plugin and
+# the reload (tests).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 n=${1:-}
@@ -37,6 +38,13 @@ short=$(git rev-parse --short=8 HEAD)
 git -C "$dir" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" \
   commit -q -am "Build private beta $version (main $short)"
 (cd "$dir" && sh -c "${BETA_BUILD:-bun install --frozen-lockfile >/dev/null && bun run build >/dev/null}")
+# AGT-604 (D-168): install over a quiet plugin only. The copy that is replaced may still
+# write for a moment after it is disposed; with no work running there is nothing to lose.
+sh -c "${BETA_WAIT:-sh $here/wait-idle.sh}" || {
+  rm -rf "$dir"
+  echo "beta: agents are busy; nothing installed. Run again when no work is running." >&2
+  exit 1
+}
 bb plugin install "$dir" --yes
 sh -c "${BETA_RELOAD:-sh $here/reload-when-idle.sh}"
 echo "beta: agents $version from main $sha installed ($dir)"

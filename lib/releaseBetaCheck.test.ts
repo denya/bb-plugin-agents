@@ -42,6 +42,7 @@ test("AGT-454: beta.sh installs only pushed main that holds everything installed
     PATH: `${bin}:${process.env.PATH}`,
     BETA_DIR: join(root, "betas"),
     BETA_BUILD: "true",
+    BETA_WAIT: "true",
     BETA_RELOAD: "true",
     GIT_EDITOR: "true",
     BUN: process.execPath,
@@ -51,10 +52,10 @@ test("AGT-454: beta.sh installs only pushed main that holds everything installed
   for (const k of Object.keys(env))
     if (k.startsWith("GIT_") && !/_NAME$|_EMAIL$|^GIT_EDITOR$/.test(k)) delete env[k];
   const run = (cwd: string, ...cmd: string[]) => Bun.spawnSync(cmd, { cwd, env });
-  const beta = (source = installed) => {
+  const beta = (source = installed, more: Record<string, string> = {}) => {
     const r = Bun.spawnSync(["sh", script, "1"], {
       cwd: main,
-      env: { ...env, FAKE_SOURCE: source },
+      env: { ...env, FAKE_SOURCE: source, ...more },
     });
     return { code: r.exitCode, err: r.stderr.toString() };
   };
@@ -107,6 +108,12 @@ fi
     // 6. Main holds everything installed: the beta is built and installed.
     run(main, "git", "pull", "-q", "--no-rebase", installed, "HEAD");
     run(main, "git", "push", "-q", "origin", "main");
+    // AGT-604 (D-168): work is running, so nothing is installed and the number stays free.
+    const busy = beta(installed, { BETA_WAIT: "false" });
+    expect(busy.code).toBe(1);
+    expect(busy.err).toContain("agents are busy; nothing installed");
+    expect(existsSync(log)).toBe(false);
+    expect(existsSync(join(root, "betas", "agents-1.0.0-beta.1"))).toBe(false);
     expect(beta().code).toBe(0);
     expect(readFileSync(log, "utf8")).toContain(
       `plugin install ${join(root, "betas", "agents-1.0.0-beta.1")} --yes`,
