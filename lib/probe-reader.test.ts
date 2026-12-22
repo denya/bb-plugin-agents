@@ -698,6 +698,70 @@ test("AGT-602: a chat without a mark is judged by all its edit pages, not by the
   }
 });
 
+test("AGT-602: a page that lost one row holds a chat without a mark while another of its rows is still there", async () => {
+  for (const kind of ["edit", "message", "reaction", "own"]) {
+    const { rt, root } = await fakeRuntime({});
+    const tg = await tgArchive(root);
+    for (const column of ["edit_date TEXT", "raw_json TEXT", "media_type TEXT"])
+      tg.db.run(`ALTER TABLE messages ADD COLUMN ${column}`);
+    tg.db.run("ALTER TABLE messages ADD COLUMN media_telegram_id INTEGER");
+    tg.db.run("CREATE TABLE message_versions (id INTEGER, message_row_id INTEGER, snapshot_json)");
+    const key = (chat: number) => `tg:${tg.path}:${chat}`;
+    const io = { sql: sqliteJson, gws: noGws };
+    const edit = (id: number, at: number, text: string, hidden = false) => {
+      // As the archiver does: keep the old row as a version, then write the new one.
+      tg.db.run(
+        `INSERT INTO message_versions SELECT ?, id, json_object('message_text', message_text,
+          'edit_date', edit_date) FROM messages WHERE message_id = ?`,
+        [at, id],
+      );
+      tg.db.run(
+        "UPDATE messages SET edit_date = ?, message_text = ?, raw_json = ? WHERE message_id = ?",
+        [new Date(at).toISOString(), text, JSON.stringify({ edit_hide: hidden }), id],
+      );
+    };
+    // Message 3 is the one the journal drops without a proof when the edits have one.
+    for (const id of [1, 2, 3]) tg.add(100, id, T0 + 1000, kind === "own" ? 1 : 0);
+    const messages = kind === "message";
+    // The journal can prove one direction from its start and not the other.
+    const other: ReaderSubscription = {
+      source: {
+        kind: "tg-archive",
+        path: tg.path,
+        chatIds: ["100"],
+        staleMinutes: 30,
+        includeOwner: true,
+      },
+      state: {
+        ...base(),
+        cursor: { [key(100)]: messages ? "0" : "2" },
+        editMark: { [key(100)]: new Date(messages ? T0 + 500 : 0).toISOString() },
+      },
+    };
+    if (messages) await readSharedSource(rt, other, [other], T0 + 1500, io);
+    edit(1, T0 + 2000, "edited");
+    edit(2, T0 + 3000, "edited");
+    await readSharedSource(rt, other, [other], T0 + 5000, io);
+
+    // One page holds both rows. A reaction moves the edit of row 2 out of the page.
+    tg.db.run("DELETE FROM messages WHERE message_id = 1");
+    if (kind === "reaction") edit(2, T0 + DAY_MS, "edited", true);
+    const later = T0 + 8 * DAY_MS;
+    tg.add(200, 1, later);
+    await tg.touch(later);
+    const sub: ReaderSubscription = { source: dynamic(tg.path), state: base() };
+    for (const at of [later, later + 60_000]) {
+      const read = await readSharedSource(rt, sub, [other, sub], at, io);
+      expect([kind, read.fresh.map(({ id }) => id)]).toEqual([kind, ["200|1"]]);
+      // The user's own row is nothing this probe would deliver, so that chat is just new.
+      expect([kind, read.held]).toEqual([kind, kind === "own" ? undefined : 1]);
+      expect(key(100) in read.max).toBe(kind === "own");
+      expect(key(100) in read.editMax!).toBe(kind === "own");
+      expect(read.more).toBeUndefined();
+    }
+  }
+});
+
 test("AGT-602: messages the journal can prove reach a chat without a mark even when its edits cannot be proven", async () => {
   const { rt, root } = await fakeRuntime({});
   const tg = await tgArchive(root);

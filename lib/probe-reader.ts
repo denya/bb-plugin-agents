@@ -72,14 +72,14 @@ type Reader = {
   recovered: Map<string, ProbeMessage[]>;
   /** Replay pages that could not be restored the last time they were tried. */
   failed: ReadonlySet<string>;
-  /** The failed ones whose rows the source answered for and no longer has whole. */
-  gone: ReadonlySet<string>;
+  /** The failed ones the source answered for but no longer has whole, with the rows it still has. */
+  broken: ReadonlyMap<string, ProbeMessage[]>;
 };
 export type ReaderSubscription = { source: ProbeSource; state: ReadState };
 type InFlight = { promise: Promise<Reader>; at: number };
 const readers = new WeakMap<Runtime, Map<string, InFlight>>();
 /** Per journal: when each wanted replay page was last tried and whether it was restored. */
-type ReplayTry = { at: number; ok: boolean; gone?: true };
+type ReplayTry = { at: number; ok: boolean; left?: ProbeMessage[] };
 const replayTries = new WeakMap<Runtime, Map<string, Map<string, ReplayTry>>>();
 const recentMailboxes = new WeakMap<Runtime, { connection: string; at: number; mailbox: string }>();
 
@@ -429,13 +429,18 @@ function sliceSource(source: ProbeSource, key: string): ProbeSource {
   return source;
 }
 
+/**
+ * The page's rows when its digest matches. Otherwise `left`: the rows the source still
+ * has there, and for edits every later one too, because a new edit or a reaction moves
+ * a row out of its page. No `left` when the read was cut and cannot tell.
+ */
 async function recoverPage(
   source: ProbeSource,
   proof: ReplayProof,
   snapshot: Journal,
   now: number,
   io: SourceIO,
-): Promise<ProbeMessage[] | null> {
+): Promise<{ items?: ProbeMessage[]; left?: ProbeMessage[] }> {
   const cursor = { [proof.key]: proof.edit ? (snapshot.cursor[proof.key] ?? "0") : proof.from };
   const read = await readSource(
     sliceSource(source, proof.key),
@@ -458,16 +463,15 @@ async function recoverPage(
     io.sql,
     io.gws,
   );
-  const items = read.fresh.filter((item) => {
-    const value = proof.edit ? editPosition(item) : readPosition(item);
-    return (
-      item.key === proof.key &&
-      !!value &&
-      later(proof.edit, value, proof.from) &&
-      !later(proof.edit, value, proof.to)
-    );
+  const position = (item: ProbeMessage) => (proof.edit ? editPosition(item) : readPosition(item));
+  const rows = read.fresh.filter((item) => {
+    const value = position(item);
+    return item.key === proof.key && !!value && later(proof.edit, value, proof.from);
   });
-  return pageDigest(items, proof.edit) === proof.digest ? items : null;
+  const items = rows.filter((item) => !later(proof.edit, position(item)!, proof.to));
+  if (pageDigest(items, proof.edit) === proof.digest) return { items };
+  if (!proof.edit) return { left: items };
+  return rows.length < REPLAY_PAGE ? { left: rows } : {};
 }
 
 async function poll(
@@ -668,10 +672,12 @@ async function poll(
   const scopedIO = { ...io, gws: gwsForMailbox(io.gws, mailbox) };
   for (const [page, proof] of turn) {
     if (rt.disposed || rt.settings.probesStopped) break;
-    // null: the source answered and the page is no longer whole; undefined: it did not answer.
-    const items = await recoverPage(source, proof, next, now, scopedIO).catch(() => undefined);
+    // Neither items nor left: the source did not answer.
+    const { items, left } = await recoverPage(source, proof, next, now, scopedIO).catch(
+      (): Awaited<ReturnType<typeof recoverPage>> => ({}),
+    );
     if (items) recovered.set(page, items);
-    tries.set(page, { at: now, ok: !!items, ...(items === null ? { gone: true as const } : {}) });
+    tries.set(page, { at: now, ok: !!items, ...(left ? { left } : {}) });
   }
   const perJournal = replayTries.get(rt) ?? new Map<string, typeof tries>();
   replayTries.set(rt, perJournal.set(id, tries));
@@ -683,7 +689,7 @@ async function poll(
     matches: new Map(),
     recovered,
     failed: new Set([...tries].flatMap(([page, { ok }]) => (ok ? [] : [page]))),
-    gone: new Set([...tries].flatMap(([page, { gone }]) => (gone ? [page] : []))),
+    broken: new Map([...tries].flatMap(([page, { left }]) => (left ? [[page, left]] : []))),
     ...(mailbox ? { mailbox } : {}),
   };
 }
@@ -759,26 +765,38 @@ export async function readSharedSource(
     const pages: Array<Missed & { proof: ReplayProof; items: ProbeMessage[] }> = [];
     if (headOnly || state.rebaseGap) retentionGap ||= missed.length > 0 || !!holdMessages;
     else {
+      const enrolled = Date.parse(enrolledAt(source, state) ?? "");
+      const due = (item: ProbeMessage): boolean =>
+        (!item.own || ("includeOwner" in source && source.includeOwner === true)) &&
+        (item.at ?? 0) > enrolled;
+      // Rows this read delivers anyway: a broken page need not account for them.
+      const known = new Set(
+        unsure
+          ? [
+              ...shared.snapshot.events.filter((item) => item.key === key),
+              ...missed.flatMap(
+                ({ proof }) => (proof && shared.recovered.get(replayId(proof))) ?? [],
+              ),
+            ].map(queueKey)
+          : [],
+      );
+      // A page that is no longer whole counts as empty only when the source answered
+      // and has no row left that this subscriber would still have to get (R31).
       const restored = (proof?: ReplayProof): ProbeMessage[] | undefined => {
         if (!proof) return;
         const page = replayId(proof);
-        return shared.recovered.get(page) ?? (unsure && shared.gone.has(page) ? [] : undefined);
+        const whole = shared.recovered.get(page);
+        if (whole || !unsure) return whole;
+        const left = shared.broken.get(page);
+        return left && !left.some((item) => due(item) && !known.has(queueKey(item)))
+          ? []
+          : undefined;
       };
-      const enrolled = Date.parse(enrolledAt(source, state) ?? "");
       // A chat without a mark is new to this subscriber when its provable pages are
-      // gone or hold nothing it would get.
+      // empty or hold nothing it would get.
       const nothing = ({ edit, lost, proof }: Missed): boolean => {
         const items = restored(proof);
-        return (
-          !!proof &&
-          !!items &&
-          !later(edit, lost, proof.to) &&
-          !items.some(
-            (item) =>
-              (!item.own || ("includeOwner" in source && source.includeOwner)) &&
-              (item.at ?? 0) > enrolled,
-          )
-        );
+        return !!proof && !!items && !later(edit, lost, proof.to) && !items.some(due);
       };
       if (unsure && missed.every(nothing)) {
         missed = [];
