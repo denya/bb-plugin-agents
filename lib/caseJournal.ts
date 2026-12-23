@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import type { Quota } from "./caseQuota.ts";
 import type { StepRecord } from "./caseSteps.ts";
-import { sha256 } from "./ids.ts";
+import { keyFor, type State, transaction as stateTransaction, useStateFile } from "./stateDb.ts";
+
+export { keyFor };
+export const caseFile = (root: string) => join(root, "case-delivery.sqlite");
+useStateFile(caseFile);
 export type Fact = {
   steps?: string[];
   id: string;
@@ -126,21 +127,14 @@ export const STOP = {
   taken: "it belongs to another case",
   settings: "its environment or execution settings are unknown",
 } as const;
-export type Journal = {
-  auth?: Record<string, number>;
+export type Journal = State & {
   deliveries?: Record<string, { key: string; id: string }[]>;
   paths?: Record<string, "local" | "thread">;
   steps?: Record<string, StepRecord>;
   runs?: Record<string, Record<string, string[]>>;
   cases: Record<string, CaseState>;
-  claims: Record<string, string>;
-  book: Record<string, { until: number; observed: number; source: string }>;
-  cache: Record<string, Quota>;
-  refresh: Record<string, number>;
   roots: Record<string, string>;
 };
-export const keyFor = (...parts: string[]) => sha256(JSON.stringify(parts));
-export const caseFile = (root: string) => join(root, "case-delivery.sqlite");
 export const retryMs = 300000;
 export const NO_BINDING = "Missing binding or execution settings";
 export const AMBIGUOUS = "ambiguous binding";
@@ -346,34 +340,16 @@ export function dropDependents(j: Journal, now: number) {
   return dropped;
 }
 
-// No SDK call or model execution under a database transaction. A crashed
-// process loses the lease, never the persisted creation/send intent.
 export function transaction<T>(root: string, fn: (j: Journal) => T) {
-  const path = caseFile(root);
-  const db = new DatabaseSync(path);
-  try {
-    chmodSync(path, 0o600);
-    db.exec(
-      "PRAGMA busy_timeout=2000; CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, body TEXT NOT NULL); BEGIN IMMEDIATE",
-    );
-    const row = db.prepare("SELECT body FROM journal WHERE id=1").get();
-    const j: Journal = row
-      ? JSON.parse(String(row.body))
-      : { cases: {}, claims: {}, book: {}, cache: {}, refresh: {}, roots: {} };
+  return stateTransaction(root, (j: Journal) => {
     // A record of an earlier version names its agent only by its waiting updates: kept
     // before the last one leaves, or the case is nobody's once its queue is empty (AGT-563).
     for (const c of Object.values(j.cases)) {
       const f = c.pending[0];
       if (!c.from && f) c.from = { slug: f.slug, routine: f.routine, probe: f.probe };
     }
-    const result = fn(j);
-    const body = JSON.stringify(j);
-    if (row?.body !== body) db.prepare("INSERT OR REPLACE INTO journal VALUES (1,?)").run(body);
-    db.exec("COMMIT");
-    return result;
-  } finally {
-    db.close();
-  }
+    return fn(j);
+  });
 }
 /** The run that saved an update waits for it under the id the case knows it by. */
 export function noteDelivery(j: Journal, run: string, key: string, id: string) {
