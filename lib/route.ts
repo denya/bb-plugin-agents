@@ -11,9 +11,15 @@ import { boundAgent } from "./bindings.ts";
 import { outsideThreadCircle, threadOutsideCircle } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { repliedTask, replyTargetRefusal, topicOf } from "./reply.ts";
-import { internalThreadIds, routineSendTarget, routineWakeTask } from "./routines.ts";
+import {
+  internalThreadIds,
+  routineSendTarget,
+  routineWakeTask,
+  usesThreadSend,
+} from "./routines.ts";
 import { describeInteraction, errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
+import { behindSend, hasSends, look } from "./sendStore.ts";
 import { isHandoffPointer } from "./store.ts";
 import {
   awaitCard,
@@ -31,6 +37,7 @@ import type {
   Route,
   RouteRule,
   RoutesJson,
+  Routine,
   Task,
   ThreadBinding,
   UserEntry,
@@ -434,6 +441,31 @@ export function bindRoute(
   return { state: "requested", requestSeq: req.seq, requestId };
 }
 
+// ----- transport and receipt, shared with lib/send.ts (AGT-606) -----------
+
+/** One message into a thread; BB queues it while the thread works. */
+export const sendOnce = (
+  rt: Runtime,
+  m: { threadId: string; sender: string | null; input: NonNullable<Task["route"]>["input"] },
+) =>
+  rt.sdk.threads.send({
+    threadId: m.threadId,
+    mode: "queue-if-active",
+    ...(m.sender ? { senderThreadId: m.sender } : {}),
+    input: m.input,
+  });
+
+/** BB said no: the message did not go in. After any other error it may have. */
+export function definiteRefusal(err: unknown): boolean {
+  const status = httpStatus(err);
+  return status !== null && status >= 400 && status < 500 && status !== 408;
+}
+
+/** A thread's turn events after a send's intent; a full page run means there may be more. */
+export const RECEIPT_ROWS = 20_000;
+export const receiptRows = (rt: Runtime, threadId: string, intentSeq: number) =>
+  rt.listEvents(threadId, intentSeq, [...TURN_EVENT_TYPES], RECEIPT_ROWS);
+
 // ----- the result text ------------------------------------------------------
 
 /**
@@ -561,6 +593,40 @@ export function routedOpenFor(rt: Runtime, threadId: string): Array<{ slug: stri
   return out;
 }
 
+/** AGT-606: why this routine's own send rules do not cover the thread, or null. */
+export function outsideSendRules(
+  r: Pick<Routine, "sendSections" | "threadSendTargets">,
+  t: { id: string; sectionId?: string | null },
+): string | null {
+  if (!r.sendSections?.some((s) => s.section === t.sectionId))
+    return "That thread is not in a section this routine may write into.";
+  if (r.threadSendTargets?.length && !r.threadSendTargets.includes(t.id))
+    return "That thread is not on this routine's send list.";
+  return null;
+}
+
+/**
+ * AGT-606 (D-170): a routine whose runs send by themselves. The desk's wake for such a
+ * run writes only where the runs may, and never into a thread the run already wrote to.
+ * Null for every other routine: its desk forward stays as it was.
+ */
+export function ownSendProblem(
+  rt: Runtime,
+  slug: string,
+  run: Task | null | undefined,
+  t: { id: string; sectionId?: string | null },
+): string | null {
+  const r = rt.store.get(slug)?.routines.routines.find((x) => x.id === run?.routine?.id);
+  if (!r || !usesThreadSend(r)) return null;
+  const outside = outsideSendRules(r, t);
+  if (outside) return outside;
+  const id = run?.routine?.run ?? "";
+  const sent =
+    hasSends(rt.store.root) &&
+    look(rt.store.root, (db) => db.to(t.id).some((s) => s.slug === slug && s.runs.includes(id)));
+  return sent ? "The run already sent its own message to that thread; nothing goes twice." : null;
+}
+
 export interface SendArgs {
   source: string;
   key?: string | undefined;
@@ -635,6 +701,8 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const forwardWork = forward ? routineWakeTask(rt, slug) : null;
   const runResult = forwardText(forwardWork?.result);
   if (forward && whyNot) return { refused: whyNot };
+  const ownSend = forward ? ownSendProblem(rt, slug, forwardWork, thread) : null;
+  if (ownSend) return { refused: ownSend };
   if (forward && !runResult) return { refused: "This run has no result to pass on." };
   // The thread may have gone to another agent since the user listed it.
   const forwardOwner = forward ? boundAgent(rt, threadId) : null;
@@ -835,9 +903,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     await keepBlocked(rt, slug, task, g.block);
     return { state: "blocked", reason: g.block, say: BLOCKED_SAY };
   }
-  const inFlight = record.tasks.tasks.some(
-    (t) => t.route?.threadId === threadId && isRoutedOpen(t),
-  );
+  const behind = behindSend(rt.store.root, threadId);
+  const inFlight =
+    behind || record.tasks.tasks.some((t) => t.route?.threadId === threadId && isRoutedOpen(t));
   record.tasks.tasks.push(task);
   const note =
     [
@@ -858,7 +926,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     return {
       state: "held",
       note: [
-        "Your earlier message to that thread is still waiting or running; this one goes when its turn ends.",
+        behind
+          ? "A routine's message to that thread goes first; this one follows by itself."
+          : "Your earlier message to that thread is still waiting or running; this one goes when its turn ends.",
         note,
       ]
         .filter(Boolean)
@@ -924,12 +994,7 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
     }
   }
   try {
-    const res = await rt.sdk.threads.send({
-      threadId: r.threadId,
-      mode: "queue-if-active",
-      ...(fd.threadId ? { senderThreadId: fd.threadId } : {}),
-      input: r.input,
-    });
+    const res = await sendOnce(rt, { threadId: r.threadId, sender: fd.threadId, input: r.input });
     if (res.delivery === "sent") r.deliverySeq = res.messageSequence;
     else r.queuedMessageId = res.queuedMessage.id;
     // An agent's own question or a routine's result does not make the thread the home of a matter.
@@ -948,9 +1013,7 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
       link: { threadId: r.threadId, title: r.title },
     });
   } catch (err) {
-    const status = httpStatus(err);
-    const deterministic = status !== null && status >= 400 && status < 500 && status !== 408;
-    if (r.forward && !deterministic) {
+    if (r.forward && !definiteRefusal(err)) {
       // The transport can fail after accepting the message. Keep the intent for
       // the target's event receipt and never send a second copy automatically.
       rt.bb.log.warn(`routine delivery acknowledgement missing: ${r.threadId}`);
@@ -976,7 +1039,9 @@ async function forwardProblem(rt: Runtime, slug: string, route: NonNullable<Task
   const thread = await rt.sdk.threads.get({ threadId: route.threadId }).catch(() => null);
   if (!thread) return "The delivery target no longer exists.";
   return (
-    whyNotSendable(thread, internalThreadIds(rt)) ?? forwardConfigurationProblem(rt, slug, route)
+    whyNotSendable(thread, internalThreadIds(rt)) ??
+    forwardConfigurationProblem(rt, slug, route) ??
+    ownSendProblem(rt, slug, rt.store.task(slug, route.forward?.work ?? ""), thread)
   );
 }
 
@@ -1035,9 +1100,9 @@ export async function sendAnyway(
   r.check = { result: "override", model: "user", at: nowIso(), reason: b.reason };
   task.createdAt = nowIso();
   enqueue(task);
-  const inFlight = record.tasks.tasks.some(
-    (t) => t.route?.threadId === r.threadId && isRoutedOpen(t),
-  );
+  const inFlight =
+    behindSend(rt.store.root, r.threadId) ||
+    record.tasks.tasks.some((t) => t.route?.threadId === r.threadId && isRoutedOpen(t));
   record.tasks.tasks.push(task);
   await rt.store.saveAgent(slug);
   if (inFlight) {
@@ -1072,13 +1137,16 @@ function ownerProblem(rt: Runtime, slug: string, r: NonNullable<Task["route"]>):
 }
 
 /** Sends the next held message for a thread once nothing of this agent is in flight there. */
-async function releaseHeld(rt: Runtime, slug: string, threadId: string): Promise<void> {
+export async function releaseHeld(rt: Runtime, slug: string, threadId: string): Promise<void> {
   const tasks = rt.store.require(slug).tasks.tasks;
   if (tasks.some((t) => t.route?.threadId === threadId && isRoutedOpen(t) && !t.route.held)) return;
   const next = tasks
     .filter((t) => t.route?.threadId === threadId && t.route.held && t.state === "queued")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   if (!next) return;
+  // AGT-606: a routine's message that is in flight or waits longer goes first; its end
+  // releases this one.
+  if (behindSend(rt.store.root, threadId, Date.parse(next.createdAt))) return;
   // B-108: the thread may have moved to another agent while this one waited.
   const owner = ownerProblem(rt, slug, next.route as NonNullable<Task["route"]>);
   if (owner) {
@@ -1121,6 +1189,7 @@ async function finish(
   rt.signal(slug, "task");
   if (task.wake && state !== "stopped") await rt.sendWake(slug, task);
   await releaseHeld(rt, slug, r.threadId);
+  rt.wakeSends();
 }
 
 /** Reads the routed turn from the thread's events and moves the task on. */
@@ -1129,7 +1198,7 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   if (!r || r.held || !isRoutedOpen(task)) return;
   let rows: Awaited<ReturnType<Runtime["listEvents"]>>;
   try {
-    rows = await rt.listEvents(r.threadId, r.intentSeq ?? 0, [...TURN_EVENT_TYPES], 20_000);
+    rows = await receiptRows(rt, r.threadId, r.intentSeq ?? 0);
   } catch (err) {
     return rt.noteUnread(slug, r.threadId, err, undefined, task);
   }

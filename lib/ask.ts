@@ -10,12 +10,19 @@ import {
   deliver,
   headOf,
   isRoutedOpen,
+  ownSendProblem,
   parseThreadSource,
   whyNotSendable,
 } from "./route.ts";
-import { delegatedSave, internalThreadIds, routineSendTarget } from "./routines.ts";
+import {
+  delegatedSave,
+  internalThreadIds,
+  routineSendTarget,
+  routineWakeTask,
+} from "./routines.ts";
 import { isSandbox, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { behindSend } from "./sendStore.ts";
 import { runText } from "./turnRun.ts";
 import type { PendingAsk, Task, UserEntry } from "./types.ts";
 import { gate, keepBlocked } from "./verify.ts";
@@ -367,6 +374,8 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
       : routineSendTarget(rt, slug, threadId)
         ? agent.frontDesk.turnEntryId
         : null;
+  const ownSend = forward ? ownSendProblem(rt, slug, routineWakeTask(rt, slug), thread) : null;
+  if (ownSend) return { refused: ownSend };
   const owner = boundAgent(rt, threadId);
   const d = decideAsk({
     turn: user
@@ -470,13 +479,13 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     liveAgents(rt),
   );
   if (late) return { refused: late };
-  const open = openNow();
+  const waits = openNow().length > 0 || behindSend(rt.store.root, threadId);
   record.tasks.tasks.push(task);
   if (!forward) {
     agent.pendingAsk = null;
     await rt.store.saveAgent(slug);
   }
-  if (open.length) {
+  if (waits) {
     (task.route as NonNullable<Task["route"]>).held = true;
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "queued", `${task.ref}:route:held`, {

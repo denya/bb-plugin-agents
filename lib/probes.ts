@@ -721,6 +721,18 @@ export function probeApprovalValid(
   );
 }
 
+/**
+ * AGT-606 (D-181): the event ids approved for this running probe run, or null. The one
+ * place that answers it; a batch kept for a later try would plug in here.
+ */
+export function approvedRunEvents(rt: Runtime, slug: string, task: Task): readonly string[] | null {
+  const run = task.routine;
+  if (!run?.probe || task.state !== "running" || !task.threadId) return null;
+  const pending = cachedProbes(rt, slug)?.probes.find((p) => p.routineId === run.id)?.pending;
+  if (!pending?.approval || pending.run !== run.run || pending.task !== task.ref) return null;
+  return probeApprovalValid(rt, slug, run.id, null, task) ? [...pending.approval.events] : null;
+}
+
 /** Verify the account again immediately before launching a previously queued Gmail run. */
 export async function verifyProbeMailboxAtStart(
   rt: Runtime,

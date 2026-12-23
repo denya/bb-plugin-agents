@@ -217,6 +217,8 @@ import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
 import { hasNewerRun, probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, fence, WORKER_RULES } from "./seed.ts";
+import { sweepSends } from "./send.ts";
+import { hasSends } from "./sendStore.ts";
 import { placementOf } from "./sidebarSection.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import { isHandoffPointer, type Store } from "./store.ts";
@@ -8374,14 +8376,45 @@ export class Runtime {
   // ----- lifecycle events ----------------------------------------------------
 
   /**
+   * AGT-606: may a message start a turn on this provider now? "unknown" is never read
+   * as free. `until` is null when the limit names no reset.
+   */
+  async targetQuota(
+    host: string | null,
+    provider: string,
+    model: string,
+  ): Promise<{ state: "free" | "unknown" } | { state: "limit"; until: number | null }> {
+    const unknown = { state: "unknown" } as const;
+    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return unknown;
+    const res = await timed(lookupResource(this, host, provider)).catch(() => null);
+    if (!res) return unknown;
+    if (res.anonymous) {
+      const state = anonymousAvailability(res.anonymous, provider, model);
+      return state === "limit" ? { state, until: null } : { state };
+    }
+    const reading = await observe(this, res, model).catch(() => null);
+    if (!reading) return unknown;
+    if ("reset" in reading) return { state: "limit", until: reading.reset ?? null };
+    if (!reading.q) return unknown;
+    return reading.q.blocked ? { state: "limit", until: reading.q.until } : { state: "free" };
+  }
+
+  /** AGT-606: routines' own sends move on as soon as this turn of the loop ends. */
+  wakeSends(): void {
+    if (this.disposed || !hasSends(this.store.root)) return;
+    this.timers.set("sends", "now", 0, () => void sweepSends(this));
+  }
+
+  /**
    * Events of a thread the plugin did not create concern only the
-   * routed messages waiting on or running in it.
+   * routed messages waiting on or running in it, and routines' own sends to it.
    */
   onRoutedThread(
     threadId: string,
     what: "events" | "gone" | "interaction" | "cancelled",
     extra?: Interaction | string,
   ): void {
+    void sweepSends(this, threadId);
     const hits = routedOpenFor(this, threadId);
     for (const slug of new Set(hits.map((h) => h.slug))) {
       this.queue(slug, async () => {

@@ -85,6 +85,7 @@ import {
 } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines, updateSpec } from "./routines-import.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
+import { resolveSend, type SendView, sendStatus, submitSend } from "./send.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { applyTidy, planTidy, type TidyRow, undoTidy } from "./tidyThreads.ts";
@@ -453,6 +454,8 @@ const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
   stdout: asJson ? JSON.stringify(value) : text,
 });
 const day = (iso: string) => iso.slice(0, 10);
+const sendOut = (asJson: boolean | undefined, s: SendView) =>
+  out(asJson, s, `${s.id} · ${s.state}${s.reason ? ` · ${s.reason}` : ""}`);
 
 async function readSpecs(
   rt: Runtime,
@@ -2815,6 +2818,79 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (!res.ok) throw new PluginCliError(`card comment failed: ${res.detail}`);
         return out(options.json, res, "commented");
       },
+    }),
+    "thread-send": cliCommand({
+      summary:
+        "From a routine's running run: write once, under your key, into one of the user's threads in the routine's approved sections; it is delivered by itself, also after the run ends",
+      options: {
+        key: { type: "string", required: true, description: "Your name for this message" },
+        file: { type: "string", required: true, description: "Absolute path of the text" },
+        to: { type: "string", required: true, description: "Thread id" },
+        event: {
+          type: "string",
+          repeatable: true,
+          description: "An approved event it is about; repeat for several",
+        },
+        json,
+      },
+      run: async ({ options }, ctx) =>
+        sendOut(
+          options.json,
+          await submitSend(rt, ctx.threadId, {
+            key: options.key,
+            file: options.file,
+            to: options.to,
+            events: options.event ?? [],
+          }),
+        ),
+    }),
+    "thread-send-status": cliCommand({
+      summary: "Where a routine's own message to a thread stands, by its id or key",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "id", description: "Id of the send" },
+      ],
+      options: { key: { type: "string", description: "The key instead of the id" }, json },
+      run: async ({ positionals, options }, ctx) => {
+        if (!positionals.id === !options.key)
+          throw new PluginCliError("Give the send's id or --key.", { code: "usage" });
+        return sendOut(
+          options.json,
+          sendStatus(
+            rt,
+            ctx.threadId,
+            needAgent(positionals.slug),
+            positionals.id ? { id: positionals.id } : { key: options.key ?? "" },
+          ),
+        );
+      },
+    }),
+    "thread-send-resolve": cliCommand({
+      summary: "From a terminal: settle a routine's message that failed, hangs or is in doubt",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "id", description: "Id of the send", required: true },
+      ],
+      options: {
+        arrived: { type: "boolean", description: "It is in the thread" },
+        resend: { type: "boolean", description: "Send it again, if BB shows the first is gone" },
+        drop: { type: "boolean", description: "Give it up" },
+        reason: { type: "string", required: true, description: "Why" },
+        json,
+      },
+      constraints: [{ kind: "exactly-one", options: ["arrived", "resend", "drop"] }],
+      run: async ({ positionals, options }, ctx) =>
+        sendOut(
+          options.json,
+          await resolveSend(
+            rt,
+            ctx.threadId,
+            needAgent(positionals.slug),
+            positionals.id,
+            options.arrived ? "arrived" : options.resend ? "resend" : "drop",
+            options.reason,
+          ),
+        ),
     }),
     "thread-agent": cliCommand({
       summary:
