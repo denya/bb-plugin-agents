@@ -17,6 +17,7 @@ const NEXT = "thr_beta";
 const RUN = "thr_run1";
 type Input = { type: string; text?: string }[];
 type Call = { threadId: string; input: Input; senderThreadId?: string };
+type How = "start" | "queue" | "lost" | number;
 
 const clean: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -40,10 +41,7 @@ async function world() {
   const spawned: string[] = [];
   const queue: Array<{ id: string; threadId: string; content: Input }> = [];
   /** What BB does with a message, once the hook let it through. */
-  const on = {
-    send: "start" as "start" | "queue" | "lost" | number,
-    spawn: "start" as typeof on.send,
-  };
+  const on: { send: How; spawn: How } = { send: "start", spawn: "start" };
   const add = (id: string, patch: Record<string, unknown> = {}) =>
     threads.set(id, {
       id,
@@ -86,7 +84,7 @@ async function world() {
         queuedMessages: [],
       } as never)
     )?.action;
-  const deliver = async (c: Call, how: typeof on.send) => {
+  const deliver = async (c: Call, how: How) => {
     if (typeof how === "number") throw refusal(how);
     if (how === "lost") throw new Error("closed");
     if (how === "queue") {
