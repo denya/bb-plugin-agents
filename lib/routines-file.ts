@@ -15,6 +15,8 @@ export const emptyRoutines = (): RoutinesJson => ({
 
 /** AGT-262: threads one routine may write into. */
 export const THREAD_SEND_TARGETS_MAX = 5;
+/** AGT-606: sections one routine may send into. */
+export const SEND_SECTIONS_MAX = 5;
 
 const iso = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
 const taskKind = z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]);
@@ -77,6 +79,11 @@ const routine = z.object({
     .array(z.string().regex(/^thr_[a-z0-9]+$/))
     .max(THREAD_SEND_TARGETS_MAX)
     .optional(),
+  sendSections: z
+    .array(z.object({ section: z.string().min(1), mayOpen: z.literal(true).optional() }))
+    .max(SEND_SECTIONS_MAX)
+    .optional(),
+  requireEventOutcomes: z.literal(true).optional(),
   caseThreads: z
     .array(
       z.object({

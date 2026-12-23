@@ -243,7 +243,9 @@ import { testPlan } from "./test-area.ts";
 // wake and another agent's message, with the next message sent and a late answer shown once.
 // AGT-602 (D-175): +1 for a replay page whose digest does not match (lib/probe-reader.test.ts):
 // it is empty only when the archive answered and holds no row left to deliver.
-const TEST_CEILING = 2354;
+// AGT-606 (WP1): +2 for a routine's sections and required outcomes (lib/route-flow.test.ts): every
+// change raises the revision and clearing returns the old hash; refused lists and ways in.
+const TEST_CEILING = 2356;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

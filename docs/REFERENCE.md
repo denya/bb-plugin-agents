@@ -389,7 +389,21 @@ started stays refused. `threadSendTargets` (at most 5, saved with
 thread; never from a wake, a delegation, a proposed change or the command
 line) now names the threads the run is pointed to; for a probe run with
 «A probe run's report cannot start work» on (D-043) it is still the only place
-its report may go. The list is part of the routine's scope hash only when set.
+its report may go. The list is part of the routine's scope hash only when set,
+and a change of it raises the routine's revision.
+
+### A routine's sections and required outcomes
+
+Two optional fields, saved with `agents_routine_save` only in the user's own
+message in this agent's chat, in a turn that read no other thread. Unlike the
+send list, an approval relayed by another agent does not change them.
+`sendSections` holds at most 5 `{ section, mayOpen? }`: BB section ids a run may
+send into; `mayOpen: true` also allows a new thread there. Only a non-empty
+`sendSections` opts a routine in. `requireEventOutcomes: true` asks for an
+outcome for every event of a run and gives no right to send. Left out, a field
+keeps its value; `[]` or `false` clears it. Both are part of the scope hash
+only when set, and a change raises the routine's revision. This version stores
+and shows the two fields; nothing sends by them yet.
 
 ### Deleting an agent
 

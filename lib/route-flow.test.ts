@@ -658,6 +658,88 @@ test("AGT-262: the user's own message sets and clears it; a save without it keep
   expect(routine.threadSendTargets).toBeUndefined();
 });
 
+test("AGT-606: every change of a list raises the revision, restoring one too; clearing returns the old hash", async () => {
+  const { saveRoutine, scopeHashOf, usesThreadSend } = await import("./routines.ts");
+  const { rt, record, routine } = await routineWithTargets();
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? null);
+  const plain = routine.scopeHash;
+  const save = (patch: object) => saveRoutine(rt, "s", { id: routine.id, ...patch });
+  let hash = plain;
+  for (const [patch, changed] of [
+    [{ threadSendTargets: [FOREIGN] }, "threadSendTargets"],
+    [{ threadSendTargets: [] }, "threadSendTargets"],
+    [{ threadSendTargets: [FOREIGN] }, "threadSendTargets"],
+    [{ sendSections: [{ section: "sec_a" }] }, "sendSections"],
+    [{ sendSections: [{ section: "sec_a", mayOpen: true }] }, "sendSections"],
+    [{ sendSections: [{ section: "sec_a" }] }, "sendSections"],
+    [{ requireEventOutcomes: true }, "requireEventOutcomes"],
+  ] as const) {
+    const { rev } = routine;
+    expect(await save(patch)).toMatchObject({ changed: [changed] });
+    expect(routine.rev).toBe(rev + 1);
+    expect(routine.scopeHash).not.toBe(hash);
+    expect(routine.scopeHash).toBe(scopeHashOf(routine));
+    hash = routine.scopeHash;
+  }
+  // The same values again, or another field, are no change of a list.
+  const { rev } = routine;
+  await save({
+    label: "each morning",
+    threadSendTargets: [FOREIGN],
+    sendSections: [{ section: " sec_a ", mayOpen: false }],
+    requireEventOutcomes: true,
+  });
+  expect([routine.rev, routine.scopeHash]).toEqual([rev, hash]);
+  expect(routine.sendSections).toEqual([{ section: "sec_a" }]);
+  // Cleared: no key is left, and the hash is the one of a routine that never had them.
+  await save({ threadSendTargets: [], sendSections: [], requireEventOutcomes: false });
+  expect(routine.rev).toBe(rev + 1);
+  expect(routine.scopeHash).toBe(plain);
+  for (const key of ["threadSendTargets", "sendSections", "requireEventOutcomes"])
+    expect(routine).not.toHaveProperty(key);
+  expect(usesThreadSend(routine)).toBe(false);
+});
+
+test("AGT-606: a bad section list, another agent's turn, the command line and a delegated save of an outside change are refused", async () => {
+  const { addRoutine, delegatedChangeRefusal, saveRoutine, scopeHashOf } = await import(
+    "./routines.ts"
+  );
+  const { rt, record, routine } = await routineWithTargets();
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? null);
+  const before = structuredClone(routine);
+  for (const [sendSections, why] of [
+    [Array.from({ length: 6 }, (_, i) => ({ section: `sec_${i}` })), /at most 5/],
+    [[{ section: " " }], /needs its id/],
+    [[{ section: "sec_a" }, { section: "sec_a", mayOpen: true }], /only once/],
+  ] as const)
+    await expect(saveRoutine(rt, "s", { id: routine.id, sendSections })).rejects.toThrow(why);
+  expect(routine).toEqual(before);
+  for (const grant of [{ sendSections: [{ section: "sec_a" }] }, { requireEventOutcomes: true }]) {
+    // Another agent's turn with the user's say changes a routine, but not these.
+    await expect(
+      saveRoutine(rt, "s", { id: routine.id, ...grant }, Date.now(), { tainted: false }),
+    ).rejects.toThrow(/only the user, in their own message/);
+    expect(routine).toEqual(before);
+    await expect(
+      addRoutine(rt, "s", {
+        title: "Imported",
+        label: "daily",
+        when: { type: "cron", cron: "0 9 * * *", timezone: "Europe/Madrid" },
+        brief: "x",
+        ...grant,
+      }),
+    ).rejects.toThrow(/only in the chat/);
+  }
+  // Sections written into the file by hand: a delegated save must not sign them.
+  routine.delegated = { scope: "all", at: new Date().toISOString(), quote: "tune it" };
+  routine.sendSections = [{ section: "sec_a" }];
+  expect(delegatedChangeRefusal(routine, { label: "x" }, false)).toMatch(/outside the chat/);
+  routine.scopeHash = scopeHashOf(routine);
+  expect(delegatedChangeRefusal(routine, { label: "x" }, false)).toBeNull();
+});
+
 test("AGT-262: a routine run asks the thread on its list, and another of the user's threads too (AGT-270); the command line cannot set a list", async () => {
   const { threadAsk } = await import("./ask.ts");
   const { addRoutine } = await import("./routines.ts");

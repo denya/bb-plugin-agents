@@ -171,6 +171,9 @@ export interface RoutineView {
   probe: string | null;
   /** AGT-445: each probe event may open a visible BB case thread. */
   caseThreads: boolean;
+  /** AGT-606: the sections its runs may send into, and the outcome rule; only when set. */
+  sendSections?: NonNullable<Routine["sendSections"]>;
+  requireEventOutcomes?: true;
   /** AGT-360: the probe block (sources, state, last activity, gap), from probes.json only. */
   probeInfo?: ProbeView | null;
   /** AGT-492: the saved trigger, to fill the Edit form. */
@@ -316,6 +319,8 @@ export async function routinesView(
         brief: r.action.brief.slice(0, 4000),
         probe: probeLine(rt, slug, r.id, now),
         caseThreads: !!r.action.caseThreads,
+        ...(r.sendSections?.length ? { sendSections: r.sendSections } : {}),
+        ...(r.requireEventOutcomes ? { requireEventOutcomes: true as const } : {}),
         probeInfo: probeView(rt, slug, r.id, now),
         schedule: scheduleOf(r.trigger, zone, title),
       };

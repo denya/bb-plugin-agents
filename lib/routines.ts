@@ -59,7 +59,7 @@ import {
   type RoutineTrigger,
   validTimezone,
 } from "./routine-time.ts";
-import { THREAD_SEND_TARGETS_MAX } from "./routines-file.ts";
+import { SEND_SECTIONS_MAX, THREAD_SEND_TARGETS_MAX } from "./routines-file.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage, expandPath, isLive, isSandbox } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -101,12 +101,31 @@ const TICK_TOLERANCE = MINUTE;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 export function scopeHashOf(
-  r: Pick<Routine, "trigger" | "action" | "authorised" | "threadSendTargets">,
+  r: Pick<
+    Routine,
+    | "trigger"
+    | "action"
+    | "authorised"
+    | "threadSendTargets"
+    | "sendSections"
+    | "requireEventOutcomes"
+  >,
 ): string {
-  // AGT-262: the send list counts only when set, so older routines keep their hash.
+  // AGT-262, AGT-606: the optional fields count only when set, so older routines keep their hash.
   const parts: unknown[] = [r.trigger, r.action, r.authorised];
   if (r.threadSendTargets?.length) parts.push(r.threadSendTargets);
+  if (r.sendSections?.length)
+    parts.push({ sendSections: r.sendSections.map((s) => [s.section, !!s.mayOpen]) });
+  if (r.requireEventOutcomes) parts.push({ requireEventOutcomes: true });
   return sha256(JSON.stringify(parts)).slice(0, 16);
+}
+
+/**
+ * AGT-606 (D-170): this routine's runs send by themselves. Only a non-empty section
+ * list says so: neither an older thread list nor the outcome rule gives a right.
+ */
+export function usesThreadSend(r: Routine): boolean {
+  return !!r.sendSections?.length;
 }
 
 /**
@@ -236,6 +255,7 @@ export function ownEditRefusal(
     !sameTargets(args.threadSendTargets, r.threadSendTargets)
   )
     return "only the user, in their own message, changes which threads its runs may write into";
+  if (changesSendRules(r, args)) return SEND_RULES_REFUSAL;
   return null;
 }
 
@@ -478,6 +498,10 @@ export interface SaveArgs {
   delegate?: "schedule" | "all" | "none" | undefined;
   /** AGT-262, only in the user's own message: threads a run may write into. Left out: unchanged; [] clears. */
   threadSendTargets?: string[] | undefined;
+  /** AGT-606, only in the user's own message: sections a run may send into. Left out: unchanged; [] clears. */
+  sendSections?: ReadonlyArray<{ section: string; mayOpen?: boolean | undefined }> | undefined;
+  /** AGT-606, only in the user's own message: an outcome for every event. Left out: unchanged; false clears. */
+  requireEventOutcomes?: boolean | undefined;
   /** AGT-449: in a wake, the user's own words (≥20 chars) asking for this change of an own routine. */
   userWords?: string | undefined;
 }
@@ -503,6 +527,11 @@ export function delegatedChangeRefusal(
     !sameTargets(args.threadSendTargets, r.threadSendTargets)
   )
     return "only the user, in their own message, changes which threads its runs may write into";
+  if (changesSendRules(r, args)) return SEND_RULES_REFUSAL;
+  // AGT-606: a save signs the scope again, so send rules changed outside the chat
+  // are never signed by a change the user left to the agent.
+  if ((usesThreadSend(r) || r.requireEventOutcomes) && scopeHashOf(r) !== r.scopeHash)
+    return "its saved scope changed outside the chat; only the user unblocks it";
   const scope = tainted ? "schedule" : d.scope;
   if (scope === "all") return null;
   const same = (a: unknown, b: unknown) => a === undefined || a === b;
@@ -527,6 +556,37 @@ function sameTargets(a: readonly string[] | undefined, b: readonly string[] | un
   const x = [...new Set(a ?? [])].sort();
   const y = [...new Set(b ?? [])].sort();
   return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+
+const SEND_RULES_REFUSAL =
+  "only the user, in their own message, changes which sections its runs may send into and whether they must record outcomes";
+
+/** AGT-606: the save would change the routine's sections, their opening rights or the outcome rule. */
+function changesSendRules(r: Routine | undefined, args: Partial<SaveArgs>): boolean {
+  const keys = (list: SaveArgs["sendSections"]) =>
+    (list ?? []).map((s) => JSON.stringify([s.section.trim(), s.mayOpen === true]));
+  return (
+    (args.sendSections !== undefined &&
+      !sameTargets(keys(args.sendSections), keys(r?.sendSections))) ||
+    (args.requireEventOutcomes !== undefined &&
+      args.requireEventOutcomes !== !!r?.requireEventOutcomes)
+  );
+}
+
+/** AGT-606: the section list as given, checked and in the stored shape (true flags only). */
+function checkedSections(
+  list: NonNullable<SaveArgs["sendSections"]>,
+): NonNullable<Routine["sendSections"]> {
+  if (list.length > SEND_SECTIONS_MAX)
+    throw new Error(`A routine may send into at most ${SEND_SECTIONS_MAX} sections.`);
+  const out = list.map((s) => ({
+    section: s.section.trim(),
+    ...(s.mayOpen === true ? { mayOpen: true as const } : {}),
+  }));
+  if (out.some((s) => !s.section)) throw new Error("A section needs its id.");
+  if (new Set(out.map((s) => s.section)).size !== out.length)
+    throw new Error("Each section may be listed only once.");
+  return out;
 }
 
 /**
@@ -747,6 +807,21 @@ export async function saveRoutine(
         "This turn read another thread or session; which threads a routine may write into changes only in a turn that did not. Ask the user to say it again.",
       );
   }
+  // AGT-606: stricter than the thread list: not by a relayed approval, a delegate or
+  // another agent's turn either.
+  if (
+    changesSendRules(
+      rt.store.require(slug).routines.routines.find((x) => x.id === args.id),
+      args,
+    )
+  ) {
+    if (onBehalf || !userTurn(rt, slug))
+      throw new Error(`Not saved: ${SEND_RULES_REFUSAL}. Ask them to say it in this agent's chat.`);
+    if (isTainted(rt, slug))
+      throw new Error(
+        "This turn read another thread or session; which sections a routine may send into and whether it must record outcomes change only in a turn that did not. Ask the user to say it again.",
+      );
+  }
   // The probe is checked and read once before anything is stored: a bad source refuses the save.
   const plan = args.probe ? await planProbe(rt, args.probe, now, slug, args.id) : null;
   const e = onBehalf ? null : userEntryOfTurn(rt, slug);
@@ -837,6 +912,10 @@ export async function addRoutine(
   if (args.threadSendTargets?.length)
     throw new Error(
       "Threads a routine may write into are set only in the chat, in the user's own message.",
+    );
+  if (changesSendRules(undefined, args))
+    throw new Error(
+      "Sections a routine may send into and required outcomes are set only in the chat, in the user's own message.",
     );
   // AGT-445: case threads (up to 1000 visible BB threads per probe event) are turned on
   // only in the user's own chat message, as the send list; an import never carries them.
@@ -1061,6 +1140,14 @@ async function storeRoutine(
     args.threadSendTargets === undefined || via !== "chat"
       ? undefined
       : await checkedTargets(rt, slug, args.threadSendTargets);
+  const sections =
+    args.sendSections === undefined || via !== "chat"
+      ? existing?.sendSections
+      : checkedSections(args.sendSections);
+  const outcomes =
+    args.requireEventOutcomes === undefined || via !== "chat"
+      ? existing?.requireEventOutcomes
+      : args.requireEventOutcomes;
   const tz =
     trigger.type === "cron"
       ? trigger.timezone
@@ -1077,9 +1164,19 @@ async function storeRoutine(
       throw new Error(
         `Runs about every ${Math.round(gap)} minutes need the user's yes: ask in the chat.`,
       );
+    const opens = sections?.filter((s) => s.mayOpen) ?? [];
+    const rules = [
+      ...(sections?.length
+        ? [`Its runs may send into the sections: ${sections.map((s) => s.section).join(", ")}.`]
+        : []),
+      ...(opens.length
+        ? [`Its runs may open new threads in: ${opens.map((s) => s.section).join(", ")}.`]
+        : []),
+      ...(outcomes ? ["Each run must record an outcome for every event it got."] : []),
+    ];
     return {
       needsConfirmation: true,
-      preview: `«${title}» would run every ${Math.round(gap)} minutes or so (up to ${perDay} runs a day), next ${nextText.join(", ")} (${tz}). Ask the user; call again with confirmed: true only after their yes.`,
+      preview: `«${title}» would run every ${Math.round(gap)} minutes or so (up to ${perDay} runs a day), next ${nextText.join(", ")} (${tz}).${rules.length ? `\n${rules.join("\n")}\n` : " "}Ask the user; call again with confirmed: true only after their yes.`,
     };
   }
   const computer = args.computer ?? existing?.action.computer ?? false;
@@ -1121,7 +1218,19 @@ async function storeRoutine(
   let fields: string[] = [];
   if (existing) {
     fields = changedFields(existing, title, label, trigger, action);
+    // AGT-606 (D-170): a changed list raises the revision too, so a run started under
+    // the old one is not revived when the list comes back.
+    const lists: Array<[string, unknown, unknown]> = [
+      ["threadSendTargets", existing.threadSendTargets ?? [], targets],
+      ["sendSections", existing.sendSections ?? [], sections ?? []],
+      ["requireEventOutcomes", !!existing.requireEventOutcomes, !!outcomes],
+    ];
+    const moved = lists.filter(
+      ([, was, now]) => now !== undefined && JSON.stringify(was) !== JSON.stringify(now),
+    );
+    fields.push(...moved.map(([name]) => name));
     const changed =
+      moved.length > 0 ||
       JSON.stringify([existing.trigger, existing.action]) !== JSON.stringify([trigger, action]);
     existing.title = title;
     existing.label = label;
@@ -1132,6 +1241,10 @@ async function storeRoutine(
       if (targets.length) existing.threadSendTargets = targets;
       else delete existing.threadSendTargets;
     }
+    if (sections?.length) existing.sendSections = sections;
+    else delete existing.sendSections;
+    if (outcomes) existing.requireEventOutcomes = true;
+    else delete existing.requireEventOutcomes;
     if (changed) existing.rev += 1;
     if (pausedAfter === null && existing.paused !== null) {
       existing.paused = null;
@@ -1168,6 +1281,8 @@ async function storeRoutine(
       createdEntryId: imported ? null : record.agent.frontDesk.turnEntryId,
       approvedAt: imported ? null : at,
       ...(targets?.length ? { threadSendTargets: targets } : {}),
+      ...(sections?.length ? { sendSections: sections } : {}),
+      ...(outcomes ? { requireEventOutcomes: true as const } : {}),
     };
     r.scopeHash = scopeHashOf(r);
     file.routines.push(r);
@@ -2967,6 +3082,8 @@ export function routineRows(rt: Runtime, slug: string, now = Date.now()) {
         .length,
       timezone: tz,
       ...(r.threadSendTargets?.length ? { threadSendTargets: r.threadSendTargets } : {}),
+      ...(r.sendSections?.length ? { sendSections: r.sendSections } : {}),
+      ...(r.requireEventOutcomes ? { requireEventOutcomes: true } : {}),
       ...(r.action.caseThreads ? { caseThreads: true } : {}),
     };
   });
@@ -3023,6 +3140,7 @@ export async function proposeEdit(
     throw new Error(
       "Which threads a routine may write into changes only in the user's own message.",
     );
+  if (changesSendRules(r, args)) throw new Error(`Not proposed: ${SEND_RULES_REFUSAL}.`);
   if (unapproved(r))
     throw new Error(
       `«${r.title}» was never turned on; the user turns it on in the Routines panel.`,

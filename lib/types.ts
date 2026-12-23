@@ -1797,6 +1797,14 @@ export interface Routine {
    * Set only in the user's own message; any other thread stays refused.
    */
   threadSendTargets?: string[];
+  /**
+   * AGT-606 (D-170): the BB sections a run of this routine may send into. A
+   * non-empty list is the one opt-in (usesThreadSend); `mayOpen` also allows a new
+   * thread there. Set only in the user's own message.
+   */
+  sendSections?: Array<{ section: string; mayOpen?: true }>;
+  /** AGT-606: a run records an outcome for every event it got. Gives no right to send. */
+  requireEventOutcomes?: true;
   caseThreads?: Array<{
     key: string;
     event: string;

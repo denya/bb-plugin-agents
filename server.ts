@@ -1869,6 +1869,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "Only in the user's own message, when they say this routine's findings go into a thread of theirs: thread ids (thr_…) the run is pointed to. A scheduled run may pass its result into any of the user's threads; a probe run only into these. Left out: unchanged; [] clears",
         ),
+      sendSections: z
+        .array(z.object({ section: z.string().min(1), mayOpen: z.boolean().optional() }))
+        .max(5)
+        .optional()
+        .describe(
+          "Only in the user's own message, when they say into which BB sections this routine's runs may send: section ids; mayOpen: true only when they also allow a new thread there. The list replaces the saved one. Left out: unchanged; [] clears",
+        ),
+      requireEventOutcomes: z
+        .boolean()
+        .optional()
+        .describe(
+          "Only in the user's own message: true: a run must record an outcome for every event it got; false clears. Left out: unchanged",
+        ),
       delegate: z
         .enum(["schedule", "all", "none"])
         .optional()
