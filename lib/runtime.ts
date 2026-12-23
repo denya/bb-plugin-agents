@@ -2322,7 +2322,7 @@ export class Runtime {
       (await this.flushStranded(slug, thread))
     )
       return "waiting";
-    if (fd.unread?.threadId === threadId) {
+    if (fd.unread?.threadId === threadId && !fd.unread.released) {
       await this.waitForUnread(slug, threadId);
       return "waiting";
     }
@@ -2516,7 +2516,15 @@ export class Runtime {
     this.bb.log.warn(
       `${slug}: desk turn quiet for ${Math.round((Date.now() - newest) / 60_000)} min is stopped`,
     );
-    await this.sdk.threads.stop({ threadId: fd.threadId }).catch(() => null);
+    const stopped = await this.sdk.threads.stop({ threadId: fd.threadId }).then(
+      () => true,
+      () => false,
+    );
+    if (stopped && fd.unread) {
+      fd.unread.entry ??= fd.turnEntryId;
+      fd.unread.released = true;
+      await this.store.saveAgent(slug);
+    }
     return true;
   }
 
@@ -3713,7 +3721,9 @@ export class Runtime {
     if (h.task ? !routed && h.task.state !== "running" : !h.desk.turnEntryId && !h.desk.unread)
       return;
     let u = h.holder.unread;
-    if (u?.threadId !== threadId) {
+    // The turn sent after a stopped one owes an answer of its own.
+    const next = !h.task && !!u?.released && !!h.desk.turnEntryId && h.desk.turnEntryId !== u.entry;
+    if (u?.threadId !== threadId || next) {
       u = { threadId, since: nowIso(), error: errMessage(err) };
       if (!h.task && h.desk.turnEntryId) u.entry = h.desk.turnEntryId;
       h.holder.unread = u;
@@ -3726,7 +3736,7 @@ export class Runtime {
       else this.rereadDesk(slug, threadId);
     }
     if (failure) u.failure = { error: failure.error, at: nowIso() };
-    if (!h.task && (await this.settleUnread(slug, threadId, u))) return;
+    if (!h.task) this.checkUnread(slug, threadId, u.since);
     if (!u.told && Date.now() - Date.parse(u.since) >= UNREAD_TELL_MS) {
       const title = h.task
         ? scrub(h.task.title, this.titleOf(slug), this.noteIdOf(slug))
@@ -3744,17 +3754,60 @@ export class Runtime {
     await h.save();
   }
 
+  /** A call of the unread checks: BB may answer it late or never. */
+  private inTime<T>(call: Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.timers.after(this.unreadRetryMs, () => reject(new Error("BB did not answer in time")));
+      call.then(resolve, reject);
+    });
+  }
+
+  /** The desk's unread episode, if it is still the one that began at `since`. */
+  private unreadSince(slug: string, threadId: string, since: string): Unread | null {
+    const fd = this.store.get(slug)?.agent.frontDesk;
+    const u = fd?.threadId === threadId ? fd.unread : undefined;
+    return u?.threadId === threadId && u.since === since ? u : null;
+  }
+
   /** The desk's thread is read again in a minute; then what waited for it may go. */
   private rereadDesk(slug: string, threadId: string): void {
     if (this.timers.has("unread", slug)) return;
-    this.timers.set("unread", slug, this.unreadRetryMs, () =>
-      this.queue(slug, async () => {
-        const { agent } = this.store.require(slug);
-        if (agent.frontDesk.threadId !== threadId) return;
-        await this.processThread(slug, threadId);
-        if (!agent.archivedAt) await this.drainOutbox(slug, false);
-      }),
+    this.timers.set(
+      "unread",
+      slug,
+      this.unreadRetryMs,
+      () => void this.probeUnread(slug, threadId),
     );
+  }
+
+  /** Outside the queue: the queue gets the turn only once BB serves its events again. */
+  private async probeUnread(slug: string, threadId: string): Promise<void> {
+    const fd = this.store.get(slug)?.agent.frontDesk;
+    const since = fd?.unread?.since;
+    if (!fd || !since || !this.unreadSince(slug, threadId, since)) return;
+    const failed = await this.inTime(this.readRows(threadId, fd.eventCursor)).then(
+      () => null,
+      (err: unknown) => ({ err }),
+    );
+    this.queue(slug, async () => {
+      if (!this.unreadSince(slug, threadId, since)) return;
+      if (failed) {
+        if (this.nextHeld(slug)) this.rereadDesk(slug, threadId);
+        return this.noteUnread(slug, threadId, failed.err);
+      }
+      await this.processThread(slug, threadId);
+      if (!this.store.require(slug).agent.archivedAt) await this.drainOutbox(slug, false);
+    });
+  }
+
+  /** Asks BB outside the queue what became of the unread desk's thread. */
+  private checkUnread(slug: string, threadId: string, since: string): void {
+    void this.inTime(this.sdk.threads.get({ threadId }))
+      .then(
+        (t) => (t.archivedAt || t.deletedAt ? "gone" : t.status),
+        (err: unknown) => (httpStatus(err) === 404 ? "gone" : null),
+      )
+      .then((status) => this.queue(slug, () => this.settleUnread(slug, threadId, since, status)));
   }
 
   /** AGT-605: the next message waits for a reply that is not read yet, and the chat says why. */
@@ -3770,28 +3823,34 @@ export class Runtime {
     });
   }
 
-  /** The desk's unread turn is over: its thread is gone, or UNREAD_HOLD_MS passed. */
-  private async settleUnread(slug: string, threadId: string, u: Unread): Promise<boolean> {
-    let status: string | null = null;
-    let gone = false;
-    try {
-      const t = await this.sdk.threads.get({ threadId });
-      status = t.status;
-      gone = !!(t.archivedAt || t.deletedAt);
-    } catch (err) {
-      gone = httpStatus(err) === 404;
-    }
-    if (gone) {
-      await this.deskGone(slug);
-      return true;
-    }
-    if (Date.now() - Date.parse(u.since) < UNREAD_HOLD_MS) return false;
-    // A turn that may still run is not over.
+  /**
+   * The desk's unread turn is over: its thread is gone, or UNREAD_HOLD_MS passed.
+   * `status` was read outside the queue (null: not known). Inside the queue.
+   */
+  private async settleUnread(
+    slug: string,
+    threadId: string,
+    since: string,
+    status: string | null,
+  ): Promise<void> {
+    const u = this.unreadSince(slug, threadId, since);
+    if (!u) return;
+    if (status === "gone") return this.deskGone(slug);
+    const { agent } = this.store.require(slug);
+    const turn = agent.frontDesk.turnEntryId;
+    // A message sent meanwhile has a turn of its own: the status is older than it.
+    if (turn && u.entry && turn !== u.entry) return;
     const over = status === "idle" || status === "error";
-    if (!over && this.store.require(slug).agent.frontDesk.turnEntryId) return false;
-    await this.endUnread(slug, "end");
-    await this.endTurn(slug);
-    return true;
+    // The idle event was missed: the desk does not work any more (R25).
+    const idle = over && this.working.delete(slug);
+    if (idle) this.signal(slug, "front-desk-idle");
+    // A turn that may still run is not over.
+    const end = Date.now() - Date.parse(since) >= UNREAD_HOLD_MS && (over || !turn);
+    if (end) {
+      await this.endUnread(slug, "end");
+      await this.endTurn(slug);
+    }
+    if ((idle || end) && !agent.archivedAt) await this.drainOutbox(slug, false);
   }
 
   /**

@@ -271,7 +271,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-605 follow-up: +13 for how an unread turn ends (lib/eventsUnread.test.ts): the next message
 // waits for the answer (2), the end of the wait (2), a desk gone (3), a failure told late (2),
 // a gone thread with a send pending (2), a routed message, a desk at its limit.
-const TEST_CEILING = 2423;
+// AGT-605 (R24, R25): +5 for the checks of an unread desk outside the agent's queue: a lookup and a
+// read that get no answer (2), a late answer that changes nothing, a missed idle event; and the
+// message after the one that followed a stopped turn.
+const TEST_CEILING = 2428;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

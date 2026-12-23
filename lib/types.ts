@@ -48,6 +48,8 @@ export interface Unread {
   told?: true;
   /** The front desk's turn (its entry or wake key) this answer belongs to. */
   entry?: string;
+  /** The plugin stopped that turn as stale: the next message no longer waits for it. */
+  released?: true;
   /** The thread failed meanwhile, at `at`: reported once it can be read. */
   failure?: { error: string | null; at: string };
 }

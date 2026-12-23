@@ -43,12 +43,16 @@ async function world(role: "worker" | "front-desk" = "worker") {
     stops: 0,
     retries: 0,
     spawns: 0,
+    /** The provider the newest front desk was started on. */
+    spawnedOn: "claude-code",
     /** Threads BB no longer has. */
     gone: new Set<string>(),
+    /** While set, lookups of a thread, or reads of its events, wait for it. */
+    slow: {} as { get?: Promise<void>; events?: Promise<void> },
   };
   const thread = (id: string) => ({
     id,
-    providerId: id === "thr_new" ? "codex" : "claude-code",
+    providerId: id === "thr_new" ? w.spawnedOn : "claude-code",
     environmentId: "env_1",
     projectId: "proj_personal",
     status: w.status,
@@ -58,6 +62,7 @@ async function world(role: "worker" | "front-desk" = "worker") {
   });
   const f = await fakeRuntime({
     get: async ({ threadId }: { threadId: string }) => {
+      if (w.slow.get) await w.slow.get;
       if (w.gone.has(threadId)) throw fail(404, "gone");
       return thread(threadId);
     },
@@ -74,8 +79,9 @@ async function world(role: "worker" | "front-desk" = "worker") {
       w.retries++;
       return {};
     },
-    spawn: async () => {
+    spawn: async (a: { providerId?: string }) => {
       w.spawns++;
+      w.spawnedOn = a.providerId ?? "claude-code";
       return { id: "thr_new" };
     },
     storageLocation: async () => ({ storageRootPath: null }),
@@ -83,6 +89,7 @@ async function world(role: "worker" | "front-desk" = "worker") {
     queuedMessages: { list: async () => [], delete: async () => ({}) },
     events: {
       list: async (a: Args) => {
+        if (w.slow.events) await w.slow.events;
         if (w.gone.has(a.threadId)) throw fail(404, "gone");
         if (a.threadId === "thr_new") return [];
         if (w.down && (!w.down.type || a.types?.includes(w.down.type)))
@@ -756,4 +763,89 @@ test("a desk at its limit whose steps cannot be read moves on only after they ar
   expect(fd.route).toMatchObject({ key: first, current: { model: "m2" } });
   await waitFor(() => w.sends === 1);
   expect(w.notices(":failover")).toHaveLength(1);
+});
+
+for (const held of ["get", "events"] as const)
+  test(`the minute reread holds nothing up while BB does not answer (${held}); then the wait goes on`, async () => {
+    const w = await world("front-desk");
+    w.rt.unreadRetryMs = 5;
+    await userTurn(w.store, "s", "First question");
+    w.turn(1, 10, "First answer.");
+    w.down = { status: 503 };
+    await w.idle();
+    await w.say("Second question", "codex");
+    let answer = () => {};
+    w.slow[held] = new Promise<void>((r) => {
+      answer = r;
+    });
+    await tick(30);
+    let ran = false;
+    void w.store.run("s", async () => {
+      ran = true;
+    });
+    await waitFor(() => ran, 300);
+    expect([w.sends, w.spawns]).toEqual([0, 0]);
+    // The check that got no answer is not the last one.
+    w.down = null;
+    w.slow = {};
+    await waitFor(() => w.spawns === 1);
+    answer();
+    expect(w.answers("First answer.")).toBe(1);
+  });
+
+test("after a stopped stale turn the next one's answer holds the message after it again", async () => {
+  const w = await unreadDesk("active");
+  w.rt.sdk.threads.stop = (async () => {
+    w.stops++;
+    w.status = "idle";
+  }) as never;
+  await w.say("Second question", "claude-code");
+  await w.pass(30);
+  expect([w.stops, w.sends]).toEqual([1, 1]);
+  await w.idle();
+  await w.say("Third question", "codex");
+  await w.pass(30);
+  expect(w.message("Third question")).toMatchObject({ held: true, delivery: "queued" });
+  expect([w.spawns, w.notices("unread-wait:").length]).toEqual([0, 1]);
+});
+
+test("a late answer about the thread changes nothing once the reply was read", async () => {
+  const w = await world("front-desk");
+  await userTurn(w.store, "s", "First question");
+  w.turn(1, 10, "First answer.");
+  w.down = { status: 503 };
+  let answer = () => {};
+  w.slow.get = new Promise<void>((r) => {
+    answer = r;
+  });
+  await w.idle();
+  // Only that first lookup is held; later ones are answered at once.
+  w.slow = {};
+  w.down = null;
+  await w.idle();
+  expect(w.answers("First answer.")).toBe(1);
+  w.gone.add("thr_fd");
+  answer();
+  await tick(20);
+  await w.store.run("s", async () => {});
+  expect(w.store.require("s").agent.frontDesk.threadId).toBe("thr_fd");
+  expect(w.notices("unread-gone:")).toHaveLength(0);
+});
+
+test("a missed idle event does not hold the next message past the end of the wait", async () => {
+  const w = await world("front-desk");
+  await userTurn(w.store, "s", "First question");
+  w.turn(1, 10, "First answer.");
+  w.rt.onThreadActive({ id: "thr_fd" } as never);
+  await w.store.run("s", async () => {});
+  // The history is refused; the newest event can be read, as a send needs it.
+  w.down = { status: 413, type: "turn/completed" };
+  await w.say("Second question", "claude-code");
+  await w.pass(50);
+  expect([w.sends, w.notices("unread-wait:").length]).toEqual([0, 1]);
+  expect(w.rt.working.has("s")).toBe(false);
+  await w.pass(30);
+  expect(w.notices("unread-end:")).toHaveLength(1);
+  expect(w.message("Second question")).toMatchObject({ held: false, delivery: "sent" });
+  expect(w.sends).toBe(1);
 });
