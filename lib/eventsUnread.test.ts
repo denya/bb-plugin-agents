@@ -632,8 +632,21 @@ for (const how of ["the event", "the pass", "the next message"])
       { action: "retry-front-desk", retryEntry: first },
     ]);
     expect(w.notices("unread-wait:")).toHaveLength(0);
+    // No «will show here by itself» for a reply that cannot come.
+    expect(w.told()).toHaveLength(0);
     expect(w.spawns).toBe(1);
   });
+
+test("a desk gone in the middle of its unread turn gets one Retry, not two", async () => {
+  const w = await unreadDesk("active");
+  await w.idle();
+  startTurn(w.store.require("s").agent.frontDesk, w.entry);
+  w.gone.add("thr_fd");
+  await w.pass(30);
+  expect(w.retryLines().map((e) => e.retryEntry)).toEqual([w.entry]);
+  expect(w.notices("unread-gone:")).toHaveLength(1);
+  expect(w.told()).toHaveLength(0);
+});
 
 test("a desk that died while it could not be read says so once it can, with Retry", async () => {
   const w = await world("front-desk");

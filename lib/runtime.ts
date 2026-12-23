@@ -2672,7 +2672,9 @@ export class Runtime {
       p.status !== "idle" &&
       newestRowAt !== null &&
       Date.now() - newestRowAt >= DESK_START_MS;
-    if (fd.unread && p.kind !== "missing" && p.kind !== "stalled" && !unstarted) return;
+    // The end of the unread turn has its own line with Retry.
+    if (fd.unread && p.kind === "missing") return this.deskGone(slug);
+    if (fd.unread && p.kind !== "stalled" && !unstarted) return;
     this.bb.log.warn(
       `desk watch: ${slug} ${p.kind} after ${p.minutes} min (session ${p.status ?? "none"})`,
     );
@@ -3736,22 +3738,27 @@ export class Runtime {
       else this.rereadDesk(slug, threadId);
     }
     if (failure) u.failure = { error: failure.error, at: nowIso() };
-    if (!h.task) this.checkUnread(slug, threadId, u.since);
-    if (!u.told && Date.now() - Date.parse(u.since) >= UNREAD_TELL_MS) {
-      const title = h.task
-        ? scrub(h.task.title, this.titleOf(slug), this.noteIdOf(slug))
-        : this.store.require(slug).agent.name;
-      await this.append(slug, {
-        kind: "notice",
-        level: "error",
-        text: `${h.task ? `The result of «${title}»` : "The agent's reply"} cannot be read from its thread yet. It will show here by itself once it can be read.`,
-        details: u.error,
-        link: { threadId, title },
-        eventKey: `unread:${threadId}:${u.since}`,
-      });
-      u.told = true;
-    }
+    // The desk's line waits for the lookup: a thread that is gone gets another one.
+    if (h.task) await this.tellUnread(slug, u, h.task);
+    else this.checkUnread(slug, threadId, u.since);
     await h.save();
+  }
+
+  /** The chat hears once that a reply or a result cannot be read yet. The caller saves. */
+  private async tellUnread(slug: string, u: Unread, task: Task | null): Promise<void> {
+    if (u.told || Date.now() - Date.parse(u.since) < UNREAD_TELL_MS) return;
+    const title = task
+      ? scrub(task.title, this.titleOf(slug), this.noteIdOf(slug))
+      : this.store.require(slug).agent.name;
+    await this.append(slug, {
+      kind: "notice",
+      level: "error",
+      text: `${task ? `The result of «${title}»` : "The agent's reply"} cannot be read from its thread yet. It will show here by itself once it can be read.`,
+      details: u.error,
+      link: { threadId: u.threadId, title },
+      eventKey: `unread:${u.threadId}:${u.since}`,
+    });
+    u.told = true;
   }
 
   /** A call of the unread checks: BB may answer it late or never. */
@@ -3837,6 +3844,8 @@ export class Runtime {
     if (!u) return;
     if (status === "gone") return this.deskGone(slug);
     const { agent } = this.store.require(slug);
+    await this.tellUnread(slug, u, null);
+    await this.store.saveAgent(slug);
     const turn = agent.frontDesk.turnEntryId;
     // A message sent meanwhile has a turn of its own: the status is older than it.
     if (turn && u.entry && turn !== u.entry) return;
