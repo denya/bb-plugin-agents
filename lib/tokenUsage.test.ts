@@ -1,5 +1,5 @@
 // AGT-631: a turn's tokens are the growth of its thread's running counter.
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { fakeRuntime, startTurn, userTurn, waitFor } from "./fakes.ts";
 import { type MetricLine, readMetricsText, readStats, statsText } from "./metrics.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
@@ -7,6 +7,8 @@ import { countTurns, type TokenMark, unstarted } from "./tokenUsage.ts";
 import type { EventRowLike } from "./turns.ts";
 import type { Task } from "./types.ts";
 import { runCheck, runPrompt } from "./verify.ts";
+
+afterEach(() => mock.restore());
 
 type Counts = [input: number, read: number, write: number, output: number];
 
@@ -298,6 +300,10 @@ test("a check's turn writes its line before the archive: ended, stopped on a too
     },
   });
   Object.assign(rt.settings, { verifierProvider: "codex", verifierModel: "check-model" });
+  // The checker's waits, shorter.
+  const wait = globalThis.setTimeout;
+  const quick = ((run: () => void, ms = 0) => wait(run, ms / 20)) as typeof setTimeout;
+  spyOn(globalThis, "setTimeout").mockImplementation(quick);
   await runCheck(rt, "Is it fine?", "Agents · result check");
   rows = [...whole.slice(0, 2), { seq: 3, ...tool }];
   expect(await runPrompt(rt, "Is it fine?", "Agents · ban check")).toMatchObject({
@@ -305,9 +311,9 @@ test("a check's turn writes its line before the archive: ended, stopped on a too
   });
   stopped = false;
   rows = whole.slice(0, 2);
-  rt.settings.verifierTimeoutSec = 1;
+  rt.settings.verifierTimeoutSec = 0.1;
   expect(await runPrompt(rt, "Is it fine?", "Agents · ban check")).toMatchObject({
-    outage: "no answer in 1 s",
+    outage: "no answer in 0.1 s",
   });
   await waitFor(() => atArchive.length === 3);
   expect(atArchive).toEqual([1, 2, 3]);
