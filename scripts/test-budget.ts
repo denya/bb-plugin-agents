@@ -285,7 +285,7 @@ import { testPlan } from "./test-area.ts";
 // desk message kept as sent before it goes, a held question bound to its run's sections.
 // AGT-606 (WP5): +3 for the outcome of every message (lib/send.test.ts): a record is whole and
 // final, a run that ends right after a start, a long report with none recorded.
-const TEST_CEILING = 2443;
+const TEST_CEILING = 2446;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

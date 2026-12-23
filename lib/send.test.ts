@@ -4,10 +4,22 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defineCli } from "@get-bb/plugin-sdk";
 import { threadAsk } from "./ask.ts";
+import { type CaseWorld, caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
+import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+import { sha256 } from "./ids.ts";
+import { pushInbox } from "./inbox.ts";
 import { decisionRevision } from "./probeClassify.ts";
-import { cachedProbes, loadProbes, saveProbes, setProbeApproval } from "./probes.ts";
+import {
+  approvedRunEvents,
+  cachedProbes,
+  loadProbes,
+  saveProbes,
+  setProbeApproval,
+  sweepProbes,
+} from "./probes.ts";
 import { dropTitleCache, ownSendProblem, threadSend, trackRoute } from "./route.ts";
 import { bindProbe, saveRoutine, scopeHashOf, settleRun } from "./routines.ts";
 import { Runtime } from "./runtime.ts";
@@ -161,7 +173,8 @@ async function world(sections = true) {
     refuse: (requestId: string) => push("client/turn/rejected", { requestId, reason: "No" }),
     start: () => push("turn/started", {}, `turn_${rows.length}`),
     sweep: () => sweepSends(rt),
-    submit: (key = "one") => submitSend(rt, RUN, { key, file, to: T, events: [] }),
+    submit: (key = "one", events: string[] = [], by = RUN) =>
+      submitSend(rt, by, { key, file, to: T, events }),
     status: (key = "one") => sendStatus(rt, undefined, "s", { key }),
     resolve: (id: string, how: "arrived" | "resend" | "drop") =>
       resolveSend(rt, undefined, "s", id, how, "Looked"),
@@ -534,4 +547,112 @@ test("outcomes: a long report with none recorded fails the run, and its note say
   expect(await eventOutcomesProblem(rt, "s", task)).toContain("could not be checked");
   run.status = "reported";
   expect(await eventOutcomesProblem(rt, "s", task)).toBeNull();
+});
+
+/** A run that the probe itself starts on `n` new inbox items; the brief is what its thread got. */
+async function firedRun(n: number, sections: boolean, name = "item") {
+  const w = await world(sections);
+  const { rt, r } = w;
+  rt.store.require("s").tasks.tasks.length = 0;
+  Object.assign(rt.settings, { defaultWorkerProvider: "first", defaultWorkerModel: "one" });
+  const briefs: string[] = [];
+  rt.sdk.threads.spawn = (async (a: { input: Text[] }) => {
+    briefs.push(a.input.map((i) => i.text ?? "").join("\n"));
+    return { id: "thr_run2" };
+  }) as never;
+  rt.classify = async () => ({
+    text: '{"decision":"run","evidence":[{"id":"m1","rule":1}],"why":"a signal"}',
+    model: "fake",
+    ms: 1,
+  });
+  await bindProbe(rt, "s", {
+    routine: r.id,
+    probe: {
+      trigger: { rules: ["Any signal"], mode: "on", model: "codex/one" },
+      sources: [{ kind: "inbox", name: "signals" }],
+      everyMinutes: 1,
+    },
+  });
+  await setProbeApproval(rt, "s", r.id, true, "all", Date.now());
+  const items = Array.from({ length: n }, (_, i) =>
+    JSON.stringify({
+      key: `${name}-${i + 1}`,
+      text: `Signal ${i + 1}`,
+      chat: "Blue",
+      from: "Alex",
+    }),
+  );
+  await pushInbox(rt.store.root, "signals", items.join("\n"), Date.now());
+  for (let i = 0; i < 6 && !briefs.length; i++) {
+    later(2);
+    await sweepProbes(rt, Date.now());
+  }
+  const task = rt.store.require("s").tasks.tasks[0];
+  if (!task || !briefs[0]) throw new Error("no run");
+  task.state = "running";
+  const block = /<routine-trigger>[\s\S]*<\/routine-trigger>/.exec(briefs[0])?.[0] ?? "";
+  return { ...w, task, brief: briefs[0], block: block.replace(/DATA_\w+/g, "DATA_0") };
+}
+
+/** Ids so long that twenty of them alone pass the limit of a run's data. */
+const LONG = `item-${"x".repeat(90)}`;
+
+test("a run's brief names every message by the id its commands take", async () => {
+  const w = await firedRun(20, true, LONG);
+  const approved = approvedRunEvents(w.rt, "s", w.task) ?? [];
+  expect(approved).toHaveLength(20);
+  const lines = w.block.split("\n");
+  expect(lines.filter((l) => approved.includes(l))).toEqual([...approved]);
+  const [first = "", second = ""] = lines.filter((l) => /^\S+#\S+@\d+$/.test(l));
+  expect((await w.submit("one", [first], "thr_run2")).state).toBe("queued");
+  const none = { events: [second], reason: "Known already." };
+  expect(await recordNone(w.rt, "thr_run2", none)).toEqual({ kind: "none", count: 1 });
+});
+
+test("without sections a run's brief stays as it was", async () => {
+  // The hashes were taken before AGT-606 named the ids: a short batch, and one that is cut.
+  const short = await firedRun(2, false);
+  expect(short.block).toContain("ids: inbox:signals|item-1, inbox:signals|item-2\nclassifier:");
+  expect(sha256(short.block)).toBe(
+    "34a3bc2cd96c5ab9155ab6627c7885c9ecc93b28102b9f6e869a1c7ff1cf118b",
+  );
+  const long = await firedRun(20, false, LONG);
+  expect(long.block).toContain("(cut)");
+  expect(sha256(long.block)).toBe(
+    "f23916a6c144ee5574f55b57f0bb7fefa48e01ca8509b59e4bda57d52298e292",
+  );
+});
+
+test("the older commands refuse a routine with sections and store nothing", async () => {
+  const w = await caseWorld();
+  clean.push(async () => w.rt.dispose());
+  Object.assign(w.rt.settings, { defaultWorkerProvider: "first", defaultWorkerModel: "one" });
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(w.rt, (s) => s) });
+  const run = (args: string[], threadId?: string) =>
+    cli.run(["routine", ...args], {
+      signal: new AbortController().signal,
+      ...(threadId ? { threadId } : {}),
+    } as never);
+  w.add("thr_root");
+  await w.save(["thr_root"]);
+  w.threads.get("thr_root")!.archivedAt = 1;
+  const [routine] = w.store.require("s").routines.routines;
+  if (!routine) throw new Error("no routine");
+  routine.sendSections = [{ section: "sec" }] as never;
+  routine.scopeHash = scopeHashOf(routine);
+  const all = (x: CaseWorld) => JSON.stringify([x.journal((j) => j), routine, x.spawns, x.sends]);
+  const before = all(w);
+  const open = ["case-open", "s", "case-0001", "--title", TITLE, "--username", HANDLE];
+  for (const [args, by] of [
+    [["case-step", "--file", "/nowhere.json"], "thr_run"],
+    [["case-thread", "case-0001", "--source", "1", "--event", "10|1"], "thr_run"],
+    [open, "thr_run"],
+    // From the terminal the routine is the one whose updates wait.
+    [open, undefined],
+  ] as const) {
+    const r = await run([...args], by);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toMatch(/`bb agents thread-send`.*`bb agents event-outcome`/);
+  }
+  expect(all(w)).toBe(before);
 });

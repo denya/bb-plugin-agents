@@ -39,6 +39,7 @@ import {
 import { quietThread } from "./notifyLevel.ts";
 import { workerModelOf } from "./ops.ts";
 import { spawnModeFor } from "./permission.ts";
+import { refuseOlderWay } from "./routines.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 
 /** A created thread with no answer from BB shows up in a search well within this time. */
@@ -85,6 +86,7 @@ export async function openCase(
 ): Promise<Opened> {
   const root = rt.store.root;
   const { key, c, from } = readCase(rt, slug, a.caseKey);
+  refuseOlderWay(rt, slug, from.routine);
   if (!c.pending.length) throw new Error("Nothing waits in this case.");
   await nameClient(rt, c, a.username);
   const title = a.title.trim();

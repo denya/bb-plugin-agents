@@ -80,6 +80,7 @@ import {
   findRoutine,
   pluginThread,
   RoutineCliError,
+  refuseOlderWay,
   routineRows,
   updateRoutine,
 } from "./routines.ts";
@@ -498,9 +499,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     if (threadId && pluginThread(rt, threadId) && threadAgent(rt, threadId).agent !== slug)
       throw new PluginCliError("These cases belong to another agent.", { code: "forbidden" });
   };
+  const refuseSender = (threadId: string | undefined) => {
+    const w = workerTaskOf(rt, threadId);
+    refuseOlderWay(rt, w?.slug, w?.task.routine?.id);
+  };
   // In the agent's queue, like a handover: neither changes the case under the other.
   const ownCase = <T>(threadId: string | undefined, slug: string, fn: () => Promise<T>) => {
     ownCasesOnly(threadId, slug);
+    refuseSender(threadId);
     return rt.store.run(slug, fn).catch((err) => {
       throw new PluginCliError(errMessage(err), { code: "refused" });
     });
@@ -1999,6 +2005,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           throw new PluginCliError("A case worker or its bound thread is required.", {
             code: "forbidden",
           });
+        refuseSender(ctx.threadId);
         const data = JSON.parse(
           await readCliFile(rt, ctx.threadId, options.file, SPEC_FILE_MAX_BYTES, { scoped: true }),
         );
@@ -2196,6 +2203,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           throw new PluginCliError("Only the running routine worker may open a case thread.", {
             code: "forbidden",
           });
+        refuseSender(ctx.threadId);
         if (!Number.isSafeInteger(source) || source < 1)
           throw new PluginCliError("Choose a positive source number.", { code: "usage" });
         const opened = await rt.store.run(found.slug, () =>

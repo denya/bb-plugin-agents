@@ -104,11 +104,14 @@ import {
   adoptLateStart,
   findRoutine,
   fireRoutine,
+  MAX_TRIGGER_DATA,
   pluginThread,
   RoutineCliError,
+  usesThreadSend,
 } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
+import { cut } from "./seed.ts";
 import type { AgentRecord } from "./store.ts";
 import {
   loadTgLive,
@@ -2984,10 +2987,12 @@ async function checkProbeOnce(
       fence.close,
     );
   }
-  const payload = [
+  const batch = [
     "The decision maker approved this batch of new incoming messages. Read only the listed IDs through the archive, MCP or gws. Newer messages wait for another decision:",
     chatList(p, toFire, mergeMarks(cursorAfter, liveUpTo), true, !!r.action.caseThreads) ||
       "- none listed",
+  ];
+  const context = [
     ...(hasLive
       ? [
           "Some messages are newer than the archive snapshot: read those chats through Telegram MCP.",
@@ -3002,7 +3007,16 @@ async function checkProbeOnce(
         ]
       : []),
     ...quietLines(recentUserTasks(rt.store.require(slug).tasks.tasks, now)),
-  ].join("\n");
+  ];
+  // AGT-606: a run that sends by itself names its messages, so each id is there, whole.
+  const payload = usesThreadSend(r)
+    ? [
+        ...batch,
+        "Event ids of these messages for `--event`, one per line:",
+        ...toFire.map(queueKey),
+        cut(context.join("\n"), MAX_TRIGGER_DATA),
+      ].join("\n")
+    : [...batch, ...context].join("\n");
   if (p.lost?.length) {
     const late = await lateStart(rt, slug, p);
     if (!active()) return stoppedCheck;
