@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileIcon, keepCopy, MAX_KEPT_BYTES, mayCopy, orderedArtifacts } from "./artifacts.ts";
 import { type HouseStar, houseStars } from "./houseStars.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
-import type { Runtime } from "./runtime.ts";
+import { isSandbox, type Runtime } from "./runtime.ts";
 import { starRows } from "./stars.ts";
 import { type Note, type NoteKind, notesLimitOf } from "./types.ts";
 
@@ -106,8 +106,9 @@ export function allStars(
     throw new Error("The list of saved items is for the Agents page only.");
   const agents = rt.store.slugs().flatMap((slug) => {
     const rec = rt.store.require(slug);
-    // An agent with nothing starred needs no read of its chat.
-    if (rec.agent.archivedAt || !rec.starred.items.length) return [];
+    // An agent with nothing starred needs no read of its chat; a test agent is left out,
+    // as in the work list.
+    if (rec.agent.archivedAt || isSandbox(slug, rec) || !rec.starred.items.length) return [];
     return [
       {
         slug,

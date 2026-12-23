@@ -31,7 +31,9 @@ test("the newest star comes first whichever agent holds it; archived agents are 
 test("the page alone reads every live agent's stars", async () => {
   const { rt } = await fakeRuntime({});
   await rt.store.create({ ...newAgentJson({ slug: "z", name: "Z" }), archivedAt: at(1) }, "");
-  for (const slug of ["s", "z"]) {
+  // A test agent is left out, as in the work list.
+  await rt.store.create({ ...newAgentJson({ slug: "sandbox-x", name: "X" }) }, "");
+  for (const slug of ["s", "z", "sandbox-x"]) {
     const e = await rt.store.append(slug, {
       kind: "task",
       task: "t_1",

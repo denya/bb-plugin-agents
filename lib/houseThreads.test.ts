@@ -128,7 +128,9 @@ test("the page alone reads the list, with one batched lookup of the threads", as
   });
   await rt.store.create({ ...newAgentJson({ slug: "t", name: "T" }) }, "");
   const bound = (agent: string) => ({ agent, by: "user" as const, at: at(1) });
-  rt.store.bindings.threads = { thr_1: bound("s"), thr_2: bound("t") };
+  // A test agent is left out, as in the work list.
+  await rt.store.create({ ...newAgentJson({ slug: "sandbox-x", name: "X" }) }, "");
+  rt.store.bindings.threads = { thr_1: bound("s"), thr_2: bound("t"), thr_9: bound("sandbox-x") };
   rt.store.require("s").routes.routes.push(
     {
       threadId: "thr_2",

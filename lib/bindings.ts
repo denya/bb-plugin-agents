@@ -7,7 +7,7 @@ import { type HouseThreadRow, houseThreads } from "./houseThreads.ts";
 import { sha256 } from "./ids.ts";
 import { forgetRoute, isRoutedOpen } from "./route.ts";
 import { internalThreadIds } from "./routines.ts";
-import type { Runtime } from "./runtime.ts";
+import { isSandbox, type Runtime } from "./runtime.ts";
 import { type ThreadHead, threadHead, threadTasks } from "./threadHead.ts";
 import type { AgentJson, ChoiceView, Task, ThreadBinding } from "./types.ts";
 import { waitingOfAgent } from "./waiting.ts";
@@ -634,7 +634,8 @@ export async function listAllThreads(
   if (caller.kind !== "client") throw new Error("The list of threads is for the Agents page only.");
   const agents = rt.store.slugs().flatMap((slug) => {
     const rec = rt.store.require(slug);
-    if (rec.agent.archivedAt) return [];
+    // A test agent is left out, as in the work list.
+    if (rec.agent.archivedAt || isSandbox(slug, rec)) return [];
     return [
       {
         slug,
