@@ -20,7 +20,7 @@ import { sha256 } from "./ids.ts";
 import { workerTaskOf } from "./progress.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { resolveModel } from "./tasks.ts";
-import { dataFence, runPrompt } from "./verify.ts";
+import { dataFence, runPrompt, within } from "./verify.ts";
 
 const TEXT_TIMEOUT_SEC = 120;
 const MAX_TIMEOUT_SEC = 600;
@@ -83,21 +83,6 @@ function promptOf(input: CheckInput, pages: number, opens: boolean): string {
     fence.close,
     'Answer with this JSON and nothing else: {"status":"complete" or "insufficient","result":"your full answer","missing":["what is missing"]}. "complete": you read everything supplied and could carry out the instruction; differences or errors you found are a result, so name them in "result" and leave "missing" empty. "insufficient": the material is not enough; name what is missing in "missing" and put what you did find in "result".',
   ].join("\n");
-}
-
-/** `call`, or null once `until` has passed. A call left behind ends by its own limits. */
-async function within<T>(call: Promise<T>, until: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      call,
-      new Promise<null>((r) => {
-        timer = setTimeout(() => r(null), Math.max(0, until - Date.now()));
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export async function independentCheck(

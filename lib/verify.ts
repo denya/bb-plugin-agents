@@ -119,6 +119,21 @@ export type Gate =
 let checksInUse = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** `call`, or null once `until` has passed. A call left behind ends by its own limits. */
+export async function within<T>(call: Promise<T>, until: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call,
+      new Promise<null>((r) => {
+        timer = setTimeout(() => r(null), Math.max(0, until - Date.now()));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Verifier threads this plugin started, never a send target. */
 export const verifierThreads = new Set<string>();
 
@@ -205,19 +220,27 @@ export async function runPrompt(
   const timeoutSec = pick?.timeoutSec ?? s.verifierTimeoutSec;
   const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
-  let ended: readonly EventRowLike[] | null = null;
+  /** The newest rows read that hold a usage report, and whether the turn ended in the newest read. */
+  let seen: readonly EventRowLike[] = [];
+  let ended = false;
+  const keep = (rows: readonly EventRowLike[]) => {
+    if (!seen.length || rows.some((r) => r.type === "thread/tokenUsage/updated")) seen = rows;
+    ended = rows.some((r) => r.type === "turn/completed");
+  };
   /**
    * AGT-631: the check's one line, however it ended. A stopped turn's report may come
-   * a moment after the stop; the newest one BB has counts, with the turn's end or not.
+   * a moment after the stop; without a newer one, what the polling saw counts.
    */
   const count = async (id: string) => {
-    let rows = ended;
     for (let read = 0; !ended && read < 3; read++) {
       if (read) await sleep(300);
-      rows = await rt.listEvents(id, 0, [...TURN_EVENT_TYPES], 2_000).catch(() => rows);
-      if (rows?.some((r) => r.type === "turn/completed")) break;
+      const rows = await within(
+        rt.listEvents(id, 0, [...TURN_EVENT_TYPES], 2_000),
+        Date.now() + 2_000,
+      ).catch(() => null);
+      if (rows) keep(rows);
     }
-    const { turns, open } = countTurns(rows ?? [], unstarted(id));
+    const { turns, open } = countTurns(seen, unstarted(id));
     await rt.turnMetric(null, {
       kind: "check-turn",
       check: title.replace(/^Agents · /, ""),
@@ -244,6 +267,10 @@ export async function runPrompt(
   let threadId: string | null = null;
   let requested = false;
   let unsure = false;
+  let stopping: Promise<unknown> | null = null;
+  const stop = (id: string) => {
+    stopping = within(rt.sdk.threads.stop({ threadId: id }), Date.now() + 5_000).catch(() => null);
+  };
   const copies: string[] = [];
   try {
     // After a reload the ids are set only once something needed them.
@@ -301,24 +328,23 @@ export async function runPrompt(
     verifierThreads.add(thread.id);
     while (Date.now() < deadline) {
       await sleep(700);
-      const rows = (await rt.listEvents(
-        thread.id,
-        0,
-        [...TURN_EVENT_TYPES, "item/started"],
-        2_000,
-      )) as EventRowLike[];
+      const rows = await within(
+        rt.listEvents(thread.id, 0, [...TURN_EVENT_TYPES, "item/started"], 2_000),
+        deadline + 2_000,
+      );
+      if (!rows) break;
+      keep(rows);
       // B-194 (Security's audit H9): a check only reads its prompt. One that ran
       // a command, edited a file or called a tool is not trusted.
       // A check with pages may open its own copies of them, and nothing else.
       const pages = images.length ? attachedPages(rows, thread.id) : undefined;
       const tool = usedTool(rows, pages);
       if (tool) {
-        await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+        stop(thread.id);
         return { tool, model, ms: ms() };
       }
       const done = reduceTurns(rows)[0];
       if (!done) continue;
-      ended = rows;
       if (done.status === "completed")
         return {
           text: done.text,
@@ -334,7 +360,7 @@ export async function runPrompt(
         ms: ms(),
       };
     }
-    await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+    stop(thread.id);
     return {
       outage: `no answer in ${timeoutSec} s`,
       model,
@@ -359,12 +385,13 @@ export async function runPrompt(
     checksInUse -= 1;
     if (threadId) {
       const id = threadId;
-      // Before the thread is archived, and never for long: the check's answer waits for it.
-      await Promise.race([count(id).catch(() => undefined), sleep(5_000)]);
-      void rt.sdk.threads
-        .archive({ threadId: id })
-        .catch(() => undefined)
-        .finally(() => verifierThreads.delete(id));
+      // The check's answer waits for none of it.
+      void (async () => {
+        await stopping;
+        await count(id).catch(() => undefined);
+        await rt.sdk.threads.archive({ threadId: id }).catch(() => undefined);
+        verifierThreads.delete(id);
+      })();
     }
     // A start nobody can confirm may still need them: the recovery by ticket removes those.
     if (copies.length && !unsure) await dropCopies(copies, rt.personalProjectId, threadId);

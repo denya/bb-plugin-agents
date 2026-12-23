@@ -170,52 +170,92 @@ test("a new provider thread and a restart count from zero; a repeated report add
   expect(again).toMatchObject([{ turnId: "c", usage: used([100, 900, 0, 20]), covers: [] }]);
 });
 
-test("a thread nobody counted: the retained report is the baseline, else the line is partial", async () => {
-  const old = turn(0, "a", [report(inside, [9000, 800_000, 0, 700], [100, 2000, 0, 40])]);
+test("a thread nobody counted: no read of its own holds the result, and the line is partial", async () => {
   const next = turn(10, "b", [report(inside, [9300, 806_000, 0, 790], [100, 3000, 0, 30])]);
-  for (const kept of [true, false]) {
-    const events = kept ? [...old, ...next] : pruned([...old, ...next]);
-    const { rt, store, root } = await fakeRuntime(listing(events));
-    addWorker(rt, store, { eventCursor: 4 });
-    await rt.processThread("s", "thr_w");
-    const lines = await journal(root);
-    expect(lines).toMatchObject([used(kept ? [300, 6000, 0, 90] : [100, 3000, 0, 30])]);
-    expect(lines[0].partial).toBe(kept ? undefined : true);
-    const text = tokenStatsText(
-      tokenStats(await readMetricsText(root), "agent", new Map(), Date.now(), 1),
-    );
-    expect(text.includes("1 lines partial")).toBe(!kept);
-    expect(statsText(await readStats(root, 1)).includes("only in part: 1.")).toBe(!kept);
+  let reads = 0;
+  // Only the delivery's own read answers.
+  const list = async () => (reads++ ? new Promise<never>(() => {}) : next);
+  const { rt, store, root } = await fakeRuntime({ events: { list } });
+  addWorker(rt, store, { eventCursor: 4 });
+  await rt.processThread("s", "thr_w");
+  expect(reads).toBe(1);
+  expect(store.require("s").tasks.tasks.at(-1)?.eventCursor).toBe(14);
+  expect(await journal(root)).toMatchObject([{ ...used([100, 3000, 0, 30]), partial: true }]);
+  const text = tokenStatsText(
+    tokenStats(await readMetricsText(root), "agent", new Map(), Date.now(), 1),
+  );
+  expect(text).toContain("1 lines partial");
+  expect(statsText(await readStats(root, 1))).toContain("only in part: 1.");
+});
+
+test("a stop between the journal and the state's save doubles nothing and loses nothing", async () => {
+  const one = (total: number, last: number, thread = "p1") =>
+    report(inside, [total, 0, 0, 0], [last, 0, 0, 0], thread);
+  const a = turn(10, "a", [one(140, 40)]);
+  for (const [b, line, sum] of [
+    [one(170, 30), { input: 70, turns: 2, covers: ["a"] }, 70],
+    // The provider started again, or gave a new thread: turn A is in A's line only.
+    [one(30, 30), { input: 30, partial: true }, 70],
+    [one(200, 30, "p2"), { input: 200, partial: true }, 240],
+  ] as const) {
+    let journalRoot: string | null = null;
+    // Twice from the state of before turn A: read alone, then with B.
+    for (const rows of [a, pruned([...a, ...turn(20, "b", [b])])]) {
+      const w = await fakeRuntime(listing(rows));
+      if (journalRoot) Object.assign(w.store, { root: journalRoot });
+      journalRoot ??= w.root;
+      const tokenMark = { ...at([100, 0, 0, 0]), threadId: "thr_w" };
+      addWorker(w.rt, w.store, { eventCursor: 5, tokenMark });
+      await w.rt.processThread("s", "thr_w");
+    }
+    const lines = await journal(journalRoot as unknown as string);
+    expect(lines).toMatchObject([
+      { turnId: "a", input: 40 },
+      { turnId: "b", ...line },
+    ]);
+    expect("covers" in lines[1]).toBe("covers" in line);
+    const text = lines.map((l) => JSON.stringify(l)).join("\n");
+    expect(tokenStats(`${text}\n${text}`, "agent", new Map(), Date.now(), 1).rows).toMatchObject([
+      { input: sum, runs: 2, measured: 2 },
+    ]);
   }
 });
 
-test("a stop between the journal and the state's save doubles nothing", async () => {
-  const a = turn(0, "a", [report(inside, [40, 0, 0, 0], [40, 0, 0, 0])]);
-  const b = turn(10, "b", [report(inside, [70, 0, 0, 0], [30, 0, 0, 0])]);
-  let events = a;
-  const { root } = await (async () => {
-    const w = await fakeRuntime(listing(() => events));
-    addWorker(w.rt, w.store, {});
-    await w.rt.processThread("s", "thr_w");
-    return w;
-  })();
-  // The state of before turn A, with its line written: read alone, then with B.
-  for (const rows of [a, pruned([...a, ...b])]) {
-    events = rows;
-    const w = await fakeRuntime(listing(() => events));
-    Object.assign(w.store, { root });
-    addWorker(w.rt, w.store, {});
-    await w.rt.processThread("s", "thr_w");
+test("a turn whose report was gone stays pending until the counter grows", async () => {
+  const asked = (seq: number, model: string) => ({
+    seq,
+    type: "client/turn/requested",
+    scope: { kind: "thread" },
+    data: { target: { kind: "new-turn" }, input: [], execution: { model } },
+  });
+  const a = [asked(10, "m1"), ...turn(10, "a", [])];
+  for (const [total, line] of [
+    [170, { input: 70, turns: 2, covers: ["a"] }],
+    [30, { input: 30, partial: true }],
+  ] as const) {
+    const b = [
+      asked(20, "m2"),
+      ...turn(20, "b", [report(inside, [total, 0, 0, 0], [30, 0, 0, 0])]),
+    ];
+    // A ended, B runs and has not reported.
+    const events = [...a, ...b.slice(0, 2)];
+    const { rt, store, root } = await fakeRuntime(listing(events));
+    const tokenMark = { ...at([100, 0, 0, 0]), threadId: "thr_w" };
+    addWorker(rt, store, { eventCursor: 5, tokenMark });
+    await rt.processThread("s", "thr_w");
+    expect(store.require("s").tasks.tasks.at(-1)?.tokenMark).toMatchObject({
+      turn: "a",
+      pending: ["a"],
+    });
+    events.push(...b.slice(2));
+    await rt.processThread("s", "thr_w");
+    const lines = await journal(root);
+    expect(lines).toMatchObject([
+      { turnId: "a", model: "m1", usage: "none" },
+      { turnId: "b", model: "m2", ...line },
+    ]);
+    expect("covers" in lines[1]).toBe("covers" in line);
   }
-  expect(await journal(root)).toMatchObject([
-    { turnId: "a", input: 40 },
-    { turnId: "b", input: 70, turns: 2, covers: ["a"] },
-  ]);
-  const text = await readMetricsText(root);
-  const twice = `${text}\n${text}`;
-  expect(tokenStats(twice, "agent", new Map(), Date.now(), 1).rows).toMatchObject([
-    { input: 70, runs: 2, measured: 2 },
-  ]);
 });
 
 test("the desk keeps the counter between reads and names the provider and model", async () => {
@@ -274,6 +314,13 @@ test("a worker's line names its provider and the model of the turn", async () =>
   ]);
 });
 
+/** The checker's waits, shorter. */
+function quickWaits() {
+  const wait = globalThis.setTimeout;
+  const quick = ((run: () => void, ms = 0) => wait(run, ms / 20)) as typeof setTimeout;
+  spyOn(globalThis, "setTimeout").mockImplementation(quick);
+}
+
 test("a check's turn writes its line before the archive: ended, stopped on a tool, timed out", async () => {
   const row = report(inside, [30, 300, 0, 9], [20, 200, 0, 8]);
   const whole = turn(0, "a", [row]);
@@ -300,15 +347,13 @@ test("a check's turn writes its line before the archive: ended, stopped on a too
     },
   });
   Object.assign(rt.settings, { verifierProvider: "codex", verifierModel: "check-model" });
-  // The checker's waits, shorter.
-  const wait = globalThis.setTimeout;
-  const quick = ((run: () => void, ms = 0) => wait(run, ms / 20)) as typeof setTimeout;
-  spyOn(globalThis, "setTimeout").mockImplementation(quick);
+  quickWaits();
   await runCheck(rt, "Is it fine?", "Agents · result check");
   rows = [...whole.slice(0, 2), { seq: 3, ...tool }];
   expect(await runPrompt(rt, "Is it fine?", "Agents · ban check")).toMatchObject({
     tool: "commandExecution",
   });
+  await waitFor(() => atArchive.length === 2);
   stopped = false;
   rows = whole.slice(0, 2);
   rt.settings.verifierTimeoutSec = 0.1;
@@ -324,6 +369,62 @@ test("a check's turn writes its line before the archive: ended, stopped on a too
       ...used([30, 300, 0, 9]),
     })),
   );
+});
+
+test("a stopped check counts what the polling saw, and its answer waits for nothing", async () => {
+  quickWaits();
+  const never = () => new Promise<never>(() => {});
+  const scope = { kind: "turn", turnId: "a" };
+  const open = turn(0, "a", [report(inside, [140, 0, 0, 0], [40, 0, 0, 0])]).slice(0, 2);
+  const tool = { type: "item/started", scope, data: { item: { type: "commandExecution" } } };
+  const bare = [...open.slice(0, 1), { seq: 3, ...tool }];
+  const cases = [
+    { stop: async () => ({}), reread: () => Promise.reject(new Error("gone")) },
+    { stop: async () => ({}), reread: never },
+    { stop: never, reread: async () => bare },
+  ];
+  await Promise.all(
+    cases.map(async ({ stop, reread }, i) => {
+      let polls = 0;
+      let archived = 0;
+      const { rt, root } = await fakeRuntime({
+        spawn: async () => ({ id: `thr_s${i}` }),
+        stop,
+        archive: async () => {
+          archived = (await journal(root)).length;
+          return {};
+        },
+        // Seen once; the next read finds the tool and no report, then the check is stopped.
+        events: { list: async () => [open, bare][polls++] ?? reread() },
+      });
+      Object.assign(rt.settings, { verifierProvider: "codex", verifierModel: "m" });
+      rt.settings.verifierConcurrency = 3;
+      expect(await runPrompt(rt, "Is it fine?", "Agents · ban check")).toMatchObject({
+        tool: "commandExecution",
+      });
+      expect(await journal(root)).toEqual([]);
+      await waitFor(() => archived > 0);
+      expect(await journal(root)).toMatchObject([{ threadId: `thr_s${i}`, input: 140 }]);
+    }),
+  );
+});
+
+test("a covering line outside the window hides no line inside it", () => {
+  const now = Date.parse("2026-12-23T12:00:00Z");
+  const line = (at: string, turnId: string, more: object) =>
+    JSON.stringify({
+      ...{ at, slug: "s", kind: "worker-turn", threadId: "t", turnId, ...used([40, 0, 0, 0]) },
+      ...more,
+    });
+  const a = line("2026-12-23T11:00:00Z", "a", {});
+  for (const [at, input] of [
+    ["2026-12-23T11:30:00Z", 70],
+    ["2026-12-23T13:00:00Z", 40],
+    ["2026-12-21T11:00:00Z", 40],
+  ] as const) {
+    const text = `${a}\n${line(at, "b", { input: 70, covers: ["a"] })}`;
+    expect(tokenStats(text, "agent", new Map(), now, 1).rows).toMatchObject([{ input }]);
+  }
 });
 
 test("token stats read old and new lines together", () => {

@@ -481,8 +481,9 @@ their deadline.
 
 `bb agents stats --by agent|circle|model` sums the tokens of whole turns. `input` is input
 outside the provider's cache. Checks have a row of their own. One line may hold several
-turns, when BB had only the last one's report (`turns`, `covers`). A line known to miss a part
-of its turn is `partial`, and the stats say how many there are. Lines written before turns were
+turns, when BB had only the last one's report (`turns`, `covers`); it takes the model and origin
+of its last turn. A line known to miss a part of its turn is `partial`, and the stats say how
+many there are. Lines written before turns were
 counted whole have no provider or model and may hold only a part of the turn too.
 
 Known limits: when a provider's process starts again and its counter passes every old value

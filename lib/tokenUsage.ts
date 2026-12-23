@@ -29,6 +29,8 @@ export interface TokenMark {
   session: string | null;
   /** The thread's counter then; null when it is not known. */
   total: TurnUsage | null;
+  /** Turns up to here that nobody could measure: the counter's next growth holds them. */
+  pending: string[];
 }
 
 export interface CountedTurn {
@@ -36,7 +38,7 @@ export interface CountedTurn {
   seq: number;
   /** Null: BB has no report. */
   usage: TurnUsage | null;
-  /** Earlier turns inside `usage`: their own reports were gone when it was read. */
+  /** Earlier turns inside `usage`, itself a growth: their reports were gone when it was read. */
   covers: string[];
   /** `usage` is known to miss a part. */
   partial: boolean;
@@ -51,12 +53,19 @@ const each = (f: (key: (typeof KEYS)[number]) => number): TurnUsage => ({
 });
 const add = (a: TurnUsage | null, b: TurnUsage): TurnUsage => each((k) => (a?.[k] ?? 0) + b[k]);
 
-/** The mark of a thread that has not run a turn yet. */
-export const unstarted = (threadId: string): TokenMark => ({
+/** The mark of a thread whose turns before `seq` nobody counted: its counter is not known. */
+export const uncounted = (threadId: string, seq: number): TokenMark => ({
   threadId,
   turn: null,
-  seq: 0,
+  seq,
   session: null,
+  total: null,
+  pending: [],
+});
+
+/** The mark of a thread that has not run a turn yet. */
+export const unstarted = (threadId: string): TokenMark => ({
+  ...uncounted(threadId, 0),
   total: each(() => 0),
 });
 
@@ -104,23 +113,6 @@ const turnOf = (row: EventRowLike) =>
 const rootStart = (row: EventRowLike) =>
   row.type === "turn/started" && (rec(row.data).parentToolCallId ?? null) === null;
 
-/** The mark at `cursor` from a report BB still has, for a thread nobody counted so far. */
-export function retainedMark(
-  rows: readonly EventRowLike[],
-  threadId: string,
-  cursor: number,
-): TokenMark {
-  const mark: TokenMark = { threadId, turn: null, seq: cursor, session: null, total: null };
-  const roots = new Set(rows.filter(rootStart).map(turnOf));
-  for (const row of rows) {
-    if (row.type !== "thread/tokenUsage/updated" || row.seq > cursor) continue;
-    if (!roots.has(turnOf(row))) continue;
-    const { session, total } = report(row.data);
-    if (total) Object.assign(mark, { session, total });
-  }
-  return mark;
-}
-
 /**
  * The turns in `rows` (ascending) that `from` has not counted yet, and the mark after
  * them. `open`: what BB reports so far of a turn that has not ended.
@@ -132,11 +124,11 @@ export function countTurns(
   let mark = from;
   let { session, total } = from;
   let turns: CountedTurn[] = [];
-  /** Started and not yet measured: the next growth of the counter holds them. */
-  let waiting: string[] = [];
+  /** Started and not yet measured. */
+  let waiting = [...from.pending];
   let current: { id: string; repeated: TurnUsage | null } | null = null;
   let used: TurnUsage | null = null;
-  let covering = false;
+  let covers: string[] = [];
   let partial = false;
 
   const read = (data: unknown) => {
@@ -149,7 +141,10 @@ export function countTurns(
     const now = next.total;
     const before = total;
     const last = next.last ?? each(() => 0);
+    const others = waiting.filter((id) => id !== current?.id);
+    waiting = [];
     let grown = now;
+    let growing = false;
     if (!before) {
       // Turns nobody counted ran before: only `last` is surely this turn's.
       grown = last;
@@ -162,20 +157,24 @@ export function countTurns(
         // does repeat it when a turn opens, and such a turn may end there: only a counter
         // that holds nothing but its last report can be a new one. Judged at the turn's end.
         if (current && !used && KEYS.every((k) => now[k] === last[k])) current.repeated = now;
-        grown = growth;
-      } else if (same && KEYS.every((k) => growth[k] >= Math.max(0, last[k]))) grown = growth;
-      // Another provider thread, or its process started again: it counted from zero.
-      // What unmeasured turns used before that is lost.
-      else if (waiting.length > 1) partial = true;
-      covering = true;
+        growing = true;
+      } else growing = same && KEYS.every((k) => growth[k] >= Math.max(0, last[k]));
+      if (growing) grown = growth;
     }
+    // Only a growth holds the turns before it. Another provider thread, or a process that
+    // started again, counted from zero: what unmeasured turns used is lost.
+    if (growing) covers.push(...others);
+    else if (others.length) partial = true;
     used = add(used, grown);
     ({ session } = next);
     total = now;
   };
   const counted = (id: string, seq: number): CountedTurn => {
-    if (current?.repeated && used && KEYS.every((k) => used?.[k] === 0)) used = current.repeated;
-    const covers = covering ? [...new Set(waiting)].filter((x) => x !== id) : [];
+    if (current?.repeated && used && KEYS.every((k) => used?.[k] === 0)) {
+      used = current.repeated;
+      if (covers.length) partial = true;
+      covers = [];
+    }
     return { turnId: id, seq, usage: used, covers, partial };
   };
 
@@ -186,7 +185,7 @@ export function countTurns(
     if (rootStart(row)) {
       current = { id, repeated: null };
       // A turn that runs again under its id has its line already.
-      if (id !== mark.turn) waiting.push(id);
+      if (id !== mark.turn && !waiting.includes(id)) waiting.push(id);
     } else if (current?.id !== id) continue;
     else if (row.type === "thread/tokenUsage/updated") read(row.data);
     else if (row.type === "turn/completed") {
@@ -195,10 +194,11 @@ export function countTurns(
         const turn = counted(id, row.seq);
         turns = turns.filter((t) => !turn.covers.includes(t.turnId));
         turns.push(turn);
-        mark = { threadId: from.threadId, turn: id, seq: row.seq, session, total };
+        // Unmeasured turns, this one too, stay pending until a report comes.
         if (used) waiting = [];
+        mark = { ...from, turn: id, seq: row.seq, session, total, pending: [...waiting] };
         used = null;
-        covering = false;
+        covers = [];
         partial = false;
       }
       current = null;

@@ -243,7 +243,7 @@ import {
 } from "./taskLife.ts";
 import { taskWords, workerText } from "./threadMessage.ts";
 import { Timers } from "./timers.ts";
-import { countTurns, retainedMark, unstarted } from "./tokenUsage.ts";
+import { countTurns, uncounted, unstarted } from "./tokenUsage.ts";
 import { runOf, runText } from "./turnRun.ts";
 import {
   BACKGROUND_EVENT_TYPES,
@@ -3465,16 +3465,8 @@ export class Runtime {
     if (!outcomes.length || (!task && !own)) return;
     let from = own && holder.tokenMark?.threadId === threadId ? holder.tokenMark : null;
     if (!from && own && cursor === 0) from = unstarted(threadId);
-    from ??= retainedMark(
-      await this.listEvents(
-        threadId,
-        0,
-        ["turn/started", "thread/tokenUsage/updated"],
-        Number.POSITIVE_INFINITY,
-      ).catch(() => []),
-      threadId,
-      cursor,
-    );
+    // No read of its own: the delivery would wait for it.
+    from ??= uncounted(threadId, cursor);
     const { turns, mark } = countTurns(rows, from);
     const circle = agent.sectionId ?? null;
     for (const turn of turns) {

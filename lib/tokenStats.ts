@@ -27,7 +27,7 @@ export function tokenStats(
   const groups = new Map<string | null, TokenGroup>();
   const since = now - days * 86_400_000;
   let broken = 0;
-  const repeats = turnRepeats(lines);
+  const repeats = turnRepeats(lines, since, now);
   for (const raw of lines.split("\n")) {
     if (!raw.trim()) continue;
     let line: MetricLine | null;

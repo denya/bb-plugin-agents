@@ -298,7 +298,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-631: +10: a turn's tokens per provider shape, restarts and repeats, an uncounted start, a stop
 // before the state's save, the desk's, a worker's and a check's lines, old and new lines
 // (lib/tokenUsage.test.ts, 9 with the one from lib/turns.test.ts), a held worker (lib/eventsUnread.test.ts).
-const TEST_CEILING = 2487;
+// AGT-631 (review): +3: an unmeasured turn kept pending, a stopped check that cannot be read again,
+// a covering line outside the window (lib/tokenUsage.test.ts).
+const TEST_CEILING = 2490;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

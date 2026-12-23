@@ -259,14 +259,25 @@ const turnKey = (threadId: unknown, turnId: unknown) => `${threadId ?? ""}/${tur
 
 /**
  * AGT-631: whether a turn's tokens are in the journal already: its line came twice
- * (a stop between the append and the state's save), or a later line covers it.
+ * (a stop between the append and the state's save), or a later line of the same window
+ * covers it.
  */
-export function turnRepeats(text: string): (line: MetricLine) => boolean {
+export function turnRepeats(
+  text: string,
+  since: number,
+  until = Number.POSITIVE_INFINITY,
+): (line: MetricLine) => boolean {
   const known = new Set<string>();
   for (const raw of text.split("\n")) {
     if (!raw.includes('"covers"')) continue;
     try {
-      const line = JSON.parse(raw) as { threadId?: unknown; covers?: unknown } | null;
+      const line = JSON.parse(raw) as {
+        at: string;
+        threadId?: unknown;
+        covers?: unknown;
+      } | null;
+      const at = Date.parse(line?.at ?? "");
+      if (!(at >= since && at <= until)) continue;
       if (typeof line?.threadId === "string" && Array.isArray(line.covers))
         for (const id of line.covers) known.add(turnKey(line.threadId, id));
     } catch {
@@ -508,7 +519,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
   let ctxSum = 0;
   const led = new Map<string, number>();
   const seenWorks = new Set<string>();
-  const repeats = turnRepeats(text);
+  const repeats = turnRepeats(text, since);
   const countRoot = (root: unknown) => {
     if (typeof root !== "string" || root.startsWith("x_")) s.perMessage.rootless += 1;
     else led.set(root, (led.get(root) ?? 0) + 1);
