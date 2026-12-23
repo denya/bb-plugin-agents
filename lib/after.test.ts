@@ -67,7 +67,12 @@ test("it waits, says for what, and holds nobody else up", async () => {
   const tray = runningItems(tasksList(w.rt, A));
   expect(tray[0]?.state).not.toBe("queued");
   expect(tray.at(-1)?.state).toBe("queued");
-  expect(summarize(w.rt, A).lastLine).not.toContain("Y");
+  expect(summarize(w.rt, A)).toMatchObject({ lastLine: "First X, then Y.", previewFrom: "user" });
+  // A chat with no message yet names the work that runs.
+  const { chat } = w.store.require(A);
+  const said = chat.splice(0);
+  expect(summarize(w.rt, A)).toMatchObject({ lastLine: "Working on Z", previewFrom: null });
+  chat.push(...said);
   end(w, w.x, "failed");
   await tellStuck(w.rt, A);
   const stuck = tasksList(w.rt, A).find((t) => t.ref === w.y) as TaskView;

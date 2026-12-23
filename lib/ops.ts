@@ -22,6 +22,7 @@ import { hasDecision } from "./probeClassify.ts";
 import { cachedProbes } from "./probes.ts";
 import { takeBack } from "./route.ts";
 import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime } from "./runtime.ts";
+import { saysNothing } from "./saysNothing.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
@@ -44,7 +45,6 @@ import {
 } from "./types.ts";
 import {
   advanceRead,
-  countsForUnread,
   type ReadState,
   readAll,
   type UnreadSummary,
@@ -58,6 +58,8 @@ export interface AgentSummary {
   slug: string;
   name: string;
   lastLine: string;
+  /** AGT-636: who wrote lastLine; null when it is no message (nothing yet, or «Working on …»). */
+  previewFrom: "user" | "agent" | null;
   /** When the entry behind lastLine was written; null for an empty chat. */
   lastAt: string | null;
   /** When the agent last returned substantive completed work to another agent. */
@@ -128,28 +130,55 @@ function previewLine(text: string): string {
   );
 }
 
-/** The last substantive reply or worker output intended for the user. */
+export interface Preview {
+  line: string;
+  at: string | null;
+  /** Who wrote it; null when the line is not a message of the chat. */
+  from: "user" | "agent" | null;
+}
+
+/**
+ * AGT-636 (the owner, 23.12): the line of an entry an agent's row may show: the user's
+ * own message, or a message to the user (a reply, how a work ended). Never a card, a
+ * status line, talk between agents or a word that only says «nothing».
+ */
+function messageLine(e: PublicEntry): string {
+  if (e.kind === "user") {
+    if (e.sender.kind !== "user") return "";
+    const text = plainLine(withoutVis(e.workPick?.text ?? e.text ?? ""));
+    return text || (e.attachments ?? []).map((a) => a.name).join(", ");
+  }
+  if ((e.kind !== "agent" && e.kind !== "task") || e.audience === "internal" || e.choice) return "";
+  if (e.kind === "agent") {
+    // A line about an approval card is out of date once the card is settled.
+    if (e.answers || (e.aboutCard && e.cardOutcome)) return "";
+  } else if (
+    !["result", "review", "failed"].includes(e.event) ||
+    e.cardId ||
+    e.returnedTo ||
+    e.compact
+  )
+    return "";
+  const text = splitResultDetails(e.text ?? "").text;
+  return saysNothing(text) ? "" : previewLine(text);
+}
+
+/** The newest message the user wrote or got in this chat, as one line. */
 export function lastPublic(
   entries: readonly PublicEntry[],
   workingTitle = "",
   started = true,
-): { line: string; at: string | null } {
+): Preview {
   const foldedReplies = answeredAsks(entries);
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (!e || !countsForUnread(e) || foldedReplies.has(e.id)) continue;
-    if (e.kind !== "agent" && e.kind !== "task") continue;
-    // AGT-564: an approval says what it asks for, not «approval: run `…`».
-    const asks = e.choice?.detail;
-    const text = asks
-      ? CHAT_LABELS.choice.approval.asks(CHAT_LABELS.choice.approval.subject[asks.subjectKind])
-      : splitResultDetails(e.text ?? "").text;
-    const line = previewLine(text);
-    if (line) return { line, at: e.ts };
+    if (!e || foldedReplies.has(e.id)) continue;
+    const line = messageLine(e);
+    if (line) return { line, at: e.ts, from: e.kind === "user" ? "user" : "agent" };
   }
-  if (!workingTitle) return { line: "", at: null };
+  if (!workingTitle) return { line: "", at: null, from: null };
   const label = started ? CHAT_LABELS.workingOn : CHAT_LABELS.waitingToStart;
-  return { line: plainLine(label(workingTitle)), at: null };
+  return { line: plainLine(label(workingTitle)), at: null, from: null };
 }
 
 function lastWorkCompleted(entries: readonly PublicEntry[]): string | null {
@@ -186,6 +215,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     slug,
     name: record.agent.name,
     lastLine: last.line,
+    previewFrom: last.from,
     lastAt: last.at,
     lastWorkCompletedAt: lastWorkCompleted(entries),
     running: running.length,

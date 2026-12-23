@@ -454,7 +454,8 @@ describe("agent-to-agent traffic never marks the chat unread", () => {
   });
 });
 
-// B-210 (AGT-189): the sidebar and Board preview follow the unread rule.
+// B-210 (AGT-189), AGT-636: the sidebar and overview preview is the user's own newest
+// message or the newest one meant for them.
 test("B-210: after agent-to-agent traffic the preview shows the last message meant for the user", async () => {
   const { lastPublic } = await import("./ops.ts");
   const toUser = { ...agent(1), text: "Your list is ready." } as PublicEntry;
@@ -471,21 +472,38 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
     { id: id(5), ts: "", kind: "relay", dir: "in", peer: "money", text: "r in" },
     { id: id(6), ts: "", kind: "relay", dir: "out", peer: "money", text: "r out" },
   ] as PublicEntry[];
-  expect(lastPublic([toUser, ...traffic])).toEqual({ line: "Your list is ready.", at: toUser.ts });
-  // The user's own message does not replace the last reply.
-  const own = { ...mine(7), text: "Thanks", ts: "2026-11-29T14:00:00.000Z" } as PublicEntry;
-  expect(lastPublic([toUser, ...traffic, own])).toEqual({
+  expect(lastPublic([toUser, ...traffic])).toEqual({
     line: "Your list is ready.",
     at: toUser.ts,
+    from: "agent",
   });
-  expect(lastPublic([own], "the list")).toEqual({ line: "Working on the list", at: null });
-  const russian = { ...own, text: "Проверь список." } as PublicEntry;
-  expect(lastPublic([russian], "списком")).toEqual({ line: "Working on списком", at: null });
-  expect(lastPublic(traffic)).toEqual({ line: "", at: null });
-  // A question to the user counts, as for unread.
+  // The user's own message is the newest one, and the row can say so.
+  const own = { ...mine(7), text: "Thanks", ts: "2026-11-29T14:00:00.000Z" } as PublicEntry;
+  const fromUser = { line: "Thanks", at: own.ts, from: "user" as const };
+  expect(lastPublic([toUser, ...traffic, own])).toEqual(fromUser);
+  const photo = { ...own, text: "", attachments: [{ name: "plan.png" }] } as PublicEntry;
+  expect(lastPublic([toUser, photo])).toMatchObject({ line: "plan.png", from: "user" });
+  expect(lastPublic(traffic, "the list")).toEqual({
+    line: "Working on the list",
+    at: null,
+    from: null,
+  });
+  expect(lastPublic(traffic)).toEqual({ line: "", at: null, from: null });
+  // Cards, status lines, notes, words for «nothing» and a settled line about a card are passed by.
+  for (const e of [
+    { ...task(8, "needs_you", "question"), text: "Which date?" },
+    { ...task(8, "needs_you", "approval"), cardId: "int_1", text: "Your approval is needed: `ls`" },
+    { ...task(8, "started"), text: "Started" },
+    { ...agent(8), text: "Pick one", choice: { state: "open" } },
+    { ...agent(8), text: "A note", audience: "internal" },
+    { ...agent(8), text: "null" },
+    { ...task(8, "result"), text: "`None`" },
+    { ...agent(8), text: "A card waits.", aboutCard: ["int_1"], cardOutcome: "done" },
+  ] as PublicEntry[])
+    expect(lastPublic([own, e])).toEqual(fromUser);
   expect(
-    lastPublic([...traffic, { ...task(8, "needs_you", "question"), text: "Which date?" }]).line,
-  ).toBe("Which date?");
+    lastPublic([own, { ...agent(8), text: "A card waits.", aboutCard: ["int_1"] } as PublicEntry]),
+  ).toMatchObject({ line: "A card waits.", from: "agent" });
   const oldPeerReply = { ...agent(9), text: "An answer for Money." } as PublicEntry;
   const peerAsk = { ...own, sender: { kind: "agent", slug: "money" } } as PublicEntry;
   expect(lastPublic([toUser, peerAsk, oldPeerReply]).line).toBe("Your list is ready.");
@@ -513,9 +531,13 @@ test("AGT-326: a result of the user's work becomes the preview and the unread co
     text: "**Готово**.\n\nDETAILS:\nInternal result",
     ts: "2026-12-03T10:11:21.000Z",
   } as PublicEntry;
-  expect(lastPublic([started, done])).toEqual({ line: "Готово.", at: done.ts });
+  expect(lastPublic([started, done])).toEqual({ line: "Готово.", at: done.ts, from: "agent" });
   const empty = { ...done, text: '[[silent]]\n::agents-vis{id="demo"}' } as PublicEntry;
-  expect(lastPublic([started, done, empty])).toEqual({ line: "Готово.", at: done.ts });
+  expect(lastPublic([started, done, empty])).toEqual({
+    line: "Готово.",
+    at: done.ts,
+    from: "agent",
+  });
   const read = { cursor: id(1), ahead: [] };
   expect(unreadSummary([started, done], read).count).toBe(1);
   const after = advanceRead([started, done], read, [done.id]);

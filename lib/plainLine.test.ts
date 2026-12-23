@@ -57,7 +57,7 @@ test("B-216: agent-to-agent traffic does not move an agent up in the time order"
   const money = [entry(1, { kind: "agent", text: "Paid", ts: at(12) })];
   const g = lastPublic(groceries);
   const m = lastPublic(money);
-  expect(g).toEqual({ line: "List ready", at: at(10) });
+  expect(g).toEqual({ line: "List ready", at: at(10), from: "agent" });
   const rows = [
     { slug: "groceries", order: 0, unread: false, lastAt: g.at },
     { slug: "money", order: 1, unread: false, lastAt: m.at },
@@ -65,7 +65,7 @@ test("B-216: agent-to-agent traffic does not move an agent up in the time order"
   expect(sortAgents(rows, "recent").map((r) => r.slug)).toEqual(["money", "groceries"]);
 });
 
-test("AGT-564: the preview shows the question, never the VERDICT line or an approval's command", () => {
+test("AGT-564: the preview shows the question, never the VERDICT line or an approval card", () => {
   const asked = entry(1, {
     kind: "agent",
     text: "VERDICT: question\n\n**Which page** goes first?",
@@ -83,5 +83,5 @@ test("AGT-564: the preview shows the question, never the VERDICT line or an appr
     },
   });
   const user = entry(2, { kind: "user", text: "Покажи", sender: { kind: "user" }, ts: at(11) });
-  expect(lastPublic([asked, user, approval]).line).toBe("Your approval is needed: command");
+  expect(lastPublic([asked, user, approval])).toEqual({ line: "Покажи", at: at(11), from: "user" });
 });
