@@ -33,7 +33,7 @@ import {
   submitSend,
   sweepSends,
 } from "./send.ts";
-import { look } from "./sendStore.ts";
+import { change, look, markLine } from "./sendStore.ts";
 import { newAgentJson, Store } from "./store.ts";
 import type { EventRowLike } from "./turns.ts";
 import type { Task } from "./types.ts";
@@ -239,6 +239,43 @@ test("dispatch: a person's message beside a send is theirs, a quoted mark is no 
   const elsewhere = { environment: { id: "env_2", hostId: "host_2" } };
   expect((await w.hook([own], elsewhere))?.action).toBe("reject");
   expect((await w.status()).state).toBe("sending");
+  // AGT-629: an old send whose own thread was gone expected no sender. A later message with no
+  // sender thread (the user's words, passed on) that quotes its mark is not that send.
+  const old = "12345678-0000-4000-8000-000000000001";
+  const at = Date.now() - 1000;
+  const none = { environment: null, provider: null, model: null, mode: null };
+  change(w.rt.store, (db) => {
+    const proof = { routine: "r_x", rev: 1, run: "rr_x", task: "t_x", scope: "x" };
+    db.add({
+      id: "send_old",
+      slug: "s",
+      key: "old",
+      text: "Original",
+      hash: sha256("Original"),
+      target: { id: "thr_other" },
+      openKey: null,
+      work: null,
+      events: [],
+      proof: { ...proof, sender: "thr_gone", to: "thr_other" },
+      now: at,
+    });
+    const payload = sha256(`Original\n\n${markLine(old)}`);
+    db.addAttempt({
+      send: "send_old",
+      thread: "thr_other",
+      n: 1,
+      mark: old,
+      intentSeq: 0,
+      expect: { sender: null, payload, ...none },
+      now: at,
+    });
+    const attempt = db.attemptOfMark(old);
+    if (attempt) db.endAttempt(attempt, "started", at);
+    db.setState("send_old", "delivered", at);
+  });
+  const passedOn = `The user wrote:\n\nWhat does this line mean?\n${markLine(old)}\n\nThe answer goes to the user.`;
+  const typed = { ...own, senderThreadId: null, content: [{ type: "text", text: passedOn }] };
+  expect(await w.hook([{ ...typed, initiator: "user" }])).toBeNull();
 });
 
 test("a second copy waits for proof: an unknown queue, a refusal of a message still queued", async () => {

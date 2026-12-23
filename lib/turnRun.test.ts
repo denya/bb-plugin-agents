@@ -9,7 +9,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { threadSend } from "./route.ts";
 import { correlationKeysOf } from "./stateblock.ts";
 import { newAgentJson } from "./store.ts";
-import { runAttachments, runOf, runText } from "./turnRun.ts";
+import { runAttachments, runOf, runText, runTyped } from "./turnRun.ts";
 import type { EventRowLike } from "./turns.ts";
 import type { ModelPick, UserEntry } from "./types.ts";
 
@@ -63,6 +63,7 @@ async function setup() {
       files?: string[];
       replyEntry?: string;
       pick?: ModelPick;
+      typed?: boolean;
     } = {},
   ) =>
     rt.chatSend("s", {
@@ -77,6 +78,7 @@ async function setup() {
       replyTo: null,
       ...(over.replyEntry ? { replyEntry: over.replyEntry } : {}),
       ...(over.pick ? { pick: over.pick } : {}),
+      ...(over.typed ? { typed: true } : {}),
       sender: { kind: "user" },
     });
   const settle = async () => {
@@ -93,8 +95,8 @@ async function setup() {
 
 test("the first message of a merged turn lists the others; a turn of its own lists none", async () => {
   const { rt, sent, say, settle, user } = await setup();
-  await say(1);
-  await say(2, { files: ["a.png"] });
+  await say(1, { typed: true });
+  await say(2, { files: ["a.png"], typed: true });
   await say(3, { text: "передай это в тред про бар", files: ["b.png"] });
   await settle();
   expect(sent).toEqual(["m1", "m2\n\nпередай это в тред про бар"]);
@@ -104,6 +106,11 @@ test("the first message of a merged turn lists the others; a turn of its own lis
   expect(runText(rt, "s", user(2))).toBe("m2\n\nпередай это в тред про бар");
   expect(runAttachments(rt, "s", user(2)).map((a) => a.name)).toEqual(["a.png", "b.png"]);
   expect(runText(rt, "s", user(1))).toBe("m1");
+  // AGT-629: a turn is typed only when the page sent every message of it.
+  expect(user(1).typed).toBe(true);
+  expect(user(3).typed).toBeUndefined();
+  expect(runTyped(rt, "s", user(1))).toBe(true);
+  expect(runTyped(rt, "s", user(2))).toBe(false);
 });
 
 async function checkGroupedRetry(

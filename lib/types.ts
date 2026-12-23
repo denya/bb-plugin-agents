@@ -258,6 +258,11 @@ export interface RouteInfo {
   teach: boolean;
   /** AGT-442: the matter of the card the user replied to; the route learns it. */
   matterKey?: string;
+  /**
+   * AGT-629: the text and files are only what the user typed on the Agents
+   * page (every message of the turn has `typed`): BB gets it as the user's.
+   */
+  typed?: true;
   forward?: { routine: string; revision: number; work: string };
   /** AGT-606: written in the wake of this run, whose routine's runs send by themselves. */
   run?: Pick<TaskRoutine, "id" | "run" | "rev" | "ownSends">;
@@ -272,6 +277,8 @@ export interface PendingRoute {
   key: string;
   attachments: string[];
   userText: string;
+  /** AGT-629: `userText` and the files are only what the user typed on the Agents page. */
+  typed?: true;
   askedEntryId: string;
   wake: boolean;
   /** The user's messages since the question; cleared after two. */
@@ -893,6 +900,12 @@ export interface UserEntry extends ChatBase {
   quote?: ReplyQuote | null;
   /** A direct owner reply confirmed this exact, reviewed continuation proposal. */
   ownerContinuationProposal?: string;
+  /**
+   * AGT-629: the Agents page itself sent this message (a client caller of
+   * chat.send): what the user typed, with no card's words and no other
+   * program's. Unset for a tap, another plugin's call and older messages.
+   */
+  typed?: true;
   attachments: AttachmentRecord[];
   delivery: Delivery;
   queuedMessageId: string | null;

@@ -1680,6 +1680,8 @@ export class Runtime {
       choice?: string;
       /** AGT-600: that tap chose a work (null: none) for the user's message it carries. */
       workPick?: { ref: string | null; text?: string; files: AttachmentRecord[] };
+      /** AGT-629: the Agents page itself sent it (only the chat.send handler sets it). */
+      typed?: true;
     },
   ): Promise<UserEntry> {
     return this.store.run(slug, async () => {
@@ -1726,6 +1728,9 @@ export class Runtime {
         replyTo: replyToRef,
         ...(quoted && quote ? { replyEntry: quoted.id, quote } : {}),
         ...(ownerContinuationProposal ? { ownerContinuationProposal } : {}),
+        ...(input.typed === true && input.sender.kind === "user" && !input.choice
+          ? { typed: true as const }
+          : {}),
         attachments,
         delivery: "queued",
         held: true,

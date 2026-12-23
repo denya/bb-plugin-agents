@@ -41,6 +41,13 @@ export function runOf(rt: Pick<Runtime, "store">, slug: string, first: UserEntry
   return [first, ...rest];
 }
 
+/**
+ * AGT-629: every message of the turn was typed by the user on the Agents page:
+ * no tap (whose text holds the card's own words), no other program's call.
+ */
+export const runTyped = (rt: Pick<Runtime, "store">, slug: string, first: UserEntry): boolean =>
+  runOf(rt, slug, first).every((e) => e.typed === true && !e.choice && !e.workPick);
+
 /** Their texts as the front desk got them: joined by a blank line. */
 export function runText(
   rt: Pick<Runtime, "store">,

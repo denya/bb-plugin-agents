@@ -2190,7 +2190,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { ...out, entries: withFolderMarks(rt, out.entries) };
     },
     "files.openFolder": (input) => openFolder(rt, { ...input, slug: requireSlug(input.slug) }),
-    "chat.send": async (input) =>
+    "chat.send": async (input, ctx) =>
       rt.chatSend(requireSlug(input.slug), {
         clientKey: input.clientKey,
         text: input.text,
@@ -2198,6 +2198,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         replyTo: input.replyTo,
         replyEntry: input.replyEntry,
         sender: { kind: "user" },
+        // AGT-629: another plugin's call is not the user typing on the page.
+        ...(ctx.experimental_caller?.kind === "client" ? { typed: true as const } : {}),
       }),
     "chat.ownerProposalReview": async ({ slug, entryId, revoke }) => {
       await reviewOwnerContinuation(rt, requireSlug(slug), entryId, revoke);

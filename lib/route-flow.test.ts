@@ -127,6 +127,7 @@ async function setup(opts: { busy?: boolean; loseReceipt?: boolean } = {}) {
     text: "Пришли новые документы по бару",
     clientKey: "ck_aaaaaaaaaaaaaaaa",
     sender: { kind: "user" },
+    typed: true,
     replyTo: null,
     attachments: [],
     delivery: "sent",
@@ -155,7 +156,7 @@ async function setup(opts: { busy?: boolean; loseReceipt?: boolean } = {}) {
   const next = () => {
     user.text = "Ещё документы по бару";
   };
-  return { rt, calls, rows, turn, next };
+  return { rt, calls, rows, turn, next, user };
 }
 
 const routedTask = (rt: Awaited<ReturnType<typeof setup>>["rt"]) =>
@@ -188,7 +189,7 @@ for (const [status, expected] of [
     expect(send?.args.mode).toBe("queue-if-active");
     for (const k of ["model", "reasoningLevel", "serviceTier", "permissionMode"])
       expect(send?.args).not.toHaveProperty(k);
-    // AGT-629: the user's own words go in as the user's, with no sender thread.
+    // AGT-629: what the user typed on the page goes in as the user's, with no sender thread.
     expect(send?.args).not.toHaveProperty("senderThreadId");
     // configure gives the foreign thread nothing of this plugin.
     const cfg = rt.configure({
@@ -268,11 +269,18 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
     "The user wrote to their agent «S» about «бар», which is handled in this thread. Their message, word for word:",
   );
   expect(input).toHaveLength(1); // the entry had no files; the forged handle is ignored
-  // AGT-629: only what the user did not write keeps the desk as its sender.
-  for (const rule of ["reply", "bound", "known", "title", "confirmed", "checked"] as const)
-    expect(routedSender(rule, "thr_fd")).toBeNull();
+  // AGT-629: only what the user typed on the page loses the desk as its sender.
+  for (const rule of ["reply", "bound", "known", "title", "confirmed", "checked"] as const) {
+    expect(routedSender({ rule, typed: true }, "thr_fd")).toBeNull();
+    expect(routedSender({ rule }, "thr_fd")).toBe("thr_fd");
+  }
   for (const rule of ["ask", "routine"] as const)
-    expect(routedSender(rule, "thr_fd")).toBe("thr_fd");
+    expect(routedSender({ rule, typed: true }, "thr_fd")).toBe("thr_fd");
+  // A tap, another program's call and an older message carry no such mark: the desk stays.
+  const b = await setup();
+  delete b.user.typed;
+  await threadSend(b.rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(b.calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
 });
 
 test("when the first routed turn ends, the held second message is sent", async () => {
