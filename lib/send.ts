@@ -784,7 +784,8 @@ export async function resolveSend(
             "Not sent again: BB does not show that the earlier copy is gone.",
             "unsafe_resend",
           );
-        if (s.state === "queued") throw refuse("It still waits and goes by itself.", "refused");
+        if (s.state === "queued")
+          throw refuse("It still waits and goes by itself.", "unsafe_resend");
         if (attempts.length >= SEND_LIMITS.attempts)
           throw refuse(`${SEND_LIMITS.attempts} tries were used up.`, "refused");
         db.requeue(id, `The owner asked to send it again: ${why}`, now);
