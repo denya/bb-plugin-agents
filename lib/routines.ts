@@ -2348,6 +2348,7 @@ async function routineTask(
         ? { probe: true as const, briefQuote: briefQuoteOf(r.action.brief) }
         : {}),
       ...(hasProbe ? { hasProbe: true as const } : {}),
+      ...(usesThreadSend(r) ? { ownSends: true as const } : {}),
     },
     where,
     sources: [],

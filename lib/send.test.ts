@@ -1,12 +1,15 @@
 // AGT-606: what a routine's own send does at the edges: mixed groups at dispatch, two copies
 // of one send, the bounds of the owner's say, and routines without approved sections.
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fakeRuntime, userTurn } from "./fakes.ts";
-import { saveRoutine } from "./routines.ts";
+import { threadAsk } from "./ask.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+import { dropTitleCache, ownSendProblem, threadSend, trackRoute } from "./route.ts";
+import { saveRoutine, scopeHashOf } from "./routines.ts";
 import { resolveSend, sendDispatch, sendStatus, submitSend, sweepSends } from "./send.ts";
+import { look } from "./sendStore.ts";
 import { newAgentJson } from "./store.ts";
 import type { EventRowLike } from "./turns.ts";
 import type { Task } from "./types.ts";
@@ -16,6 +19,7 @@ const RUN = "thr_run1";
 type Text = { type: string; text?: string };
 type Row = {
   id: string;
+  initiator?: string;
   originPluginId: string | null;
   senderThreadId: string | null;
   content: Text[];
@@ -30,13 +34,18 @@ afterEach(async () => {
 /** A running routine run beside one open thread; `answer` is what BB says to a send. */
 async function world(sections = true) {
   setSystemTime(new Date("2026-03-10T12:00:00Z"));
+  dropTitleCache();
   const space = await mkdtemp(join(tmpdir(), "send-"));
   const file = join(space, "text.txt");
   await writeFile(file, "Blue signal");
   const rows: EventRowLike[] = [];
   const queue: Row[] = [];
   const sent: Text[][] = [];
-  const on = { answer: async (_input: Text[]): Promise<unknown> => ({}) };
+  const on = {
+    answer: async (_input: Text[]): Promise<unknown> => ({}),
+    queue: async (): Promise<unknown> => queue,
+    section: "sec_blue",
+  };
   const push = (type: string, data: unknown, turnId?: string) =>
     rows.push({
       seq: rows.length + 1,
@@ -49,7 +58,7 @@ async function world(sections = true) {
     id,
     title: "Alpha",
     projectId: "proj_personal",
-    sectionId: "sec_blue",
+    sectionId: on.section,
     environmentId: "env_1",
     providerId: "first",
     visibility: "visible",
@@ -72,7 +81,9 @@ async function world(sections = true) {
           return (order === "desc" ? page.reverse() : page).slice(0, 100);
         },
       },
-      queuedMessages: { list: async () => queue },
+      queuedMessages: { list: () => on.queue() },
+      list: async ({ offset }: { offset?: number }) => (offset ? [] : [thread(T)]),
+      search: async () => ({ active: { results: [] } }),
     },
     {
       threadSections: { list: async () => [{ id: "sec_blue", name: "Blue" }] },
@@ -112,23 +123,27 @@ async function world(sections = true) {
   const request = (input: Text[]) => {
     const requestId = `req_${rows.length + 1}`;
     push("client/turn/requested", { originPluginId: "agents", requestId, input });
+    return requestId;
   };
-  const hook = (messages: Partial<Row>[]) =>
+  const hook = (messages: Partial<Row>[], patch: Record<string, unknown> = {}) =>
     sendDispatch(rt, {
       thread: thread(T),
       attempt: "start-turn",
       input: { text: "", blocks: [] },
       requestedExecution: { providerId: "first", model: "one", permissionMode: "auto" },
       queuedMessages: messages,
+      ...patch,
     } as never);
   return {
     rt,
     r,
     rows,
+    queue,
     sent,
     on,
     request,
     hook,
+    refuse: (requestId: string) => push("client/turn/rejected", { requestId, reason: "No" }),
     start: () => push("turn/started", {}, `turn_${rows.length}`),
     sweep: () => sweepSends(rt),
     submit: (key = "one") => submitSend(rt, RUN, { key, file, to: T, events: [] }),
@@ -157,7 +172,134 @@ test("dispatch: a person's message beside a send is theirs, a quoted mark is no 
   ];
   expect(await w.hook([{ ...own, content: led }])).toEqual({ action: "proceed" });
   expect((await w.hook([own, { ...own, id: "q2" }]))?.action).toBe("reject");
+  // Another thread's or plugin's words have no approval to borrow; BB's own notice needs none.
+  const other = { ...person, senderThreadId: "thr_other" };
+  expect((await w.hook([own, other]))?.action).toBe("reject");
+  expect((await w.hook([own, { ...person, originPluginId: "another" }]))?.action).toBe("reject");
+  expect(await w.hook([own, { ...other, initiator: "system" }])).toBeNull();
+  const elsewhere = { environment: { id: "env_2", hostId: "host_2" } };
+  expect((await w.hook([own], elsewhere))?.action).toBe("reject");
   expect((await w.status()).state).toBe("sending");
+});
+
+test("a second copy waits for proof: an unknown queue, a refusal of a message still queued", async () => {
+  const w = await world();
+  w.on.answer = async () => {
+    throw new Error("connection lost");
+  };
+  const { id } = await w.submit();
+  await w.sweep();
+  later(3);
+  await w.sweep();
+  const queue = w.on.queue;
+  w.on.queue = async () => {
+    throw Object.assign(new Error("not found"), { status: 404 });
+  };
+  await expect(w.resolve(id, "resend")).rejects.toMatchObject({ code: "unsafe_resend" });
+  w.on.queue = queue;
+  const content = w.sent[0] ?? [];
+  w.queue.push({ id: "q1", originPluginId: "agents", senderThreadId: RUN, content });
+  w.refuse(w.request(content));
+  await expect(w.resolve(id, "resend")).rejects.toMatchObject({ code: "unsafe_resend" });
+  // It left the queue as a second request: its start is the delivery, not the first refusal.
+  w.queue.length = 0;
+  w.request(content);
+  w.start();
+  await w.sweep();
+  expect((await w.status()).state).toBe("delivered");
+  expect(w.sent).toHaveLength(1);
+});
+
+test("a run keeps the rules it started with, for its desk's wake and for a later run's replay", async () => {
+  const w = await world();
+  const at = { id: T, sectionId: "sec_blue" };
+  const mine = { id: w.r.id, rev: w.r.rev, run: "rr_00000001" };
+  const older = { ...mine, run: "rr_00000000", ownSends: true as const };
+  const problem = (routine: typeof mine) => ownSendProblem(w.rt, "s", { routine }, at);
+  expect(problem(older)).toBeNull();
+  await w.submit();
+  expect(problem(mine)).toMatch(/already sent/);
+  // A later run may not hand in the send once the thread is out of reach; the first may look.
+  const task = w.rt.store.require("s").tasks.tasks[0];
+  if (!task?.routine) throw new Error("no run");
+  w.on.section = "sec_gold";
+  expect((await w.submit()).state).toBe("queued");
+  task.routine.run = "rr_00000002";
+  await expect(w.submit()).rejects.toMatchObject({ code: "forbidden" });
+  expect(look(w.rt.store.root, (db) => db.sentBy("s", "rr_00000002"))).toBe(false);
+  // The sections are gone: runs of that time get no older rights, later ones do.
+  delete w.r.sendSections;
+  w.r.rev += 1;
+  w.r.scopeHash = scopeHashOf(w.r);
+  expect(problem(mine)).toMatch(/already sent/);
+  expect(problem(older)).toMatch(/edited or stopped/);
+  expect(problem({ ...mine, rev: w.r.rev, run: "rr_00000003" })).toBeNull();
+  task.routine.probe = true;
+  task.routine.run = "rr_00000001";
+  const plain = { senderThreadId: RUN, content: [{ type: "text", text: "Plain" }] };
+  expect((await w.hook([plain]))?.action).toBe("reject");
+});
+
+test("a desk message behind a send says until when, and is written down before it goes", async () => {
+  const w = await world();
+  await w.submit();
+  await userTurn(w.rt.store, "s", "Alpha: my own words");
+  const args = { source: `src:thread:${T}`, key: "Alpha" };
+  const held = await threadSend(w.rt, "s", args);
+  expect(held).toMatchObject({
+    state: "held",
+    note: expect.stringMatching(/2026-03-11 .*given up/),
+  });
+  const task = w.rt.store.require("s").tasks.tasks.find((t) => t.route);
+  if (!task?.route) throw new Error("no desk message");
+  await w.sweep();
+  w.request(w.sent[0] ?? []);
+  w.start();
+  let kept: Task | undefined;
+  w.on.answer = async () => {
+    const file = JSON.parse(await readFile(join(w.rt.store.root, "s", "tasks.json"), "utf8"));
+    kept = file.tasks.find((t: Task) => t.ref === task.ref);
+  };
+  await w.sweep();
+  expect(w.sent).toHaveLength(2);
+  expect(kept?.route).toMatchObject({ held: false, deliverySeq: null });
+  // As a restart finds it when BB never took it: a doubt with an end, and no second copy.
+  Object.assign(task.route, structuredClone(kept?.route));
+  await trackRoute(w.rt, "s", task);
+  later(3);
+  w.queue.push({
+    id: "q1",
+    originPluginId: "agents",
+    senderThreadId: null,
+    content: w.sent[1] ?? [],
+  });
+  await trackRoute(w.rt, "s", task);
+  expect(task.state).toBe("queued");
+  w.queue.length = 0;
+  await trackRoute(w.rt, "s", task);
+  expect(task.state as string).toBe("failed");
+  await w.sweep();
+  expect(w.sent).toHaveLength(2);
+});
+
+test("a held question of a run's wake does not follow its thread out of the section", async () => {
+  const w = await world();
+  await w.submit();
+  const run = w.rt.store.require("s").tasks.tasks[0];
+  if (!run?.routine) throw new Error("no run");
+  // The wake of an earlier run of the same routine, which sent nothing itself.
+  run.routine.run = "rr_00000000";
+  startTurn(w.rt.store.require("s").agent.frontDesk, "wake:t_run001:1");
+  const asked = await threadAsk(w.rt, "s", { source: `src:thread:${T}`, question: "What is new?" });
+  expect(asked).toMatchObject({ state: "held" });
+  await w.sweep();
+  w.request(w.sent[0] ?? []);
+  w.start();
+  w.on.section = "sec_gold";
+  await w.sweep();
+  expect(w.sent).toHaveLength(1);
+  const ask = w.rt.store.require("s").tasks.tasks.find((t) => t.route);
+  expect(ask?.result?.text).toMatch(/not in a section/);
 });
 
 test("two copies: a late start of the first settles the send and voids the second", async () => {

@@ -259,6 +259,10 @@ export interface RouteInfo {
   /** AGT-442: the matter of the card the user replied to; the route learns it. */
   matterKey?: string;
   forward?: { routine: string; revision: number; work: string };
+  /** AGT-606: written in the wake of this run, whose routine's runs send by themselves. */
+  run?: Pick<TaskRoutine, "id" | "run" | "rev" | "ownSends">;
+  /** AGT-606: when a held message was let go; kept before the send, so a restart sends no copy. */
+  intentAt?: number;
   /** Set by the send rules (gate); deliver() sends nothing without it. */
   check?: SendCheck;
 }
@@ -1731,6 +1735,8 @@ export interface TaskRoutine {
   covered?: boolean;
   /** AGT-27: started by a probe: its card offers «Not relevant». */
   probe?: true;
+  /** AGT-606: started while the routine had sections to send into; a later edit frees nothing. */
+  ownSends?: true;
   /** AGT-588: a probe was attached to the routine at task creation (or probes.json was unreadable, fail closed). */
   hasProbe?: true;
   /** AGT-593: probe events in this run's batch that had no case-step record when it finished. */

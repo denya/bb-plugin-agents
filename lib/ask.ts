@@ -10,6 +10,7 @@ import {
   deliver,
   headOf,
   isRoutedOpen,
+  ownRunOf,
   ownSendProblem,
   parseThreadSource,
   whyNotSendable,
@@ -462,6 +463,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
       requestId: null,
       turnId: null,
       teach: false,
+      ...(forward ? ownRunOf(rt, slug, routineWakeTask(rt, slug)) : {}),
     },
   };
   // The send rules in code (no model): the thread is the user's own.

@@ -32,6 +32,7 @@ import {
   receiptRows,
   releaseHeld,
   routedOpenFor,
+  runSendsItself,
   sendOnce,
   whyNotSendable,
 } from "./route.ts";
@@ -45,6 +46,7 @@ import {
   type Expected,
   hasSends,
   look,
+  SEND_WAIT_MAX,
   type SendProof,
   type SendRow,
   type SendState,
@@ -69,7 +71,7 @@ export const SEND_LIMITS = {
   noStart: 10 * MINUTE,
   /** In BB's queue, or unreadable: the owner is told once and may end it. */
   stuck: 30 * MINUTE,
-  waiting: DAY,
+  waiting: SEND_WAIT_MAX,
   /** How long a late start still settles a doubt. */
   watch: DAY,
   notice: 7 * DAY,
@@ -249,7 +251,9 @@ export async function submitSend(
         `The key already names ${same.id} with another text, thread or events.`,
         "key_conflict",
       );
-    if (!same && problem) throw forbidden(`Not sent: ${problem}`);
+    // The same run may ask for its send again: that writes nothing. Any other caller needs
+    // the right to send it now.
+    if (problem && !same?.runs.includes(run.run)) throw forbidden(`Not sent: ${problem}`);
     for (const event of events) {
       const had = db.outcome(slug, routine.id, event);
       if (had && had.send_id !== same?.id)
@@ -336,18 +340,34 @@ type Seen = { a: AttemptRow; e: Evidence };
 
 /** What the thread and BB's queue say about these attempts; the target's answers are not read. */
 async function evidence(rt: Runtime, thread: string, of: readonly AttemptRow[]): Promise<Seen[]> {
-  const gone = (err: unknown) => (httpStatus(err) === 404 ? [] : null);
+  // "Not found" is an empty list only when the thread itself is gone.
+  const gone = async (err: unknown) =>
+    httpStatus(err) === 404 && (await threadNow(rt, thread)) === null ? [] : null;
   // The queue first: a message that leaves it meanwhile is in the history read after.
   const queue = await rt.sdk.threads.queuedMessages.list({ threadId: thread }).catch(gone);
   const rows = await receiptRows(rt, thread, Math.min(...of.map((a) => a.intent_seq))).catch(gone);
   return of.map((a) => {
     const line = markLine(a.mark);
-    const b = bindRoute(rows ?? [], { head: a.mark, footer: line }, rt.bb.pluginId);
+    const asked = (after: number) =>
+      bindRoute(
+        (rows ?? []).filter((r) => r.seq > after),
+        { head: a.mark, footer: line },
+        rt.bb.pluginId,
+      );
+    let b = asked(0);
+    // A queued message that was refused once may be asked for again: the last request counts.
+    while (b.state === "rejected") {
+      const next = asked(b.requestSeq);
+      if (next.state === "none") break;
+      b = next;
+    }
     if (b.state === "bound")
       return { a, e: { kind: "started", requestId: b.requestId, turnId: b.turnId } };
-    if (b.state === "rejected") return { a, e: { kind: "rejected", reason: b.reason } };
+    // Before a refusal: while the message is in the queue it may still go.
     if (queue?.some((q) => q.id === a.queue_id || textOf(q.content).includes(line)))
       return { a, e: { kind: "queued" } };
+    if (b.state === "rejected")
+      return { a, e: queue ? { kind: "rejected", reason: b.reason } : { kind: "unreadable" } };
     if (b.state === "requested") {
       const at = Number(rows?.find((r) => r.seq === b.requestSeq)?.createdAt);
       return {
@@ -532,6 +552,7 @@ async function claim(rt: Runtime, s: SendRow): Promise<Flight | "again" | null> 
     const expect: Expected = {
       sender: from,
       payload: payloadOf(text),
+      environment: target?.environmentId ?? null,
       provider: target?.providerId ?? null,
       model: options?.model ?? null,
       mode: options?.permissionMode ?? null,
@@ -811,6 +832,8 @@ export async function resolveSend(
 interface HookRow {
   sender: string | null;
   origin: string | null;
+  /** BB's own notice to a thread. */
+  system: boolean;
   text: string;
 }
 
@@ -822,25 +845,40 @@ export async function sendDispatch(
   rt: Runtime,
   ctx: MessageDispatchHookContext,
 ): Promise<MessageDispatchHookDecision | null> {
+  try {
+    return await judge(rt, ctx);
+  } catch (err) {
+    rt.bb.log.warn(`send dispatch: ${errMessage(err)}`);
+    return {
+      action: "wait",
+      reason: "The routine's message could not be checked yet.",
+      sendAt: Date.now() + 15 * SECOND,
+    };
+  }
+}
+
+async function judge(
+  rt: Runtime,
+  ctx: MessageDispatchHookContext,
+): Promise<MessageDispatchHookDecision | null> {
   const rows: HookRow[] = ctx.queuedMessages.length
     ? ctx.queuedMessages.map((q) => ({
         sender: q.senderThreadId ?? null,
         origin: q.originPluginId ?? null,
+        system: q.initiator === "system",
         text: textOf(q.content),
       }))
     : [
         {
           sender: ctx.senderThreadId ?? null,
           origin: ctx.originPluginId ?? null,
+          system: ctx.initiator === "system",
           text: textOf(ctx.input.blocks),
         },
       ];
   const own = rows.map((row) => {
     const w = workerTaskOf(rt, row.sender);
-    const r = w?.task.routine
-      ? rt.store.get(w.slug)?.routines.routines.find((x) => x.id === w.task.routine?.id)
-      : undefined;
-    const run = !!r && usesThreadSend(r);
+    const run = !!w && runSendsItself(rt, w.slug, w.task);
     return {
       ...row,
       marks: [...row.text.matchAll(MARK)].map((m) => m[1] as string),
@@ -862,52 +900,47 @@ export async function sendDispatch(
   };
   if (
     own.some((row) => row.ours && row.marks.length !== 1) ||
+    // The owner's own words and BB's notices may stand beside a send. Another thread's or
+    // plugin's message may not: nothing here approves it.
+    own.some((row) => !row.ours && !row.system && (row.sender || row.origin)) ||
     new Set(marked.map((row) => row.marks[0])).size !== marked.length ||
     !hasSends(rt.store.root)
   )
     return stale;
-  try {
-    for (const row of marked) {
-      const at = look(rt.store.root, (db) => {
-        const a = db.attemptOfMark(row.marks[0] as string);
-        const s = a && db.send(a.send_id);
-        return a && s && a.result === null && db.holds(s, a.n) ? { a, s } : null;
-      });
-      const x = at?.a.expect;
-      const run = ctx.requestedExecution;
-      const differs = (want: string | null, got: string | null) => want !== null && want !== got;
-      if (
-        !at ||
-        !x ||
-        ctx.attempt !== "start-turn" ||
-        ctx.thread.id !== at.s.thread ||
-        row.origin !== rt.bb.pluginId ||
-        row.sender !== x.sender ||
-        payloadOf(row.text) !== x.payload ||
-        differs(x.provider, run.providerId) ||
-        differs(x.model, run.model) ||
-        differs(x.mode, run.permissionMode)
-      )
-        return stale;
-      if (rt.store.get(at.s.slug)) await loadProbes(rt, at.s.slug);
-      const lost = rightsProblem(rt, at.s.slug, at.s.proof, ctx.thread);
-      if (!lost) continue;
-      // This very attempt is stopped here, so it is known not to have started a turn.
-      change(rt.store, (db) => {
-        if (!db.holds(at.s, at.a.n)) return;
-        db.endAttempt(at.a, "refused", Date.now());
-        db.setState(at.s.id, "failed", Date.now(), { reason: `authority changed: ${lost}` });
-      });
-      rt.wakeSends();
+  for (const row of marked) {
+    const at = look(rt.store.root, (db) => {
+      const a = db.attemptOfMark(row.marks[0] as string);
+      const s = a && db.send(a.send_id);
+      return a && s && a.result === null && db.holds(s, a.n) ? { a, s } : null;
+    });
+    const x = at?.a.expect;
+    const run = ctx.requestedExecution;
+    const differs = (want: string | null, got: string | null) => want !== null && want !== got;
+    if (
+      !at ||
+      !x ||
+      ctx.attempt !== "start-turn" ||
+      ctx.thread.id !== at.s.thread ||
+      row.origin !== rt.bb.pluginId ||
+      row.sender !== x.sender ||
+      payloadOf(row.text) !== x.payload ||
+      differs(x.environment, ctx.environment?.id ?? ctx.thread.environmentId ?? null) ||
+      differs(x.provider, run.providerId) ||
+      differs(x.model, run.model) ||
+      differs(x.mode, run.permissionMode)
+    )
       return stale;
-    }
-  } catch (err) {
-    rt.bb.log.warn(`send dispatch: ${errMessage(err)}`);
-    return {
-      action: "wait",
-      reason: "The routine's message could not be checked yet.",
-      sendAt: Date.now() + 15 * SECOND,
-    };
+    if (rt.store.get(at.s.slug)) await loadProbes(rt, at.s.slug);
+    const lost = rightsProblem(rt, at.s.slug, at.s.proof, ctx.thread);
+    if (!lost) continue;
+    // This very attempt is stopped here, so it is known not to have started a turn.
+    change(rt.store, (db) => {
+      if (!db.holds(at.s, at.a.n)) return;
+      db.endAttempt(at.a, "refused", Date.now());
+      db.setState(at.s.id, "failed", Date.now(), { reason: `authority changed: ${lost}` });
+    });
+    rt.wakeSends();
+    return stale;
   }
   return marked.length === own.length ? { action: "proceed" } : null;
 }

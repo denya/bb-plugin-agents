@@ -50,6 +50,7 @@ export interface SendRow {
 export interface Expected {
   sender: string | null;
   payload: string;
+  environment: string | null;
   provider: string | null;
   model: string | null;
   mode: string | null;
@@ -196,6 +197,10 @@ export class DeliveryDb {
   }
   to(thread: string): SendRow[] {
     return this.sends("thread=?", thread);
+  }
+  /** Whether this run handed in any send. */
+  sentBy(slug: string, run: string): boolean {
+    return this.sends("slug=? AND instr(runs, ?)>0", slug, JSON.stringify(run)).length > 0;
   }
   threads(): string[] {
     return this.all("SELECT DISTINCT thread FROM sends WHERE thread IS NOT NULL").map((r) =>
@@ -389,4 +394,26 @@ export function behindSend(root: string, thread: string, at = Number.POSITIVE_IN
     root,
     (db) => db.holder(thread) !== null || db.waiting(thread).some((s) => s.queued_at <= at),
   );
+}
+
+/** A send that found no way out in this time is given up. */
+export const SEND_WAIT_MAX = 24 * 60 * 60_000;
+
+/** What a message that joins the line of this thread now waits for, or null. */
+export function lineAhead(
+  root: string,
+  thread: string,
+): { flying: boolean; reason: string | null; until: number | null } | null {
+  if (!hasSends(root)) return null;
+  return look(root, (db) => {
+    const flying = db.holder(thread) !== null;
+    const waiting = db.waiting(thread);
+    const last = waiting.at(-1);
+    if (!flying && !last) return null;
+    return {
+      flying,
+      reason: waiting[0]?.reason ?? null,
+      until: last ? last.queued_at + SEND_WAIT_MAX : null,
+    };
+  });
 }
