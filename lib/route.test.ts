@@ -323,20 +323,28 @@ test("the routed turn is the one its own request started", () => {
   expect(bindRoute([req(5, text, null), started(6, "t1")], { head, footer })).toEqual({
     state: "none",
   });
-  // AGT-629: unless the message went with no sender thread: the user may have joined it, in
-  // BB's queue, behind a message of their own, and BB records the pair without an origin.
-  const joined = [req(5, `Mine\n${text}`, null), started(6, "t1")];
-  expect(bindRoute(joined, { head, footer, typed: true })).toMatchObject({
+  // AGT-629: unless the message went with no sender thread and has left BB's queue: the user
+  // may have joined it there behind a message of their own, and BB records the group without
+  // an origin, each message a text item of its own.
+  const pair = req(5, "Mine", null);
+  const items = [...pair.data.input, { type: "text", text: "\n\n" }, { type: "text", text }];
+  const joined = [{ ...pair, data: { ...pair.data, input: items } }, started(6, "t1")];
+  expect(bindRoute(joined, { head, footer, joined: true })).toMatchObject({
     state: "bound",
     turnId: "t1",
   });
+  expect(bindRoute(joined, { head, footer })).toEqual({ state: "none" });
+  // The user's own words that quote the message are not it: the joined one after them is.
+  const quoted = [req(3, `Why does this wait?\n\n${text}`, null), started(4, "t0"), ...joined];
+  expect(bindRoute(quoted.slice(0, 2), { head, footer, joined: true })).toEqual({ state: "none" });
+  expect(bindRoute(quoted, { head, footer, joined: true })).toMatchObject({ turnId: "t1" });
   // Its own request is preferred, and another thread's or plugin's copy never counts.
   const own = [...joined, req(7, text, "agents"), started(8, "t2")];
-  expect(bindRoute(own, { head, footer, typed: true })).toMatchObject({ turnId: "t2" });
+  expect(bindRoute(own, { head, footer, joined: true })).toMatchObject({ turnId: "t2" });
   const told = req(5, text, null);
   const sent = { ...told, data: { ...told.data, senderThreadId: "thr_x" } };
   for (const row of [sent, req(5, text, "another")])
-    expect(bindRoute([row, started(6, "t1")], { head, footer, typed: true })).toEqual({
+    expect(bindRoute([row, started(6, "t1")], { head, footer, joined: true })).toEqual({
       state: "none",
     });
   // Rejected.

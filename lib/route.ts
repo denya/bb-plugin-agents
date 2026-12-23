@@ -394,15 +394,33 @@ export type Binding =
  * send's intentSeq) and the turn it started. Only a request of this plugin
  * whose text holds the footer and the head counts; BB's sender prefix does
  * not matter (substring test).
+ *
+ * AGT-629, `joined`: the message went with no sender thread and has left BB's queue
+ * (trackRoute asks). The user may have joined it there behind a message of their own; BB then
+ * records one request with that first message's origin (none), and each joined message stays
+ * a text item of its own. So such a request counts only when one whole text item is the
+ * message: the user's own words that quote it are not it.
  */
 export function bindRoute(
   rows: readonly EventRowLike[],
-  route: { head: string; footer: string; requestSeq?: number | null; typed?: true },
+  route: { head: string; footer: string; requestSeq?: number | null; joined?: boolean },
   pluginId = "agents",
 ): Binding {
   const holds = (r: EventRowLike) => {
     const text = inputText(r);
     return text.includes(route.footer) && text.includes(route.head);
+  };
+  const isItem = (r: EventRowLike) => {
+    const input = rec(r.data).input;
+    return (
+      Array.isArray(input) &&
+      input.some((i) => {
+        const t = rec(i).type === "text" ? rec(i).text : null;
+        return (
+          typeof t === "string" && t.startsWith(route.head) && t.trimEnd().endsWith(route.footer)
+        );
+      })
+    );
   };
   let reqIdx = -1;
   if (route.requestSeq != null) reqIdx = rows.findIndex((r) => r.seq === route.requestSeq);
@@ -411,13 +429,11 @@ export function bindRoute(
       (r) =>
         r.type === "client/turn/requested" && rec(r.data).originPluginId === pluginId && holds(r),
     );
-  // AGT-629: a message with no sender thread may be joined, in BB's queue, behind the user's
-  // own message; BB then records one request with that first message's origin: none.
-  if (reqIdx < 0 && route.typed)
+  if (reqIdx < 0 && route.joined)
     reqIdx = rows.findIndex((r) => {
       if (r.type !== "client/turn/requested") return false;
       const d = rec(r.data);
-      return (d.originPluginId ?? null) === null && !d.senderThreadId && holds(r);
+      return (d.originPluginId ?? null) === null && !d.senderThreadId && isItem(r);
     });
   if (reqIdx < 0) return { state: "none" };
   const req = rows[reqIdx] as EventRowLike;
@@ -1317,13 +1333,33 @@ async function goneFromQueue(rt: Runtime, r: NonNullable<Task["route"]>): Promis
   const queue = await rt.sdk.threads.queuedMessages
     .list({ threadId: r.threadId })
     .catch(() => null);
-  return (
-    !!queue &&
-    !queue.some((q) => {
-      const text = inputText({ data: { input: q.content } } as unknown as EventRowLike);
-      return text.includes(r.footer) && text.includes(r.head);
-    })
-  );
+  return !!queue && !inQueue(queue, r);
+}
+
+/** BB's queue holds the message: its own row, or (the send's answer was lost) a row with its text. */
+const inQueue = (
+  queue: ReadonlyArray<{ id: string; content: unknown }>,
+  r: NonNullable<Task["route"]>,
+) =>
+  queue.some((q) => {
+    if (r.queuedMessageId && q.id === r.queuedMessageId) return true;
+    const text = inputText({ data: { input: q.content } } as unknown as EventRowLike);
+    return text.includes(r.footer) && text.includes(r.head);
+  });
+
+/**
+ * AGT-629: a message that went with no sender thread, was not sent at once, and is no longer in
+ * BB's queue: it has gone, by itself or joined behind the user's own message. While it waits
+ * there, a request of the user's that holds its text is a quote of it, never its receipt.
+ * Asked before the events are read, as goneFromQueue is. Unread queue: not yet.
+ */
+async function leftQueue(rt: Runtime, r: NonNullable<Task["route"]>): Promise<boolean> {
+  if (routedSender(r, r.threadId) !== null || r.deliverySeq !== null || r.requestSeq !== null)
+    return false;
+  const queue = await rt.sdk.threads.queuedMessages
+    .list({ threadId: r.threadId })
+    .catch(() => null);
+  return !!queue && !inQueue(queue, r);
 }
 
 /** Reads the routed turn from the thread's events and moves the task on. */
@@ -1331,6 +1367,7 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   const r = task.route;
   if (!r || r.held || !isRoutedOpen(task)) return;
   const gone = await goneFromQueue(rt, r);
+  const joined = await leftQueue(rt, r);
   let rows: Awaited<ReturnType<Runtime["listEvents"]>>;
   try {
     rows = await receiptRows(rt, r.threadId, r.intentSeq ?? 0);
@@ -1341,7 +1378,7 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
     delete task.unread;
     await rt.store.saveTasks(slug);
   }
-  const b = bindRoute(rows, r);
+  const b = bindRoute(rows, { ...r, joined });
   if (b.state === "none") {
     if (gone && rows.length < RECEIPT_ROWS)
       await finish(
