@@ -279,7 +279,9 @@ import { testPlan } from "./test-area.ts";
 // message after the one that followed a stopped turn; one Retry for a desk gone in mid-turn.
 // AGT-605 (R3, R24, last pass): +3 for the rows of the minute reread, applied without a second
 // read that hangs or fails (2), and dropped when a newer read failed and they hold no end.
-const TEST_CEILING = 2432;
+// AGT-606 (WP3): +4 for a routine's own send (lib/send.test.ts): a mixed group at dispatch, a late
+// start of the first of two copies, the bounds of the owner's say, no right without sections.
+const TEST_CEILING = 2436;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

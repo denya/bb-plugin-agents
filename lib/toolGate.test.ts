@@ -60,6 +60,7 @@ test('level: "error" appears only at the known fault sites', () => {
     // handOffLater only when ask() threw, the desk watch's stuck turn (AGT-260),
     // a thread that stays unreadable, and a desk's reply given up as unread (AGT-605)
     "runtime.ts": 7,
+    "send.ts": 1, // a routine's own message failed, hangs or is in doubt (AGT-606)
     "verify.ts": 1, // the send check itself failed
   };
   const dir = import.meta.dir;
