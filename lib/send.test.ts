@@ -16,6 +16,7 @@ import {
   approvedRunEvents,
   cachedProbes,
   loadProbes,
+  probeRunSettled,
   saveProbes,
   setProbeApproval,
   sweepProbes,
@@ -621,6 +622,30 @@ test("without sections a run's brief stays as it was", async () => {
   expect(sha256(long.block)).toBe(
     "f23916a6c144ee5574f55b57f0bb7fefa48e01ca8509b59e4bda57d52298e292",
   );
+});
+
+test("a question keeps the run's batch; answered after an edit, the run may do nothing new", async () => {
+  const { rt, r, task } = await firedRun(2, true);
+  const batch = approvedRunEvents(rt, "s", task);
+  expect(batch).toHaveLength(2);
+  task.state = "needs_you";
+  task.needsYou = {
+    type: "question",
+    text: "Which one?",
+    interactionId: null,
+    since: new Date().toISOString(),
+  };
+  // Neither its own settling nor the probe's next checks take the batch away.
+  await probeRunSettled(rt, "s", task);
+  later(10);
+  await sweepProbes(rt, Date.now());
+  expect(approvedRunEvents(rt, "s", task)).toBeNull();
+  task.state = "running";
+  task.needsYou = null;
+  expect(approvedRunEvents(rt, "s", task)).toEqual(batch);
+  r.rev += 1;
+  const none = recordNone(rt, "thr_run2", { events: "all", reason: "Known already." });
+  await expect(none).rejects.toMatchObject({ code: "forbidden" });
 });
 
 test("the older commands refuse a routine with sections and store nothing", async () => {

@@ -1737,6 +1737,8 @@ export interface TaskRoutine {
   probe?: true;
   /** AGT-606: started while the routine had sections to send into; a later edit frees nothing. */
   ownSends?: true;
+  /** AGT-606: the rules it started with ask for an outcome of every message; a later edit does not. */
+  owesOutcomes?: true;
   /** AGT-588: a probe was attached to the routine at task creation (or probes.json was unreadable, fail closed). */
   hasProbe?: true;
   /** AGT-593: probe events in this run's batch that had no case-step record when it finished. */

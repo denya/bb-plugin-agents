@@ -22,6 +22,7 @@ import {
   loadProbes,
   probeScopeHash,
   probeStopped,
+  startedOnEvents,
 } from "./probes.ts";
 import { workerTaskOf } from "./progress.ts";
 import {
@@ -351,9 +352,10 @@ export async function recordNone(
 }
 
 /**
- * Why a probe run may not end well yet, or null: the routine asks for an outcome of every
- * message, and some have none, from this run or an earlier one. Without the approval of this
- * very run nothing can be counted, so that fails too. Any state of a send is an outcome.
+ * Why a probe run may not end well yet, or null: the rules it started with ask for an outcome
+ * of every message, and some have none, from this run or an earlier one. Without the batch of
+ * this very run nothing can be counted, so that fails too. Any state of a send is an outcome.
+ * An edit of the routine since then changes what the run may do, not what it owes.
  */
 export async function eventOutcomesProblem(
   rt: Runtime,
@@ -362,18 +364,20 @@ export async function eventOutcomesProblem(
 ): Promise<string | null> {
   const run = task.routine;
   const r = rt.store.get(slug)?.routines.routines.find((x) => x.id === run?.id);
-  if (!run?.probe || !r?.requireEventOutcomes || !usesThreadSend(r)) return null;
+  // A run with no note of it started before the note existed: the same revision, the same rules.
+  const asked = r?.rev === run?.rev && !!r?.requireEventOutcomes && usesThreadSend(r);
+  if (!run?.probe || !(run.owesOutcomes || asked)) return null;
   // The run ended well before: this is a later turn of its work, about something else.
   const row = rt.store.require(slug).routines.runs.find((x) => x.id === run.run);
   if (row?.status === "reported" || row?.status === "quiet") return null;
   // A run may end right after a start, before anything else read the file.
   await loadProbes(rt, slug);
-  const approved = approvedRunEvents(rt, slug, task);
-  if (!approved)
-    return "The approved batch of this run is gone or no longer valid, so its outcomes could not be checked.";
-  const events = [...new Set(approved)];
+  const batch = startedOnEvents(rt, slug, task);
+  if (!batch)
+    return "The approved batch of this run is gone, so its outcomes could not be checked.";
+  const events = [...new Set(batch)];
   const missing = hasSends(rt.store.root)
-    ? look(rt.store.root, (db) => events.filter((e) => !db.disposition(slug, r.id, e)))
+    ? look(rt.store.root, (db) => events.filter((e) => !db.disposition(slug, run.id, e)))
     : events;
   return missing.length ? `No outcome recorded for ${missing.length} message(s).` : null;
 }

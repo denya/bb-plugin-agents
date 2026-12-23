@@ -9,6 +9,7 @@ import { gmailErrorDetail } from "./gmail-gateway.ts";
 // - The cursor advances when the run it started settles as done, quiet, with a
 //   question, or failed after a worker thread actually started (`pendingOutcome`),
 //   preventing duplicate wakeups; a skip, refusal, or pre-thread failure leaves it.
+//   A question of a run that sends by itself holds it until the run ends (AGT-606).
 // - Probe-started runs have their own guard (gap, slow-down, daily caps), are
 //   charged here, not in routines.json, and never need the user's yes.
 //
@@ -725,15 +726,25 @@ export function probeApprovalValid(
 }
 
 /**
+ * AGT-606: the events this very run was started on, or null when its proof is gone. What the
+ * run owes, whatever was edited since; it gives no right to act.
+ */
+export function startedOnEvents(rt: Runtime, slug: string, task: Task): readonly string[] | null {
+  const run = task.routine;
+  if (!run?.probe) return null;
+  const pending = cachedProbes(rt, slug)?.probes.find((p) => p.routineId === run.id)?.pending;
+  if (!pending?.approval || pending.run !== run.run || pending.task !== task.ref) return null;
+  return [...pending.approval.events];
+}
+
+/**
  * AGT-606 (D-181): the event ids approved for this running probe run, or null. The one
  * place that answers it; a batch kept for a later try would plug in here.
  */
 export function approvedRunEvents(rt: Runtime, slug: string, task: Task): readonly string[] | null {
-  const run = task.routine;
-  if (!run?.probe || task.state !== "running" || !task.threadId) return null;
-  const pending = cachedProbes(rt, slug)?.probes.find((p) => p.routineId === run.id)?.pending;
-  if (!pending?.approval || pending.run !== run.run || pending.task !== task.ref) return null;
-  return probeApprovalValid(rt, slug, run.id, null, task) ? [...pending.approval.events] : null;
+  if (!task.routine || task.state !== "running" || !task.threadId) return null;
+  const events = startedOnEvents(rt, slug, task);
+  return events && probeApprovalValid(rt, slug, task.routine.id, null, task) ? events : null;
 }
 
 /** Verify the account again immediately before launching a previously queued Gmail run. */
@@ -1135,7 +1146,11 @@ export function pendingOutcome(rt: Runtime, slug: string, pend: ProbePending): O
   // AGT-568: the recorded proof that no worker existed.
   if (run?.neverStarted) return "drop";
   // A question to the user: the run did read the messages (design §4, step 5).
-  if (task?.state === "needs_you" && task.needsYou?.type === "question") return "advance";
+  // AGT-606: a run that sends by itself goes on after the answer, so its batch stays its own.
+  const r = record.routines.routines.find((x) => x.id === task?.routine?.id);
+  const resumes = task?.routine?.owesOutcomes || (r && usesThreadSend(r));
+  if (task?.state === "needs_you" && task.needsYou?.type === "question" && !resumes)
+    return "advance";
   if (!run) return task?.threadId ? "advance" : "drop";
   if ((run.started || task?.threadId) && run.status === "failed") return "advance";
   if (run.status === "reported" || run.status === "quiet") return "advance";

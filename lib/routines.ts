@@ -65,6 +65,7 @@ import type { Runtime } from "./runtime.ts";
 import { errMessage, expandPath, isLive, isSandbox } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { cut, fence, renderBindings } from "./seed.ts";
+import { eventOutcomesProblem } from "./send.ts";
 import { closeEnded } from "./taskLife.ts";
 import {
   archiveCheck,
@@ -2381,7 +2382,11 @@ async function routineTask(
       report: r.action.report,
       // AGT-341 (D-038): set at birth too, so the desk's wake gets the probe line.
       ...(run.cause === "probe"
-        ? { probe: true as const, briefQuote: briefQuoteOf(r.action.brief) }
+        ? {
+            probe: true as const,
+            briefQuote: briefQuoteOf(r.action.brief),
+            ...(usesThreadSend(r) && r.requireEventOutcomes ? { owesOutcomes: true as const } : {}),
+          }
         : {}),
       ...(hasProbe ? { hasProbe: true as const } : {}),
       ...(usesThreadSend(r) ? { ownSends: true as const } : {}),
@@ -2595,6 +2600,14 @@ export async function settleRun(
       // once it waited ROUTINE_QUESTION_MS; till then new runs wait (B-052).
       if (task.needsYou?.type !== "question") return;
       if (task.needsYou.dismissedAt) {
+        // AGT-606: a dismissed question ends the run, but not what it still owes.
+        const owed = await eventOutcomesProblem(rt, slug, task);
+        if (owed) {
+          run.status = "failed";
+          run.note = `question dismissed. ${owed}`;
+          if (r) await countFailure(rt, slug, r, run.note, task, run);
+          break;
+        }
         run.status = "reported";
         run.note = "question dismissed";
         break;
