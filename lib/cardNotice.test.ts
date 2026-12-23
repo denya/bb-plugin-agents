@@ -187,7 +187,7 @@ test("a reply in a wake that also carries something else is about no card", asyn
     (w) => w.work("t_bbbbbb", { state: "needs_you", needsYou: { ...question } }),
     // A question card an earlier turn already told of: it still waits on the user.
     async (w) => {
-      const needsYou = { ...question, type: "native-question", interactionId: "int_0" };
+      const needsYou = { type: "native-question", text: question.text, interactionId: "int_0" };
       const t = w.work("t_bbbbbb", { state: "needs_you", needsYou });
       const e = await w.rt.taskEntry("s", t, "needs_you", "b:asks", {
         text: question.text,
