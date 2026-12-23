@@ -264,7 +264,9 @@ import { testPlan } from "./test-area.ts";
 // (lib/caseBinding.test.ts): six variants keep the hold and send once; other holds behave as before.
 // AGT-606 (WP6): +8 for `independent-check` (lib/check.test.ts): who may ask and who answers, limit and
 // unknown quota, no usable answer, one deadline, stored answers, insufficient, pages, changed pages.
-const TEST_CEILING = 2406;
+// AGT-606 (D-211): +1 for a model excluded from independent-check under each of its catalog names
+// (lib/check.test.ts): for the caller and for avoid, on a fresh run and on a stored answer.
+const TEST_CEILING = 2407;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
