@@ -402,8 +402,15 @@ send into; `mayOpen: true` also allows a new thread there. Only a non-empty
 `sendSections` opts a routine in. `requireEventOutcomes: true` asks for an
 outcome for every event of a run and gives no right to send. Left out, a field
 keeps its value; `[]` or `false` clears it. Both are part of the scope hash
-only when set, and a change raises the routine's revision. This version stores
-and shows the two fields; nothing sends by them yet.
+only when set, and a change raises the routine's revision; the same list in
+another order is no change, and the saved order stays (`threadSendTargets`
+too). While `sendSections` is set, `threadSendTargets` changes under the same
+strict rule. If the saved scope of a routine with either field was changed
+outside the chat, only the user's own message in this chat, in a turn that read
+no other thread, saves it again: the Routines panel, a proposed change's Apply
+and the terminal are refused. A routine with `sendSections` cannot be moved to
+another agent. This version stores and shows the two fields; nothing sends by
+them yet.
 
 ### Deleting an agent
 

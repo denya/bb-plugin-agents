@@ -740,6 +740,69 @@ test("AGT-606: a bad section list, another agent's turn, the command line and a 
   expect(delegatedChangeRefusal(routine, { label: "x" }, false)).toBeNull();
 });
 
+test("AGT-606: with sections set, only the user's own untainted message changes the thread list or signs a scope changed outside the chat", async () => {
+  const { decideEdit, proposeEdit, saveRoutine, scopeHashOf, storeFromPanel, updateRoutine } =
+    await import("./routines.ts");
+  const { rt, record, routine } = await routineWithTargets([FOREIGN]);
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  const ownTurn = () => startTurn(record.agent.frontDesk, entry?.id ?? null);
+  const { id } = routine;
+  const elsewhere = (patch: object) =>
+    saveRoutine(rt, "s", { id, ...patch }, Date.now(), { tainted: false });
+  ownTurn();
+  // Without sections another agent's turn with the user's say still changes the thread list.
+  await elsewhere({ threadSendTargets: [] });
+  await elsewhere({ threadSendTargets: [FOREIGN] });
+  expect(routine.threadSendTargets).toEqual([FOREIGN]);
+  await saveRoutine(rt, "s", { id, sendSections: [{ section: "sec_a" }] });
+  const saved = structuredClone(routine);
+  await expect(elsewhere({ threadSendTargets: [] })).rejects.toThrow(/which threads/);
+  expect(routine).toEqual(saved);
+  // Another field, or the same list again, is still theirs to save.
+  await elsewhere({ label: "each morning", threadSendTargets: [FOREIGN] });
+  expect([routine.label, routine.rev]).toEqual(["each morning", saved.rev]);
+
+  // A proposed change waits on its card while the file gets an opening right by hand.
+  await proposeEdit(rt, "s", { id, label: "proposed" });
+  routine.sendSections = [{ section: "sec_a", mayOpen: true }];
+  const before = structuredClone(routine);
+  const at = routine.pendingEdit?.proposedAt ?? "";
+  for (const save of [
+    () => elsewhere({ label: "x" }),
+    () => decideEdit(rt, "s", { id, at, apply: true }),
+    () => storeFromPanel(rt, "s", { id, title: "x" }, Date.now()),
+    () => updateRoutine(rt, "s", id, { title: "x" }, { via: "cli" }, Date.now(), true),
+  ]) {
+    await expect(save()).rejects.toThrow(/changed outside the chat/);
+    expect(routine).toEqual(before);
+  }
+  await saveRoutine(rt, "s", { id, sendSections: [{ section: "sec_a" }] });
+  expect(routine.sendSections).toEqual([{ section: "sec_a" }]);
+  expect(routine.scopeHash).toBe(scopeHashOf(routine));
+});
+
+test("AGT-606: a list saved again in another order keeps its order, hash and revision", async () => {
+  const { saveRoutine } = await import("./routines.ts");
+  const { rt, record, routine } = await routineWithTargets();
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? null);
+  const a = { section: "sec_a" };
+  const b = { section: "sec_b", mayOpen: true };
+  await saveRoutine(rt, "s", { id: routine.id, sendSections: [a, b] });
+  const { rev, scopeHash } = routine;
+  expect(await saveRoutine(rt, "s", { id: routine.id, sendSections: [b, a] })).toMatchObject({
+    changed: [],
+  });
+  expect([routine.rev, routine.scopeHash]).toEqual([rev, scopeHash]);
+  expect(routine.sendSections?.map((s) => s.section)).toEqual(["sec_a", "sec_b"]);
+  // The opening right moved to the other section: the same ids, another list.
+  await saveRoutine(rt, "s", {
+    id: routine.id,
+    sendSections: [{ ...a, mayOpen: true }, { section: "sec_b" }],
+  });
+  expect(routine.rev).toBe(rev + 1);
+});
+
 test("AGT-262: a routine run asks the thread on its list, and another of the user's threads too (AGT-270); the command line cannot set a list", async () => {
   const { threadAsk } = await import("./ask.ts");
   const { addRoutine } = await import("./routines.ts");

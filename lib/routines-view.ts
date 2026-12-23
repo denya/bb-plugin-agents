@@ -32,6 +32,7 @@ import {
   storeFromPanel,
   triggerOf,
   unapproved,
+  usesThreadSend,
 } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage, isLive } from "./runtime.ts";
@@ -632,12 +633,20 @@ export async function moveRoutine(
     const list = rt.store.require(from).routines.routines;
     const i = list.findIndex((x) => x.id === id);
     if (i < 0) return null;
+    // AGT-606: Turn on would approve sections that neither the list nor the approval shows.
+    const found = list[i];
+    if (found && usesThreadSend(found)) return "sends" as const;
     const [taken] = list.splice(i, 1);
     await rt.store.saveRoutines(from);
     await rt.store.appendLog(from, `routine «${taken?.title}» moved to ${to}`);
     return taken ?? null;
   });
   if (!r) return { ok: false, text: "This routine no longer exists." };
+  if (r === "sends")
+    return {
+      ok: false,
+      text: `This routine may send into sections, and that right does not move to another agent. Ask «${dst.agent.name}» in its chat to create the routine.`,
+    };
   await rt.store.run(to, async () => {
     const file = rt.store.require(to).routines;
     const ids = new Set(file.routines.map((x) => x.id));

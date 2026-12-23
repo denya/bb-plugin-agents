@@ -530,7 +530,7 @@ export function delegatedChangeRefusal(
   if (changesSendRules(r, args)) return SEND_RULES_REFUSAL;
   // AGT-606: a save signs the scope again, so send rules changed outside the chat
   // are never signed by a change the user left to the agent.
-  if ((usesThreadSend(r) || r.requireEventOutcomes) && scopeHashOf(r) !== r.scopeHash)
+  if (unsignedSendRules(r))
     return "its saved scope changed outside the chat; only the user unblocks it";
   const scope = tainted ? "schedule" : d.scope;
   if (scope === "all") return null;
@@ -561,16 +561,25 @@ function sameTargets(a: readonly string[] | undefined, b: readonly string[] | un
 const SEND_RULES_REFUSAL =
   "only the user, in their own message, changes which sections its runs may send into and whether they must record outcomes";
 
-/** AGT-606: the save would change the routine's sections, their opening rights or the outcome rule. */
-function changesSendRules(r: Routine | undefined, args: Partial<SaveArgs>): boolean {
+/** AGT-606: the same sections with the same opening rights, in any order. */
+function sameSections(a: SaveArgs["sendSections"], b: SaveArgs["sendSections"]): boolean {
   const keys = (list: SaveArgs["sendSections"]) =>
     (list ?? []).map((s) => JSON.stringify([s.section.trim(), s.mayOpen === true]));
+  return sameTargets(keys(a), keys(b));
+}
+
+/** AGT-606: the save would change the routine's sections, their opening rights or the outcome rule. */
+function changesSendRules(r: Routine | undefined, args: Partial<SaveArgs>): boolean {
   return (
-    (args.sendSections !== undefined &&
-      !sameTargets(keys(args.sendSections), keys(r?.sendSections))) ||
+    (args.sendSections !== undefined && !sameSections(args.sendSections, r?.sendSections)) ||
     (args.requireEventOutcomes !== undefined &&
       args.requireEventOutcomes !== !!r?.requireEventOutcomes)
   );
+}
+
+/** AGT-606: the routine carries send rules, and its scope is not the one that was approved. */
+function unsignedSendRules(r: Routine): boolean {
+  return (usesThreadSend(r) || !!r.requireEventOutcomes) && scopeHashOf(r) !== r.scopeHash;
 }
 
 /** AGT-606: the section list as given, checked and in the stored shape (true flags only). */
@@ -807,16 +816,21 @@ export async function saveRoutine(
         "This turn read another thread or session; which threads a routine may write into changes only in a turn that did not. Ask the user to say it again.",
       );
   }
-  // AGT-606: stricter than the thread list: not by a relayed approval, a delegate or
-  // another agent's turn either.
-  if (
-    changesSendRules(
-      rt.store.require(slug).routines.routines.find((x) => x.id === args.id),
-      args,
-    )
-  ) {
+  // AGT-606: stricter than the thread list alone: not by a relayed approval, a delegate or
+  // another agent's turn either. With sections set, the thread list narrows them, so
+  // clearing or replacing it widens what a run may do and falls under the same check.
+  const saved = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
+  const rules = changesSendRules(saved, args);
+  const narrowing =
+    !!saved &&
+    usesThreadSend(saved) &&
+    args.threadSendTargets !== undefined &&
+    !sameTargets(args.threadSendTargets, saved.threadSendTargets);
+  if (rules || narrowing) {
     if (onBehalf || !userTurn(rt, slug))
-      throw new Error(`Not saved: ${SEND_RULES_REFUSAL}. Ask them to say it in this agent's chat.`);
+      throw new Error(
+        `Not saved: ${rules ? SEND_RULES_REFUSAL : "only the user, in their own message, changes which threads a routine with sections may write into"}. Ask them to say it in this agent's chat.`,
+      );
     if (isTainted(rt, slug))
       throw new Error(
         "This turn read another thread or session; which sections a routine may send into and whether it must record outcomes change only in a turn that did not. Ask the user to say it again.",
@@ -1041,6 +1055,17 @@ async function storeRoutine(
     throw new Error(
       `«${existing.title}» is blocked or was changed outside the chat; only the user unblocks it.`,
     );
+  // AGT-606: a save signs the whole scope. Send rules that nobody approved are signed only
+  // by the user's own untainted message in this chat: another agent's turn, the panel, a
+  // proposal's card and the terminal do not show them.
+  if (
+    existing &&
+    unsignedSendRules(existing) &&
+    !(source?.via === "user-turn" && userTurn(rt, slug) && !isTainted(rt, slug))
+  )
+    throw new Error(
+      `«${existing.title}» was changed outside the chat and carries sections to send into or required outcomes; only the user saves it again, in their own message in this agent's chat, in a turn that read no other thread.`,
+    );
   const live = via !== "import";
   if (
     !existing &&
@@ -1136,14 +1161,24 @@ async function storeRoutine(
     const over = plannedBudgetProblem(rt, slug, trigger, existing?.id ?? null, now);
     if (over) throw new Error(over);
   }
-  const targets =
+  // The same members in another order are no change: the saved list keeps its order, so
+  // the hash and the revision a running probe was approved under stay.
+  const givenTargets =
     args.threadSendTargets === undefined || via !== "chat"
       ? undefined
       : await checkedTargets(rt, slug, args.threadSendTargets);
-  const sections =
+  const targets =
+    givenTargets?.length && sameTargets(givenTargets, existing?.threadSendTargets)
+      ? undefined
+      : givenTargets;
+  const givenSections =
     args.sendSections === undefined || via !== "chat"
-      ? existing?.sendSections
+      ? undefined
       : checkedSections(args.sendSections);
+  const sections =
+    givenSections && !sameSections(givenSections, existing?.sendSections)
+      ? givenSections
+      : existing?.sendSections;
   const outcomes =
     args.requireEventOutcomes === undefined || via !== "chat"
       ? existing?.requireEventOutcomes

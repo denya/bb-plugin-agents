@@ -245,7 +245,9 @@ import { testPlan } from "./test-area.ts";
 // it is empty only when the archive answered and holds no row left to deliver.
 // AGT-606 (WP1): +2 for a routine's sections and required outcomes (lib/route-flow.test.ts): every
 // change raises the revision and clearing returns the old hash; refused lists and ways in.
-const TEST_CEILING = 2356;
+// +3 for its review (W1-W4): who changes the thread list or signs an outside change once sections
+// are set, a reordered list is no change, a routine with sections does not move to another agent.
+const TEST_CEILING = 2359;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

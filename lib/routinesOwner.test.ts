@@ -61,3 +61,21 @@ test("a routine of an archived agent moves to a live one, off and unapproved", a
   expect(pendingApprovals(rt, "security")).toHaveLength(1);
   expect((await moveRoutine(rt, "hub", "rt_hub00001", "old")).text).toContain("archived");
 });
+
+test("AGT-606: a routine with sections to send into does not move; one with only a thread list or the outcome rule does", async () => {
+  const { rt, store } = await world();
+  const old = () => store.require("old").routines.routines;
+  Object.assign(old()[0] as Routine, { sendSections: [{ section: "sec_a" }] });
+  const before = structuredClone(old());
+  const refused = await moveRoutine(rt, "old", "rt_old00001", "security");
+  expect(refused).toMatchObject({ ok: false });
+  expect(refused.text).toContain("sections");
+  expect(old()).toEqual(before);
+  expect(store.require("security").routines.routines).toEqual([]);
+  delete old()[0]?.sendSections;
+  Object.assign(old()[0] as Routine, {
+    threadSendTargets: ["thr_a"],
+    requireEventOutcomes: true,
+  });
+  expect((await moveRoutine(rt, "old", "rt_old00001", "security")).ok).toBe(true);
+});
