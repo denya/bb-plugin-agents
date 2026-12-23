@@ -236,6 +236,9 @@ export function listAgents(rt: Runtime): AgentSummary[] {
   return rt.store.slugs().map((s) => summarize(rt, s));
 }
 
+/** Runs that carry data of their own: messages, a script's data, a thread's failure. */
+const EVENT_CAUSES: ReadonlySet<string> = new Set(["probe", "cli", "thread"]);
+
 /** AGT-611: the overview's list of work across agents. A read. */
 export async function houseRead(rt: Runtime, now = Date.now()): Promise<HouseWorks> {
   const agents = await Promise.all(
@@ -251,12 +254,24 @@ export async function houseRead(rt: Runtime, now = Date.now()): Promise<HouseWor
         tasks: rec.tasks.tasks,
         entries: rt.store.view(slug),
         choices: rec.exchanges.choices ?? [],
+        eventRuns: new Set(
+          rec.routines.runs.filter((r) => EVENT_CAUSES.has(r.cause)).map((r) => r.id),
+        ),
         slotsFull: rt.liveCount(slug) >= rt.maxWorkersFor(slug),
         activity: archived || sandbox ? new Map<string, number>() : await rt.lastActivity(slug),
       };
     }),
   );
   return houseWorks(agents, now, { approvalMs: APPROVAL_WAIT_MS });
+}
+
+/** works.list for its caller: the page (a client of BB), never another plugin. */
+export function worksList(
+  rt: Runtime,
+  caller: { readonly kind: "client" | "plugin"; readonly pluginId?: string },
+): Promise<HouseWorks> {
+  if (caller.kind !== "client") throw new Error("The list of work is for the Agents page only.");
+  return houseRead(rt);
 }
 
 /** The owner can open About; an agent can only read a card it can reach. */

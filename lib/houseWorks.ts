@@ -55,6 +55,8 @@ export interface HouseAgent {
   tasks: readonly Task[];
   entries: readonly PublicEntry[];
   choices: readonly Choice[];
+  /** Ids of routine runs started by an event of their own: another run does not do their work. */
+  eventRuns?: ReadonlySet<string>;
   slotsFull: boolean;
   /** Epoch ms of the newest event in a running work's thread; absent when not known. */
   activity: ReadonlyMap<string, number>;
@@ -67,7 +69,7 @@ const FAILED_DAYS = 7;
 const GRACE_MS = 10 * MINUTE;
 
 /** The rule behind «Failed or overdue», as the page says it. */
-export const LATE_RULE = `Failed in the last ${FAILED_DAYS} days and not closed, ${GRACE_MS / MINUTE} minutes past its own time, or no activity for ${STALL_MS / MINUTE} minutes (${STALL_COMPUTER_MS / MINUTE} in a browser).`;
+export const LATE_RULE = `Failed in the last ${FAILED_DAYS} days and not closed, ${GRACE_MS / MINUTE} minutes past its own time or with a thread that cannot be read, or no activity for ${STALL_MS / MINUTE} minutes (${STALL_COMPUTER_MS / MINUTE} in a browser).`;
 
 const WAIT_CAUSE: Record<string, string> = {
   limit: "the model limit to reset",
@@ -99,13 +101,14 @@ function queuedState(t: Task, slotsFull: boolean): State {
 }
 
 function runningState(t: Task, active: number | undefined, now: number): State {
-  if (t.unread)
+  const wait = t.recovery?.phase === "waiting" ? t.recovery : null;
+  // A wait that is not over needs nothing from the thread; past it, the thread is what is stuck.
+  if (t.unread && !(wait?.until && Date.parse(wait.until) > now))
     return {
       status: "its thread cannot be read",
       by: { word: "since", at: t.unread.since },
       late: now - Date.parse(t.unread.since) > GRACE_MS,
     };
-  const wait = t.recovery?.phase === "waiting" ? t.recovery : null;
   if (wait) {
     // A parked work of a cause this list has no words for waits for its own next check
     // (D-157: the list names no one's kind of work).
@@ -116,8 +119,10 @@ function runningState(t: Task, active: number | undefined, now: number): State {
     const late = now - Date.parse(until) > GRACE_MS;
     return { status, by: { word: late ? "due" : "until", at: until }, late };
   }
-  if (active !== undefined && now - active >= (t.computer ? STALL_COMPUTER_MS : STALL_MS))
-    return { status: "no activity", by: { word: "since", at: iso(active) }, late: true };
+  // A new turn may not have written an event yet: its start counts too.
+  const last = active && Math.max(active, Date.parse(t.startedAt ?? "") || 0);
+  if (last && now - last >= (t.computer ? STALL_COMPUTER_MS : STALL_MS))
+    return { status: "no activity", by: { word: "since", at: iso(last) }, late: true };
   return { status: t.state === "starting" ? "starting" : "working", by: null };
 }
 
@@ -193,9 +198,12 @@ export function houseWorks(
       const e = newest.get(`${t.ref}|${event}`);
       return e && e.audience !== "internal" && !e.returnedTo ? e.id : null;
     };
+    /** Its messages or data are its own: a later run of the routine had others. */
+    const ownEvent = (t: Task) =>
+      !!t.routine && (!!t.routine.probe || !!a.eventRuns?.has(t.routine.run));
     const okRuns = new Map<string, string>();
     for (const t of a.tasks)
-      if (t.routine && t.state === "done" && t.finishedAt)
+      if (t.routine && !ownEvent(t) && t.state === "done" && t.finishedAt)
         if (t.finishedAt > (okRuns.get(t.routine.id) ?? "")) okRuns.set(t.routine.id, t.finishedAt);
 
     for (const t of a.tasks) {
@@ -266,23 +274,30 @@ export function houseWorks(
         }
         case "failed":
           if (!since(ended, FAILED_DAYS * DAY)) break;
-          // The next run of the routine did the work.
-          if (t.routine && (okRuns.get(t.routine.id) ?? "") > ended) break;
+          // The next scheduled run of the routine did the work.
+          if (t.routine && !ownEvent(t) && (okRuns.get(t.routine.id) ?? "") > ended) break;
           put(
             "late",
             { status: "failed", text: line(t.result?.text), entryId: cardOf(t, "failed") },
             ended,
           );
           break;
-        case "stopped":
-          if (t.stoppedFor !== "approval" || t.stoppedBy === "user") break;
+        case "stopped": {
+          // Runtime.endGone: a failed result and no thread. Nobody sends its messages again.
+          const gone = ownEvent(t) && !t.threadId && t.result?.status === "failed";
+          if ((t.stoppedFor !== "approval" && !gone) || t.stoppedBy === "user") break;
           if (!since(ended, FAILED_DAYS * DAY)) break;
           put(
             "late",
-            { status: "stopped: an approval got no answer", entryId: cardOf(t, "stopped") },
+            {
+              status: `stopped: ${gone ? "its thread is gone" : "an approval got no answer"}`,
+              text: gone ? line(t.result?.text) : null,
+              entryId: cardOf(t, "stopped"),
+            },
             ended,
           );
           break;
+        }
         case "done":
         case "review":
           if (!since(ended, DAY)) break;

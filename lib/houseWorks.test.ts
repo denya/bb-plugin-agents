@@ -1,11 +1,13 @@
 // AGT-611: one list of work across agents, by what its state says now.
 
 import { beforeAll, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { fakeRuntime } from "./fakes.ts";
 import { type HouseAgent, houseWorks, statusWords, type WorkRow } from "./houseWorks.ts";
-import { houseRead } from "./ops.ts";
+import { houseRead, worksList } from "./ops.ts";
 import type { Choice, PublicEntry, Task } from "./types.ts";
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -171,6 +173,54 @@ test("failed work shows for seven days, unless closed or a later run of its rout
     ["t_8", "failed", null, null],
   ]);
   expect(s.routineRunsDone).toBe(1);
+});
+
+test("a run started by its own event stays until its work is done, whatever ran later", async () => {
+  const routine = (run: string, probe = true) => ({ id: "r_1", run, ...(probe ? { probe } : {}) });
+  const failed = (ref: string, r: object) => t(ref, "failed", { finishedAt: ago(30), routine: r });
+  const ok = (ref: string, r: object) => t(ref, "done", { finishedAt: ago(5), routine: r });
+  const refs = (tasks: Task[], eventRuns: string[] = []) =>
+    read(agent("a", tasks, { eventRuns: new Set(eventRuns) })).late.map((r) => r.ref);
+  // Two batches of messages: the second one's success says nothing of the first.
+  expect(refs([failed("t_1", routine("run_1")), ok("t_2", routine("run_2"))])).toEqual(["t_1"]);
+  // A run fired with data of its own, by a script or a failed thread.
+  const fired = [failed("t_1", routine("run_1", false)), ok("t_2", routine("run_2", false))];
+  expect(refs(fired, ["run_1", "run_2"])).toEqual(["t_1"]);
+  // A batch does not do the scheduled run's work either; the next scheduled run does.
+  expect(refs(fired, ["run_2"])).toEqual(["t_1"]);
+  expect(refs(fired)).toEqual([]);
+
+  // Its thread went away: the run ended with nothing done, and its messages are not sent again.
+  const { rt } = await fakeRuntime({});
+  const batch = (ref: string, extra = {}) =>
+    t(ref, "running", { threadId: `thr_${ref}`, routine: routine(`run_${ref}`), ...extra });
+  const gone = batch("t_3");
+  rt.store.require("s").tasks.tasks.push(
+    gone,
+    ok("t_4", routine("run_4")),
+    // The user's own Stop, and one with no thread left from an earlier end.
+    { ...batch("t_5"), state: "stopped", stoppedBy: "user", finishedAt: ago(1) },
+  );
+  await rt.endGone("s", gone, "deleted");
+  expect((await houseRead(rt)).late).toMatchObject([
+    { ref: "t_3", status: "stopped: its thread is gone", text: "Ended: its thread was deleted." },
+  ]);
+});
+
+test("a wait that is not over is not late when its thread cannot be read", () => {
+  const work = (ref: string, until: string | null) =>
+    t(ref, "running", {
+      startedAt: ago(55),
+      unread: { since: ago(12) },
+      recovery: { phase: "waiting", cause: "limit", step: "park", since: ago(50), until },
+    });
+  const s = read(agent("a", [work("t_1", ago(-30)), work("t_2", ago(11)), work("t_3", null)]));
+  expect(lines(s.running)).toEqual([["Work t_1", "waits for the model limit to reset", "until"]]);
+  // Over, or with no time of its own: what is known is that the thread cannot be read.
+  expect(lines(s.late)).toEqual([
+    ["Work t_2", "its thread cannot be read", "since"],
+    ["Work t_3", "its thread cannot be read", "since"],
+  ]);
 });
 
 test("work past its own time, silent, unreadable or behind work that ended in vain is late", () => {
@@ -357,6 +407,79 @@ test("the last activity is read from the thread, at most once in 30 s", async ()
   ]);
   await houseRead(rt);
   expect(reads).toBe(1);
+});
+
+test("the newest event counts, however many came since the chat read the thread", async () => {
+  // The chat's status line reads on from its cursor, 100 rows at a time.
+  let last = 1;
+  const old = Date.now() - 40 * 60_000;
+  const row = (seq: number) => ({
+    seq,
+    type: "item/completed",
+    data: {},
+    createdAt: seq === 102 ? Date.now() : old,
+  });
+  const { rt } = await fakeRuntime({
+    get: async () => ({ status: "active", archivedAt: null, deletedAt: null }),
+    events: {
+      list: async (a: { afterSeq?: string; order: string; limit: string }) => {
+        const all = Array.from({ length: last }, (_, i) => row(i + 1));
+        const from = all.filter((r) => r.seq > Number(a.afterSeq ?? 0));
+        return (a.order === "desc" ? from.reverse() : from).slice(0, Number(a.limit));
+      },
+    },
+  });
+  const task = t("t_1", "running", { threadId: "thr_1" });
+  rt.store.require("s").tasks.tasks.push(task);
+  await rt.liveLines("s", ["t_1"], true);
+  last = 102;
+  await rt.liveLines("s", ["t_1"], true);
+  const s = await houseRead(rt);
+  expect(s.late).toEqual([]);
+  expect(s.running.map((r) => r.status)).toEqual(["working"]);
+});
+
+test("work sent on a moment ago is not silent since its last turn", () => {
+  const s = read(
+    agent("a", [t("t_1", "running", { startedAt: ago(1) })], {
+      activity: new Map([["t_1", NOW - 300 * 60_000]]),
+    }),
+  );
+  expect(s.late).toEqual([]);
+});
+
+test("lists read at once share one read of a thread, also one slower than the list waits", async () => {
+  let reads = 0;
+  let answer: (rows: unknown[]) => void = () => undefined;
+  const { rt } = await fakeRuntime({
+    events: {
+      list: () => {
+        reads++;
+        return new Promise((done) => {
+          answer = done;
+        });
+      },
+    },
+  });
+  rt.activityWaitMs = 5;
+  rt.store.require("s").tasks.tasks.push(t("t_1", "running", { threadId: "thr_1" }));
+  const lists = await Promise.all([houseRead(rt), houseRead(rt), houseRead(rt)]);
+  // Not known in time: nothing is claimed.
+  expect(lists.map((s) => s.late.length)).toEqual([0, 0, 0]);
+  await houseRead(rt);
+  expect(reads).toBe(1);
+  answer([{ seq: 1, type: "item/completed", createdAt: Date.now() - 31 * 60_000 }]);
+  await Bun.sleep(0);
+  expect((await houseRead(rt)).late.map((r) => r.status)).toEqual(["no activity"]);
+  expect(reads).toBe(1);
+});
+
+test("only the page reads the list, not another plugin", async () => {
+  const { rt } = await fakeRuntime({});
+  expect(() => worksList(rt, { kind: "plugin", pluginId: "other" })).toThrow("page");
+  expect((await worksList(rt, { kind: "client" })).waits).toEqual([]);
+  const server = readFileSync(join(import.meta.dir, "..", "server.ts"), "utf8");
+  expect(server).toContain('"works.list": (_, ctx) => worksList(rt, ctx.experimental_caller)');
 });
 
 test("a thread that cannot be read is never called silent", async () => {

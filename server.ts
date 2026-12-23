@@ -84,7 +84,6 @@ import {
   createAgent,
   filesRead,
   filesWrite,
-  houseRead,
   inSections,
   listAgents,
   markAllRead,
@@ -101,6 +100,7 @@ import {
   tasksList,
   unarchiveAgent,
   updateAgent,
+  worksList,
 } from "./lib/ops.ts";
 import {
   ownerContinuationDispatchRefusal,
@@ -2071,7 +2071,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           ),
       };
     },
-    "works.list": () => houseRead(rt),
+    "works.list": (_, ctx) => worksList(rt, ctx.experimental_caller),
     "circles.list": () => ({
       mode: rt.settings.circlesMode,
       personalBot: rt.settings.personalBot,

@@ -251,7 +251,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-611: +14 for the overview's list of work (lib/houseWorks.test.ts): a read question stays,
 // one row per question, put off, failed and late rules, waits, order, agents left out, the page,
 // and its reads of the workers' threads (30 s cache, a failed read claims nothing).
-const TEST_CEILING = 2374;
+// +6 for its review (R19, R20): a batch is not hidden by a later run, a wait with an unread thread,
+// the newest of many events, a turn just started, one shared read per thread, the page alone reads.
+const TEST_CEILING = 2380;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
