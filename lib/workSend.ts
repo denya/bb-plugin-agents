@@ -140,7 +140,8 @@ export const holdsRevision = (
  */
 export function sendMark(rt: Runtime, task: Task): string {
   const u = task.sentUpdate;
-  if (u?.revision !== task.revision || !hasSends(rt.store.root)) return "";
+  // Work without a send has no mark, also when it has no revision number either (P11).
+  if (!u || u.revision !== task.revision || !hasSends(rt.store.root)) return "";
   const mark = look(rt.store.root, (db) => db.openMark(u.send));
   return mark ? `\n\n${markLine(mark)}` : "";
 }

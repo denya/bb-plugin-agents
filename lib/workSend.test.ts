@@ -404,3 +404,13 @@ test("work: a run, a stopped one and an older thread of it take no message", asy
   await expect(w.to(T)).rejects.toMatchObject({ code: "forbidden" });
   expect(w.sent).toHaveLength(0);
 });
+
+test("P11: work with no send and no revision number has no mark, also once the store exists", async () => {
+  const w = await world();
+  const task = await w.work();
+  w.on.send = "lost";
+  await w.to(T);
+  await w.sweep();
+  const bare = { ...task, revision: undefined, sentUpdate: undefined } as unknown as Task;
+  expect(sendMark(w.rt, bare)).toBe("");
+});
