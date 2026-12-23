@@ -434,6 +434,7 @@ test("reused work stops before or after a desk promise, with one failure per rev
     expect(entries.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
       before ? [] : ["Ledger totals · in progress"],
     );
+    if (!before) expect(entries.find((e) => e.kind === "agent")).toMatchObject({ progress: true });
     expect(entries.at(-1)).toMatchObject({ kind: "task", event: "failed" });
     expect(entries.at(-1)?.text).toContain("Missing ledger.");
     expect(entries.at(-1)?.text).toContain("Retry");
@@ -464,6 +465,7 @@ test("append rechecks a replaced attempt and retains useful facts and independen
     "[[answer]]Total: 42.\n[[progress:t_test01]]Working on ledger.\n[[progress:t_second]]Counting inventory.",
   );
   expect(store.view("s").at(-1)?.text).toBe("Total: 42.\n\nInventory · in progress");
+  expect(store.view("s").at(-1)).not.toHaveProperty("progress");
   expect(a.pushes).toHaveLength(0);
   a.rt.dispose();
 });

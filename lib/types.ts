@@ -80,7 +80,10 @@ export interface FrontDesk {
   dispatch?: { turn: string; attempts: Record<string, string>; separated?: string[] };
   /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
-  /** AGT-636: the last wake about approval cards (its key) and the cards it told of. */
+  /**
+   * AGT-636: the last input about approval cards (its wake key or chat entry) and the
+   * cards it told of; none when it also carried anything else to speak about.
+   */
   cardTurn?: { turn: string; cards: string[] };
   /** Actual model and durable dispatch intent for this entry or wake. */
   route?: {
@@ -978,6 +981,8 @@ export interface AgentEntry extends ChatBase {
   ownerProposalReview?: "reviewed" | "revoked";
   /** AGT-496: a choice card under this message. */
   choice?: ChoiceView;
+  /** AGT-636: the whole text is the plugin's own «… · in progress» lines, never a preview. */
+  progress?: true;
   /** AGT-636: the approval cards (`TaskEntry.cardId`) whose wake this reply was written in. */
   aboutCard?: string[];
   /** How the last of those cards ended; unset while one of them waits. */

@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { fakeRuntime, startTurn, tick, userTurn, waitFor } from "./fakes.ts";
-import { answerQuestion } from "./questionRoute.ts";
+import { answerQuestion, heldQuestionLines } from "./questionRoute.ts";
 import { confirmedResult, saysNothing } from "./saysNothing.ts";
 import { buildFrontDeskInput } from "./stateblock.ts";
 import { newAgentJson, Store } from "./store.ts";
@@ -33,6 +33,7 @@ async function world() {
   const rows: Array<Record<string, unknown>> = [];
   const cards = new Map<string, Record<string, unknown>>();
   let sent = 0;
+  const read = { error: null as Error | null };
   const { rt, store, root } = await fakeRuntime({
     get: async (a: Record<string, unknown>) => ({
       id: a.threadId,
@@ -47,7 +48,13 @@ async function world() {
     },
     interactions: {
       list: async () => [...cards.values()],
-      get: async (a: { interactionId: string }) => cards.get(a.interactionId),
+      get: async (a: { interactionId: string; threadId: string }) => {
+        if (read.error) throw read.error;
+        const card = cards.get(a.interactionId);
+        if (card?.threadId !== a.threadId)
+          throw Object.assign(new Error("not found"), { status: 404 });
+        return card;
+      },
       resolve: async (a: { interactionId: string; resolution: object }) => {
         const card = cards.get(a.interactionId);
         Object.assign(card ?? {}, { status: "resolved", resolution: a.resolution });
@@ -84,6 +91,7 @@ async function world() {
   const ask = async (t: Task, id: string, slug = "s") => {
     const card = {
       id,
+      threadId: t.threadId,
       status: "pending",
       origin: { kind: "provider" },
       payload: {
@@ -123,7 +131,7 @@ async function world() {
     await store.run(slug, () => rt.checkInteractions(slug));
   };
   const notes = () => store.view("s").filter((e): e is AgentEntry => e.kind === "agent");
-  return { rt, store, root, work, ask, says, ends, notes };
+  return { rt, store, root, cards, read, work, ask, says, ends, notes };
 }
 
 const ALLOWED = { status: "resolved", resolution: { decision: "allow_once" } };
@@ -169,10 +177,80 @@ test("a line that names two cards is settled by the last of them", async () => {
   expect(w.notes().map((e) => e.cardOutcome)).toEqual(["done", "expired"]);
 });
 
+test("a reply in a wake that also carries something else is about no card", async () => {
+  const question = { type: "question", viaAgent: true, text: "Which date?", interactionId: null };
+  const other: Array<(w: Awaited<ReturnType<typeof world>>) => unknown> = [
+    (w) => w.work("t_bbbbbb", { state: "needs_you", needsYou: { ...question } }),
+    ...(["result", "failed"] as const).map((event) => (w: Awaited<ReturnType<typeof world>>) => {
+      const t = w.work("t_bbbbbb", { state: "done" });
+      return w.rt.taskEntry("s", t, event, `b:${event}`, { text: "Two pages are missing." });
+    }),
+    (w) =>
+      w.store.append("s", {
+        kind: "user",
+        text: "And the invoice?",
+        clientKey: "ck_0000000000000001",
+        sender: { kind: "user" },
+        replyTo: null,
+        attachments: [],
+        delivery: "queued",
+        held: true,
+      } as never),
+  ];
+  for (const add of other) {
+    const w = await world();
+    await add(w);
+    await w.ask(w.work("t_aaaaaa"), "int_1");
+    await w.says("Which date do you want?");
+    await w.ends("int_1", ALLOWED);
+    expect(w.notes()).toHaveLength(1);
+    expect(w.notes()[0]?.aboutCard).toBeUndefined();
+    expect(w.notes()[0]?.cardOutcome).toBeUndefined();
+  }
+  // The question was asked in that turn: the next card alone is what its reply is about.
+  const w = await world();
+  w.work("t_bbbbbb", { state: "needs_you", needsYou: { ...question } });
+  await w.ask(w.work("t_aaaaaa"), "int_1");
+  await w.says("Which date do you want?");
+  await w.ends("int_1", ALLOWED);
+  await w.ask(w.work("t_cccccc"), "int_2");
+  await w.says("A card waits here.");
+  expect(w.notes().map((e) => e.aboutCard)).toEqual([undefined, ["int_2"]]);
+});
+
+test("a card is read in the thread that raised it; only a card surely gone is closed", async () => {
+  const w = await world();
+  const t = w.work("t_aaaaaa");
+  await w.ask(t, "int_1");
+  await w.says("A card waits here.");
+  // Another thread does the work now, and the first read of the old one fails.
+  Object.assign(t, { threadId: "thr_new", state: "running", needsYou: null });
+  w.read.error = new Error("network");
+  await w.ends("int_1", ALLOWED);
+  w.read.error = Object.assign(new Error("busy"), { status: 503 });
+  await w.rt.settleCards("s");
+  expect(w.notes()[0]?.cardOutcome).toBeUndefined();
+  w.read.error = null;
+  await w.rt.settleCards("s");
+  expect(w.notes()).toMatchObject([{ cardOutcome: "done" }]);
+  // Neither thread has the next card any more.
+  await w.ask(w.work("t_bbbbbb"), "int_2");
+  await w.says("Another card waits here.");
+  Object.assign(w.store.require("s").tasks.tasks[1] ?? {}, { state: "running", needsYou: null });
+  w.cards.delete("int_2");
+  await w.rt.settleCards("s");
+  expect(w.notes()[1]).toMatchObject({ aboutCard: ["int_2"], cardOutcome: "closed" });
+});
+
 test("a card the desk decides in its own turn: its line is settled as it is written", async () => {
   const w = await world();
   await w.ask(w.work("t_aaaaaa"), "int_1");
   const id = w.store.require("s").exchanges.questions?.[0]?.id as string;
+  // What it is told it may decide is what the check of commands lets it (lib/bans.ts).
+  const told = heldQuestionLines(w.rt, "s").join("\n");
+  expect(told).toContain("files in temporary folders and in the work's own folder;");
+  expect(told).toContain("A step about money, messages to people or privacy is the user's:");
+  expect(told).toContain("Deleting anything else inside the user's folders is the user's too");
   await answerQuestion(w.rt, "s", { id, decision: "deny", answer: "not now" });
   await w.says("I declined that step.");
   expect(w.notes()).toMatchObject([{ aboutCard: ["int_1"], cardOutcome: "declined" }]);
@@ -196,6 +274,21 @@ test("a card of work another agent does: the asker's line is settled from that a
   expect(w.notes()).toMatchObject([{ aboutCard: ["int_9"] }]);
   await w.ends("int_9", ALLOWED, "builder");
   expect(w.notes()).toMatchObject([{ cardOutcome: "done" }]);
+  // Its next card comes together with a result of the asker's own work.
+  const own = w.work("t_dddddd", { state: "done" });
+  await w.rt.taskEntry("s", own, "result", "d:result", { text: "Two pages are missing." });
+  const first = asked();
+  startTurn(w.store.require("s").agent.frontDesk, null);
+  await w.ask(w.work("t_eeeeee", { exchange }, "builder"), "int_10", "builder");
+  const next = () =>
+    w.store.view("s").find((e) => e.kind === "user" && e.sender.kind === "agent" && e.id !== first)
+      ?.id;
+  await waitFor(() => !!next());
+  await w.store.run("s", async () => undefined);
+  startTurn(w.store.require("s").agent.frontDesk, next() as string);
+  await w.says("Two pages are missing.");
+  expect(w.notes()[1]?.text).toBe("Two pages are missing.");
+  expect(w.notes()[1]?.aboutCard).toBeUndefined();
 });
 
 test("the desk's own history marks a settled line, and only that one", async () => {

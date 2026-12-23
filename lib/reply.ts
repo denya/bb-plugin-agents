@@ -20,6 +20,21 @@ export function attemptId(task: Task) {
   return JSON.stringify([task.revision, task.threadId, task.attempts?.length ?? 0, task.model]);
 }
 
+const PROGRESS = " · in progress";
+
+/** The plugin's own line that a work runs. */
+const progressLine = (title: string) => `${title}${PROGRESS}`;
+
+/**
+ * AGT-636: the message holds nothing but such lines. New ones say so themselves
+ * (`AgentEntry.progress`); one stored before that is known by its lines.
+ */
+export function isProgress(e: { text: string; progress?: true }): boolean {
+  if (e.progress) return true;
+  const lines = e.text.split("\n").filter((l) => l.trim());
+  return lines.length > 0 && lines.every((l) => l.length > PROGRESS.length && l.endsWith(PROGRESS));
+}
+
 // Progress is a projection of the recorded attempt. Never publish the desk's
 // wording as status. null asks the caller to extract legacy facts first.
 export function currentProgress(
@@ -29,8 +44,7 @@ export function currentProgress(
   tasks: Task[],
   substantive: boolean,
   facts: string | null | undefined,
-  running: (title: string) => string,
-) {
+): { text: string; progress: boolean } | null {
   const attempts = dispatch && dispatch.turn === turn ? dispatch.attempts : {};
   const status = (ref: string) => {
     const task = tasks.find((t) => t.ref === ref);
@@ -41,25 +55,32 @@ export function currentProgress(
       !task.stoppedByPlugin &&
       (!task.recovery || task.recovery.step === "switch") &&
       attempts[ref] === attemptId(task)
-      ? running(task.title)
+      ? progressLine(task.title)
       : "";
   };
   const refs = Object.keys(attempts);
   const separated = refs.length > 0 && refs.every((ref) => dispatch?.separated?.includes(ref));
-  if (separated && !substantive) return refs.map(status).filter(Boolean).join("\n");
+  const own = (text: string) => ({ text, progress: false });
+  const states = () => {
+    const text = refs.map(status).filter(Boolean).join("\n");
+    return { text, progress: !!text };
+  };
+  if (separated && !substantive) return states();
   const lines = raw.split("\n");
   const marker = /^\s*\[\[progress:(t_[a-z0-9]+)\]\]\s*/;
-  if (lines.some((line) => marker.test(line)))
-    return lines
+  if (lines.some((line) => marker.test(line))) {
+    const text = lines
       .map((line) => {
         const match = marker.exec(line);
         return match ? status(match[1]!) : line;
       })
       .join("\n")
       .trim();
-  if (substantive || !refs.length) return raw;
+    return { text, progress: !!text && lines.every((line) => !line.trim() || marker.test(line)) };
+  }
+  if (substantive || !refs.length) return own(raw);
   if (facts === undefined) return null;
-  return facts || refs.map(status).filter(Boolean).join("\n");
+  return facts ? own(facts) : states();
 }
 
 /** Longest quote kept on a reply and given to the front desk. */

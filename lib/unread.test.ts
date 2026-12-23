@@ -497,13 +497,34 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
     { ...agent(8), text: "Pick one", choice: { state: "open" } },
     { ...agent(8), text: "A note", audience: "internal" },
     { ...agent(8), text: "null" },
+    { ...agent(8), text: "**null**" },
     { ...task(8, "result"), text: "`None`" },
+    { ...task(8, "result"), text: "- *None*\n\n**n/a**" },
+    { ...mine(8), text: "> null" },
+    // The plugin's own progress line: marked, and as stored before the mark.
+    { ...agent(8), text: "Ledger", progress: true },
+    { ...agent(8), text: "Ledger · in progress\nInventory · in progress" },
+    // A copy of what a routed message got in another thread.
+    { ...task(8, "result"), text: "Done there.", link: { threadId: "thr_x", title: "X" } },
+    { ...task(8, "failed"), text: "Not sent.", link: { threadId: "thr_x", title: "X" } },
     { ...agent(8), text: "A card waits.", aboutCard: ["int_1"], cardOutcome: "done" },
   ] as PublicEntry[])
     expect(lastPublic([own, e])).toEqual(fromUser);
   expect(
     lastPublic([own, { ...agent(8), text: "A card waits.", aboutCard: ["int_1"] } as PublicEntry]),
   ).toMatchObject({ line: "A card waits.", from: "agent" });
+  for (const [text, line] of [
+    ["None of the files is signed.", "None of the files is signed."],
+    ["null\n\nThe list is ready.", "The list is ready."],
+    ["Total: 42.\n\nInventory · in progress", "Total: 42."],
+  ] as const)
+    expect(lastPublic([own, { ...agent(8), text } as PublicEntry]).line).toBe(line);
+  const files = { ...own, text: "`null`", attachments: [{ name: "plan.png" }] } as PublicEntry;
+  expect(lastPublic([toUser, files])).toMatchObject({ line: "plan.png", from: "user" });
+  // A running work's title stands in only where there is no message at all.
+  const progress = { ...agent(8), text: "Ledger", progress: true } as PublicEntry;
+  expect(lastPublic([own, progress], "the ledger")).toEqual(fromUser);
+  expect(lastPublic([progress], "the ledger").from).toBeNull();
   const oldPeerReply = { ...agent(9), text: "An answer for Money." } as PublicEntry;
   const peerAsk = { ...own, sender: { kind: "agent", slug: "money" } } as PublicEntry;
   expect(lastPublic([toUser, peerAsk, oldPeerReply]).line).toBe("Your list is ready.");

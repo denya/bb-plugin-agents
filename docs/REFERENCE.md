@@ -265,9 +265,9 @@ refuses the answer and the question goes to the user, once, and no agent's follo
 settles it. Anything else is a technical step the agent answers itself. When the
 ban check gives no verdict (down, unreadable, a tool used), nobody is asked: the
 answer goes on with a line that it approves none of the three bans; an
-unreadable card still goes to the user. A reply the agent writes in a card's wake keeps the
-card's id (`aboutCard`) and gets its outcome (`cardOutcome`, `cardSettledAt`) when the
-card is settled (AGT-636). The first answer wins; a later one gets «already
+unreadable card still goes to the user. A reply the agent writes in a wake that carries
+approval cards and nothing else keeps the cards' ids (`aboutCard`) and gets the outcome
+(`cardOutcome`, `cardSettledAt`) when the last of them is settled (AGT-636). The first answer wins; a later one gets «already
 settled». The asking agent gets one turn on a question (AGT-504, D-100). When it
 passes (`pass: true`), its answer is refused as the user's, its turn ends without
 settling it, it is archived, 15 min pass, or a request asks a fourth question, the

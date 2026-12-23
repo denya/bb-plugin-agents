@@ -111,11 +111,12 @@ export function cardBlock(text: string): string {
   return `${fence}\n${text.trim().replace(/<(?=\/?agents-)/g, "< ")}\n${fence}`;
 }
 
-/** Which steps an agent decides on an approval card, and which are the user's (AGT-636: files). */
+/** The steps an agent decides on an approval card. */
 const TECHNICAL_STEPS =
-  "build, tests, a commit, the user's own repository, VM or BB threads; creating, moving or deleting files the work itself created; moving files inside the folder the request is about";
-const USER_STEPS =
-  "money, messages to people, privacy, or deleting the user's own data that the request did not ask to delete";
+  "build, tests, a commit, the user's own repository, VM or BB threads; creating, moving and deleting files in temporary folders and in the work's own folder; moving files inside the folder the request is about";
+/** AGT-636: what lib/bans.ts leaves to the user whoever made the file. */
+const USER_DELETES =
+  "Deleting anything else inside the user's folders is the user's too: the card cannot show who made it.";
 
 function questionText(rt: Runtime, owner: string, task: Task, id: string, text: string): string {
   if (task.needsYou?.interactionId)
@@ -123,7 +124,7 @@ function questionText(rt: Runtime, owner: string, task: Task, id: string, text: 
       `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, waits on an approval card (${id}):`,
       cardBlock(text),
       "",
-      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (${TECHNICAL_STEPS}); a step about ${USER_STEPS} goes to the user. If you cannot decide, pass it with agents_question_answer { id: "${id}", pass: true }: the plugin asks the user. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (${TECHNICAL_STEPS}); a step about money, messages to people or privacy goes to the user. ${USER_DELETES} If you cannot decide, pass it with agents_question_answer { id: "${id}", pass: true }: the plugin asks the user. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
     ].join("\n");
   return [
     `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, has a question (${id}):`,
@@ -891,25 +892,31 @@ export async function escalateQuestions(
   }
 }
 
-/** AGT-636: the approval cards of its own work that this agent's desk is asked to decide now. */
-export function openOwnCards(rt: Runtime, slug: string): string[] {
-  const { exchanges, tasks } = rt.store.require(slug);
-  return (exchanges.questions ?? []).flatMap((h) => {
-    if (h.state !== "open" || h.owner !== slug || h.forUser) return [];
-    const task = tasks.tasks.find((t) => t.ref === h.task);
-    const card = task?.needsYou?.interactionId;
-    return card && waitsOn(task, h) && task.needsYou?.askedOf === slug ? [card] : [];
-  });
-}
-
-/** Open questions this agent holds that their work still waits on (state block lines). */
-export function heldQuestionLines(rt: Runtime, holder: string): string[] {
-  const held = (rt.store.get(holder)?.exchanges.questions ?? []).filter((h) => {
+/** The open questions this agent holds that their work still waits on. */
+function openHeld(rt: Runtime, holder: string): HeldQuestion[] {
+  return (rt.store.get(holder)?.exchanges.questions ?? []).filter((h) => {
     if (h.state !== "open") return false;
     if (h.edit) return editOpen(rt, h, holder);
     const task = rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task);
     return waitsOn(task, h) && task?.needsYou?.askedOf === holder;
   });
+}
+
+/** AGT-636: the approval cards this agent's desk is asked to decide; null when it is also asked something else. */
+export function heldCards(rt: Runtime, holder: string): string[] | null {
+  const cards: string[] = [];
+  for (const h of openHeld(rt, holder)) {
+    const q = rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou;
+    if (!h.edit && q?.type === "approval" && q.interactionId) cards.push(q.interactionId);
+    // A question that waits on the user as a card is not the desk's to ask.
+    else if (!h.forUser) return null;
+  }
+  return cards;
+}
+
+/** Open questions this agent holds that their work still waits on (state block lines). */
+export function heldQuestionLines(rt: Runtime, holder: string): string[] {
+  const held = openHeld(rt, holder);
   if (!held.length) return [];
   // AGT-504: the user's copies (cards in this chat) are listed apart: the desk never answers them.
   const forUser = held.filter((h) => h.forUser);
@@ -950,7 +957,7 @@ function agentHeldLines(rt: Runtime, holder: string, held: HeldQuestion[]): stri
   const others = held.filter((h) => h.owner !== holder);
   const ownLines = own.length
     ? [
-        `Your own work waits on approval cards. Decide each with agents_question_answer { id, decision: "allow" or "deny", answer: "why, in one line" }: you approve its technical steps (${TECHNICAL_STEPS}). A step about ${USER_STEPS} is the user's: deny it or tell the user in one line that the card waits here in the chat. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+        `Your own work waits on approval cards. Decide each with agents_question_answer { id, decision: "allow" or "deny", answer: "why, in one line" }: you approve its technical steps (${TECHNICAL_STEPS}). A step about money, messages to people or privacy is the user's: deny it or tell the user in one line that the card waits here in the chat. ${USER_DELETES} Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
         ...own.map((h) => `- ${h.id} · ${title(h)}: ${shown(h, 400)}`),
       ]
     : [];

@@ -169,9 +169,9 @@ import {
   afterAskerTurn,
   escalateQuestions,
   frontDeskOf,
+  heldCards,
   heldQuestionLines,
   internalQuestion,
-  openOwnCards,
   QUESTION_ID_IN_TEXT,
   questionTarget,
   sendQuestion,
@@ -222,7 +222,7 @@ import { buildSeed, fence, WORKER_RULES } from "./seed.ts";
 import { eventOutcomesProblem, sweepSends } from "./send.ts";
 import { hasSends } from "./sendStore.ts";
 import { placementOf } from "./sidebarSection.ts";
-import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
+import { buildFrontDeskInput, correlationKeysOf, newLine, type TextItem } from "./stateblock.ts";
 import { isHandoffPointer, type Store } from "./store.ts";
 import {
   askQuestion,
@@ -1587,14 +1587,7 @@ export class Runtime {
     extra.push(`Chat language: ${this.chatLanguage(slug, opts.text ?? "")}`);
     // Cards in workers' threads that wait on the user (B-078): the chat shows
     // each with its line and the card itself, so the agent points there.
-    const cards = record.tasks.tasks.filter(
-      (t) =>
-        t.state === "needs_you" &&
-        !!t.needsYou?.interactionId &&
-        !t.needsYou.dismissedAt &&
-        t.needsYou.askedOf !== slug &&
-        !t.route,
-    );
+    const cards = this.waitingCards(slug);
     if (cards.length)
       extra.push(
         "Cards from your work wait on the user. This chat shows each one right here, with one line of what is needed and the card itself, so the user acts in this chat. When you mention one, say it is here in the chat just above; never only «a card came in BB». For the full card text, use agents_task_read with its ref.",
@@ -1899,6 +1892,20 @@ export class Runtime {
       pickLabel: entry.pick?.label ?? null,
       root: rootOfEntry(this, slug, entry) ?? null,
     });
+    // AGT-636: another agent's desk told of cards of the work it asked for.
+    const run = [entry, ...extras];
+    if (run.some((e) => e.sender.kind === "agent" && e.sender.returnOf?.card)) {
+      const only = run.every((e) => e.sender.kind === "agent" && e.sender.returnOf?.card);
+      const cards = only
+        ? this.cardsOfInput(
+            slug,
+            run.map((e) => e.id),
+          )
+        : null;
+      const told = run.map((e) => (e.sender.kind === "agent" && e.sender.returnOf?.card) || "");
+      fd.cardTurn = { turn: entry.id, cards: cards ? [...new Set([...told, ...cards])] : [] };
+      await this.store.saveAgent(slug);
+    }
     // Each merged message keeps its own key in the input, so a reconcile finds it.
     const keyItem = built.items.find((i) => i.text.startsWith("<agents-key>"));
     if (keyItem)
@@ -3189,8 +3196,13 @@ export class Runtime {
     this.claimQuestions(slug, key);
     if (key.endsWith(":card")) {
       // AGT-636: the cards this wake lists. Sent again after they were decided, it keeps them.
-      const cards = openOwnCards(this, slug);
-      if (cards.length || fd.cardTurn?.turn !== key) fd.cardTurn = { turn: key, cards };
+      const cards = this.cardsOfInput(slug, []);
+      const before = fd.cardTurn?.turn === key ? fd.cardTurn.cards : [];
+      const waits = !!cards?.includes(task.needsYou?.interactionId ?? "");
+      fd.cardTurn = {
+        turn: key,
+        cards: cards && (waits || before.length) ? [...new Set([...before, ...cards])] : [],
+      };
     }
     const built = this.buildInput(slug, {
       branchNotes: await this.branchNotes(slug, task.exchange?.id),
@@ -4175,6 +4187,7 @@ export class Runtime {
             let needsCheck = false;
             const publish = (): NewEntry | null => {
               let link = answer;
+              let progress = false;
               if (!answers && !root && target.audience === "user" && turnId && !wakeRefOf(turnId)) {
                 const filtered = currentProgress(
                   split.text,
@@ -4183,13 +4196,13 @@ export class Runtime {
                   record.tasks.tasks,
                   !!prefix,
                   checked,
-                  (title) => `${title} · in progress`,
                 );
                 if (filtered === null) {
                   needsCheck = true;
                   return null;
                 }
-                text = scrub(filtered, this.titleOf(slug), this.noteIdOf(slug));
+                progress = filtered.progress;
+                text = scrub(filtered.text, this.titleOf(slug), this.noteIdOf(slug));
                 const stop =
                   !prefix && dispatch?.turn === turnId
                     ? this.dispatchStop(slug, dispatch.attempts)
@@ -4226,6 +4239,7 @@ export class Runtime {
                 ...(about ? { about } : {}),
                 ...(answers ? { answers } : {}),
                 ...(aboutCard.length ? { aboutCard } : {}),
+                ...(progress ? { progress } : {}),
                 eventKey,
               };
             };
@@ -9237,25 +9251,31 @@ export class Runtime {
     for (const e of this.store.view(slug)) {
       if (e.kind !== "task" || !e.cardId || e.cardOutcome) continue;
       const task = record.tasks.tasks.find((t) => t.ref === e.task);
-      const threadId = task?.threadId ?? e.thread;
+      // AGT-636: the card is in the thread that raised it; the work may have a new one since.
+      const threads = [...new Set([e.thread, task?.threadId])].filter((id) => !!id) as string[];
       const waiting = task?.state === "needs_you" && task.needsYou?.interactionId === e.cardId;
       if (waiting && !task?.needsYou?.dismissedAt) continue;
       let outcome: TaskEntry["cardOutcome"] | null = null;
       if (waiting) outcome = "dismissed";
-      else if (threadId) {
-        try {
-          const card = await this.sdk.threads.interactions.get({
-            threadId,
-            interactionId: e.cardId,
-          });
-          outcome = cardOutcome(card as CardLike);
-        } catch {
-          // A failed read may be passing: try again at the next check, unless
-          // the work is gone, when the card cannot wait any more.
-          if (task && task.state !== "closed") continue;
-          outcome = "closed";
-        }
-      } else outcome = "closed";
+      else {
+        // No thread has it (or none is left): the card cannot be answered any more.
+        outcome = "closed";
+        for (const threadId of threads)
+          try {
+            const card = await this.sdk.threads.interactions.get({
+              threadId,
+              interactionId: e.cardId,
+            });
+            outcome = cardOutcome(card as CardLike);
+            break;
+          } catch (err) {
+            if ([404, 410].includes(httpStatus(err) ?? 0)) continue;
+            // Any other failed read may be passing: try again at the next check, unless
+            // the work is gone, when the card cannot wait any more.
+            if (task && task.state !== "closed") outcome = null;
+            break;
+          }
+      }
       if (!outcome) continue;
       await this.store.patch(
         slug,
@@ -9270,15 +9290,51 @@ export class Runtime {
     for (const s of settled ? this.store.slugs() : [slug]) await this.settleCardNotices(s);
   }
 
-  /** AGT-636: the approval cards the turn `key` was woken for. */
+  /**
+   * AGT-636: the approval cards the desk's next input lists, or null when it carries
+   * anything else the desk speaks about: a question, how a work ended, a message. `own`:
+   * the chat entries that are the input itself.
+   */
+  private cardsOfInput(slug: string, own: readonly string[]): string[] | null {
+    const { agent, tasks } = this.store.require(slug);
+    const held = heldCards(this, slug);
+    const asks = (t: Task) =>
+      t.state === "needs_you" && t.needsYou?.viaAgent && !t.needsYou.askedAt;
+    if (!held || tasks.tasks.some(asks)) return null;
+    const cursor = chatNum(agent.stateCursor);
+    const other = this.store
+      .view(slug)
+      .some(
+        (e) =>
+          chatNum(e.id) > cursor &&
+          !own.includes(e.id) &&
+          (e.kind === "user" ||
+            (e.kind === "task" && e.needsType !== "approval" && newLine(e) !== null)),
+      );
+    if (other) return null;
+    // The input also lists the cards that wait on the user (waitingCards).
+    const waiting = this.waitingCards(slug).filter((t) => t.needsYou?.type === "approval");
+    return [...new Set([...held, ...waiting.map((t) => t.needsYou?.interactionId as string)])];
+  }
+
+  /** Cards in workers' threads that wait on the user (B-078). */
+  private waitingCards(slug: string): Task[] {
+    return this.store
+      .require(slug)
+      .tasks.tasks.filter(
+        (t) =>
+          t.state === "needs_you" &&
+          !!t.needsYou?.interactionId &&
+          !t.needsYou.dismissedAt &&
+          t.needsYou.askedOf !== slug &&
+          !t.route,
+      );
+  }
+
+  /** AGT-636: the approval cards the turn `key` was woken for, and for nothing else. */
   private cardsOfTurn(slug: string, key: string | null | undefined): string[] {
-    if (!key) return [];
     const { cardTurn } = this.store.require(slug).agent.frontDesk;
-    if (cardTurn?.turn === key) return cardTurn.cards;
-    const e = this.store.entry(slug, key);
-    const card =
-      e?.kind === "user" && e.sender.kind === "agent" ? e.sender.returnOf?.card : undefined;
-    return card ? [card] : [];
+    return key && cardTurn?.turn === key ? cardTurn.cards : [];
   }
 
   /**

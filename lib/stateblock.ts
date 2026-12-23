@@ -254,7 +254,8 @@ function tailLine(entry: PublicEntry): string | null {
   }
 }
 
-function newLine(entry: PublicEntry): string | null {
+/** The line of an entry under «New since your last turn». */
+export function newLine(entry: PublicEntry): string | null {
   if (entry.kind !== "task") return null;
   const ref = `(ref ${entry.task})`;
   const text = preview(entry.text ?? "", 300, entry.task, !!entry.details);

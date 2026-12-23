@@ -20,6 +20,7 @@ import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
 import { cachedProbes } from "./probes.ts";
+import { isProgress } from "./reply.ts";
 import { takeBack } from "./route.ts";
 import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime } from "./runtime.ts";
 import { saysNothing } from "./saysNothing.ts";
@@ -120,13 +121,11 @@ export interface AgentSummary {
   skills: AgentSkill[];
 }
 
-function previewLine(text: string): string {
+function shownText(text: string): string {
   // AGT-564: «VERDICT: question» is protocol between agents, as in the chat.
-  return plainLine(
-    withoutVis(shownResult(text).text).replace(
-      /^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim,
-      "",
-    ),
+  return withoutVis(shownResult(text).text).replace(
+    /^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim,
+    "",
   );
 }
 
@@ -137,30 +136,40 @@ export interface Preview {
   from: "user" | "agent" | null;
 }
 
+/** The first line as shown that is not only a word for «nothing» (`**null**`, a lone dash). */
+function spokenLine(text: string): string {
+  for (const l of text.split("\n")) {
+    const line = plainLine(l);
+    if (!saysNothing(line)) return line;
+  }
+  return "";
+}
+
 /**
  * AGT-636 (the owner, 23.12): the line of an entry an agent's row may show: the user's
  * own message, or a message to the user (a reply, how a work ended). Never a card, a
- * status line, talk between agents or a word that only says «nothing».
+ * status line, talk between agents, the copy of a routed message's answer (`link`) or a
+ * word that only says «nothing».
  */
 function messageLine(e: PublicEntry): string {
   if (e.kind === "user") {
     if (e.sender.kind !== "user") return "";
-    const text = plainLine(withoutVis(e.workPick?.text ?? e.text ?? ""));
+    const text = spokenLine(withoutVis(e.workPick?.text ?? e.text ?? ""));
     return text || (e.attachments ?? []).map((a) => a.name).join(", ");
   }
   if ((e.kind !== "agent" && e.kind !== "task") || e.audience === "internal" || e.choice) return "";
   if (e.kind === "agent") {
     // A line about an approval card is out of date once the card is settled.
-    if (e.answers || (e.aboutCard && e.cardOutcome)) return "";
+    if (e.answers || isProgress(e) || (e.aboutCard && e.cardOutcome)) return "";
   } else if (
     !["result", "review", "failed"].includes(e.event) ||
     e.cardId ||
+    e.link ||
     e.returnedTo ||
     e.compact
   )
     return "";
-  const text = splitResultDetails(e.text ?? "").text;
-  return saysNothing(text) ? "" : previewLine(text);
+  return spokenLine(shownText(splitResultDetails(e.text ?? "").text));
 }
 
 /** The newest message the user wrote or got in this chat, as one line. */
@@ -189,7 +198,7 @@ function lastWorkCompleted(entries: readonly PublicEntry[]): string | null {
       (entry.event === "result" || entry.event === "review") &&
       entry.returnedTo &&
       !entry.cardId &&
-      previewLine(splitResultDetails(entry.text ?? "").text)
+      plainLine(shownText(splitResultDetails(entry.text ?? "").text))
     )
       return entry.ts;
   }
@@ -222,7 +231,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     needsYou: waiting.length,
     waiting,
     asks: asks.length,
-    askLine: asks.at(-1)?.text ? previewLine(asks.at(-1)?.text ?? "") : null,
+    askLine: asks.at(-1)?.text ? plainLine(shownText(asks.at(-1)?.text ?? "")) : null,
     unread: unreadCount > 0,
     unreadCount,
     archived: record.agent.archivedAt !== null,
