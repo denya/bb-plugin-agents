@@ -363,6 +363,9 @@ export async function eventOutcomesProblem(
   const run = task.routine;
   const r = rt.store.get(slug)?.routines.routines.find((x) => x.id === run?.id);
   if (!run?.probe || !r?.requireEventOutcomes || !usesThreadSend(r)) return null;
+  // The run ended well before: this is a later turn of its work, about something else.
+  const row = rt.store.require(slug).routines.runs.find((x) => x.id === run.run);
+  if (row?.status === "reported" || row?.status === "quiet") return null;
   // A run may end right after a start, before anything else read the file.
   await loadProbes(rt, slug);
   const approved = approvedRunEvents(rt, slug, task);

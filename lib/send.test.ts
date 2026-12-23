@@ -524,4 +524,14 @@ test("outcomes: a long report with none recorded fails the run, and its note say
     note: expect.stringContaining("No outcome recorded for 3 message(s)."),
   });
   expect(task.result?.text).toContain("A long report.");
+
+  // The batch is settled. A later turn of a run that ended well owes nothing more.
+  const [p] = (await loadProbes(rt, "s")).probes;
+  const [run] = rec.routines.runs;
+  if (!p || !run) throw new Error("no run");
+  p.pending = null;
+  task.state = "running";
+  expect(await eventOutcomesProblem(rt, "s", task)).toContain("could not be checked");
+  run.status = "reported";
+  expect(await eventOutcomesProblem(rt, "s", task)).toBeNull();
 });
