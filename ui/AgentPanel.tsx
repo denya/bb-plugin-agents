@@ -307,18 +307,24 @@ function StarThumbs({
   );
 }
 
-function StarCard({
+export function StarCard({
   slug,
   star,
   open,
   onToggle,
   onImage,
+  agent,
+  onJump,
 }: {
   slug: string;
   star: StarItem;
   open: boolean;
   onToggle: () => void;
   onImage: (src: string) => void;
+  /** AGT-627: whose star it is, in the list of all agents. */
+  agent?: string;
+  /** AGT-627: that list is outside the agent's chat: go there after «Open in chat». */
+  onJump?: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const panel = useAppPanel();
@@ -326,6 +332,7 @@ function StarCard({
   const jump = () => {
     jumpFromStar(slug, star.key, star.anchor);
     if (isNarrow()) panel.close();
+    onJump?.();
   };
   const icon =
     star.kind === "user" ? "MessageSquare" : star.kind === "result" ? "CircleCheck" : "Sparkles";
@@ -347,6 +354,7 @@ function StarCard({
           <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <Icon name={icon} fallback="Star" className="size-3.5 shrink-0" />
             <span className="shrink-0 font-medium text-foreground/80">{star.by}</span>
+            {agent && agent !== star.by ? <span className="truncate">· {agent}</span> : null}
             <span className="shrink-0">· {day(star.ts)}</span>
             {star.title ? <span className="truncate">· {star.title}</span> : null}
           </p>
@@ -454,13 +462,18 @@ function StarCard({
   );
 }
 
-function ImageViewer({ src, onClose }: { src: string; onClose: () => void }) {
+export function ImageViewer({ src, onClose }: { src: string; onClose: () => void }) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a backdrop
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
       onClick={onClose}
-      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        // AGT-627: this Escape is taken: the list behind the image stays.
+        e.preventDefault();
+        onClose();
+      }}
     >
       <img src={src} alt="" className="max-h-full max-w-full rounded-lg object-contain" />
       <button

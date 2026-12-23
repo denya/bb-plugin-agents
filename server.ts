@@ -18,6 +18,7 @@ import {
   onThreadGone as bindingGone,
   boundAgent,
   forThreads,
+  listAllThreads,
   listForAgent,
   onThreadCreated,
   reconcileBindings,
@@ -109,6 +110,7 @@ import {
   reviewOwnerContinuation,
 } from "./lib/ownerContinuation.ts";
 import {
+  allStars,
   artifactsList,
   artifactsPin,
   clearWorking,
@@ -2231,6 +2233,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { ok: true as const };
     },
     "bindings.listForAgent": ({ slug }) => listForAgent(rt, requireSlug(slug)),
+    "threads.all": (_, ctx) => listAllThreads(rt, ctx.experimental_caller),
+    "stars.all": (_, ctx) => allStars(rt, ctx.experimental_caller),
     "workers.setShown": async ({ on }) => {
       await settingsHandle.experimental_set({ showWorkerThreads: on });
       return { on };

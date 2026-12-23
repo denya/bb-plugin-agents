@@ -3,6 +3,8 @@
 // their own queues, never while another agent's queue is held.
 
 import { choiceView } from "./choices.ts";
+import { type HouseThreadRow, houseThreads } from "./houseThreads.ts";
+import { sha256 } from "./ids.ts";
 import { forgetRoute, isRoutedOpen } from "./route.ts";
 import { internalThreadIds } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -619,6 +621,49 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
 function workerOf(rt: Runtime, slug: string | undefined): { slug: string; name: string } | null {
   const rec = slug ? rt.store.get(slug) : null;
   return rec ? { slug: rec.agent.slug, name: rec.agent.name } : null;
+}
+
+/**
+ * threads.all (AGT-627): every live agent's threads in one list, for the page
+ * only. One pass over the agents and one batched lookup, none per thread.
+ */
+export async function listAllThreads(
+  rt: Runtime,
+  caller: { readonly kind: "client" | "plugin"; readonly pluginId?: string },
+): Promise<{ rows: HouseThreadRow[] }> {
+  if (caller.kind !== "client") throw new Error("The list of threads is for the Agents page only.");
+  const agents = rt.store.slugs().flatMap((slug) => {
+    const rec = rt.store.require(slug);
+    if (rec.agent.archivedAt) return [];
+    return [
+      {
+        slug,
+        name: rec.agent.name,
+        archived: false,
+        bound: boundThreadsOf(rt, slug).map((b) => b.threadId),
+        matters: matterRows(rec.tasks.tasks).open,
+        routes: rec.routes.routes,
+      },
+    ];
+  });
+  const ids = new Set(
+    agents.flatMap((a) => [
+      ...a.bound,
+      ...a.matters.flatMap((m) => (m.threadId ? [m.threadId] : [])),
+      ...a.routes.map((r) => r.threadId),
+    ]),
+  );
+  const listed = new Map(
+    [...(await listByIds(rt, [...ids]))].map(([id, t]) => [
+      id,
+      {
+        title: t.title ?? t.titleFallback ?? "(untitled)",
+        project: rt.projectName(t.projectId) ?? "",
+        updatedAt: new Date(t.updatedAt).toISOString(),
+      },
+    ]),
+  );
+  return { rows: houseThreads(agents, listed, (id) => sha256(`thread:${id}`).slice(0, 16)) };
 }
 
 /** bindings.listForAgent: the agent's threads and its projects. */

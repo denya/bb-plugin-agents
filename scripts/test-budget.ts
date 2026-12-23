@@ -289,7 +289,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-606 (WP4): +10 for a send that opens a thread or goes into work (lib/workSend.test.ts): a
 // refused or doubtful opening, the slot, permissions and later revisions of the work after a refusal,
 // a busy answer, a drop and a resend, work that moves to a new thread, targets that take none.
-const TEST_CEILING = 2458;
+// AGT-627: +7 for all threads (lib/houseThreads.test.ts, 5) and all saved (lib/houseStars.test.ts, 2).
+const TEST_CEILING = 2465;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
