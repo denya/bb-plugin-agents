@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { activityMarks } from "./activity.ts";
+import { activityMarks, worksNow } from "./activity.ts";
 import { agentMenuEntry } from "./agentMenu.ts";
 import {
   forThreads,
@@ -230,6 +230,11 @@ test("activity marks and the accessible name", () => {
   expect(
     activityMarks("Budget", { thinking: 0, working: 0, waiting: 0, needsYou: 0 }, 40).label,
   ).toBe("");
+  // AGT-637: the row's spinner: writing or a running worker, never mere waiting.
+  const idle = { thinking: 0, working: 0, waiting: 0, needsYou: 0 };
+  expect(worksNow({ ...idle, thinking: 1 })).toBe(true);
+  expect(worksNow({ ...idle, working: 1 })).toBe(true);
+  expect(worksNow({ ...idle, waiting: 2, needsYou: 1 })).toBe(false);
 });
 
 test("reconcile drops a binding whose thread the list returns archived or hidden", async () => {

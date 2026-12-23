@@ -85,6 +85,7 @@ import {
 } from "../lib/chatTier.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
 import { deskStatusLabel, type LiveStatus } from "../lib/liveStatus.ts";
+import { type Part, visibleParts } from "../lib/oneAnswer.ts";
 import type { TaskView } from "../lib/ops.ts";
 import {
   answeredAsks,
@@ -112,6 +113,7 @@ import {
   stackSummary,
   workCountLabel,
 } from "../lib/runningBar.ts";
+import { type SettledNote, settledNote } from "../lib/settledNote.ts";
 import { splitResultDetails } from "../lib/turns.ts";
 import type {
   AgentEntry,
@@ -161,6 +163,7 @@ import {
   useBackgroundOpen,
   useScrollRequest,
 } from "./panelState.ts";
+import { AnswerLink, AnswersLine, JumpTo } from "./ReplyChain.tsx";
 import { measureResultCut } from "./resultPreview.ts";
 import {
   AGENT_TAB,
@@ -488,6 +491,7 @@ function UserMessage({
         ) : null}
         <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           {starred ? <StarMark entryId={entry.id} /> : null}
+          <AnswerLink chain={entry.chain} />
           {entry.pick ? <span>Front desk: {entry.pick.label}</span> : null}
           {entry.delivery === "pending" && Date.now() - Date.parse(entry.ts) < 15 * 60_000 ? (
             <span>sending…</span>
@@ -897,9 +901,16 @@ function AgentMessage({
                   {header.lead}
                 </>
               }
+              extra={
+                <>
+                  <AnswerLink chain={entry.chain} />
+                  {header.extra}
+                </>
+              }
             />
           </div>
         ) : null}
+        <AnswersLine chain={entry.chain} />
         <div data-agents-text className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
           {workResult(entry) ? (
             <WorkResultText slug={slug} text={text} vis={entry.vis} />
@@ -923,6 +934,131 @@ function AgentMessage({
         }
         onReply={onReply}
       />
+    </div>
+  );
+}
+
+/**
+ * AGT-637: an answer made of several parts (ui/Answer.tsx) is a message like any
+ * other: the same header, reply chain, swipe and actions. They act on the part
+ * the reader sees last, the newest words of the answer.
+ */
+function AnswerMessage({
+  entry,
+  parts,
+  starredPart,
+  onStar,
+  onReply,
+  header,
+  unread,
+  children,
+}: {
+  entry: PublicEntry;
+  parts: Part[];
+  /** The part that carries a star, if any. */
+  starredPart: Part | undefined;
+  onStar: (part: Part) => void;
+  onReply: (part: Part) => void;
+  header: (part: Part) => MessageHeaderProps;
+  unread: boolean;
+  children: ReactNode;
+}) {
+  const shown = visibleParts(parts);
+  const main = shown.at(-1) ?? parts.at(-1)!;
+  // The stored entry, not its display copy: a reply quotes the whole message.
+  const original = parts.find((p) => p.id === main.id) ?? main;
+  const reply = () => onReply(original);
+  const swipe = useSwipeReply(reply);
+  return (
+    <div
+      className={`group/msg relative my-1.5 min-w-0 ${tint(unread)}`}
+      data-entry={entry.id}
+      data-unread={unread ? "1" : undefined}
+      {...swipe.handlers}
+    >
+      <SwipeHint dx={swipe.dx} />
+      <div style={swipe.style}>
+        <div className="mb-0.5">
+          <MessageHeader
+            {...header(original)}
+            lead={starredPart ? <StarMark entryId={starredPart.id} /> : null}
+            extra={<AnswerLink chain={entry.chain} />}
+          />
+        </div>
+        <AnswersLine chain={entry.chain} />
+        {children}
+      </div>
+      <ActionBar
+        align="left"
+        anchor="left"
+        starred={!!starredPart}
+        onStar={() => onStar(starredPart ?? original)}
+        onCopy={() =>
+          void copyToClipboard({
+            text: (shown.length ? shown : parts)
+              .map((p) => plainText(shownResult(p.text ?? "").text))
+              .join("\n\n"),
+          })
+        }
+        onReply={reply}
+      />
+    </div>
+  );
+}
+
+/**
+ * AGT-637: the agent's message about an approval card that is settled by now:
+ * dimmed and folded, «Card answered · 3:32 PM». Its words may be the desk's own
+ * decision, so they stay readable: up to two lines, the rest under a tap. Beside
+ * them on a wide chat, the card's end stands below them on a narrow one.
+ */
+function SettledNoteLine({
+  entry,
+  note,
+  unread,
+  children,
+}: {
+  entry: AgentEntry;
+  note: SettledNote;
+  unread: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div
+      className={`@container my-0.5 ${open ? "" : tint(unread)}`}
+      data-entry={open ? undefined : entry.id}
+      data-unread={!open && unread ? "1" : undefined}
+      data-settled-note=""
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+        className="flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs text-muted-foreground hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11"
+      >
+        <Icon
+          name={open ? "ChevronDown" : "ChevronRight"}
+          className="size-3.5 shrink-0"
+          aria-hidden
+        />
+        <Icon name={note.answered ? "Check" : "X"} className="size-3.5 shrink-0" aria-hidden />
+        <span className="flex min-w-0 flex-1 flex-col gap-x-1.5 py-1 @md:flex-row @md:items-center">
+          <span
+            className={`min-w-0 flex-1 break-words ${open ? "hidden @md:block" : "line-clamp-2"}`}
+          >
+            {open ? "" : plainText(entry.text).replace(/\s+/g, " ").trim()}
+          </span>
+          <span className="flex shrink-0 items-center gap-1 whitespace-nowrap opacity-70">
+            {note.label} · <TimeStamp ts={note.at} />
+          </span>
+        </span>
+      </button>
+      <div id={id} className="opacity-70">
+        {open ? children : null}
+      </div>
     </div>
   );
 }
@@ -1090,6 +1226,7 @@ function CompactResult({
             {!reading && entry.ranMs !== undefined ? (
               <span className="hidden tabular-nums @sm:inline">{runTime(entry.ranMs)}</span>
             ) : null}
+            {entry.carriedBy ? <AnswerLink chain={entry.chain} /> : null}
             <TimeStamp ts={entry.ts} />
           </span>
         ) : null}
@@ -2353,6 +2490,8 @@ export function AgentChat({
         }
       }
       if (!el) return false;
+      // AGT-637: a part whose text the answer does not show: its original in the fold.
+      el = el.querySelector<HTMLElement>(`[data-original="${CSS.escape(anchor)}"]`) ?? el;
       const inDetails = !!carrier || carrierAsked.current === asked;
       carrierAsked.current = null;
       const details = inDetails
@@ -2516,7 +2655,14 @@ export function AgentChat({
       if (reveal(t.anchor, t.flash, false)) return setTarget(null);
       // AGT-556 (D8): the window holds the return, and its answer is on another page.
       const carrier = carriers.current.get(t.anchor);
-      if (!carrier) return;
+      if (!carrier) {
+        // AGT-637: an entry that is gone must not hold back the paging.
+        const has = entries.some(
+          (e) => e.id === t.anchor || e.parts?.some((p) => p.id === t.anchor),
+        );
+        if (!has) setTarget(null);
+        return;
+      }
       carrierAsked.current = carrier;
       setTarget({ ...t, anchor: carrier });
       setWin({ around: carrier });
@@ -3562,11 +3708,33 @@ export function AgentChat({
     };
     if (e.parts && (e.kind === "task" || e.kind === "agent")) {
       rows.push(
-        <div
+        <AnswerMessage
           key={e.id}
-          data-entry={e.id}
-          data-unread={isUnread ? "1" : undefined}
-          className={`my-1.5 min-w-0 ${tint(isUnread)}`}
+          entry={e}
+          parts={e.parts}
+          starredPart={e.parts.find((p) => starred.has(`e:${p.id}`))}
+          onStar={(p) => star(p.id)}
+          onReply={replyTo}
+          unread={isUnread}
+          header={(p) =>
+            p.kind === "task"
+              ? {
+                  title: p.title,
+                  tone: "work",
+                  tie: p.inReplyTo,
+                  suffix: p.event === "failed" ? "· failed" : undefined,
+                  failed: p.event === "failed",
+                  ranMs: p.ranMs,
+                  ts: p.ts,
+                  open: p.thread
+                    ? {
+                        label: `Open thread: ${p.title}`,
+                        onOpen: () => open(p.task, p.title, p.thread),
+                      }
+                    : undefined,
+                }
+              : { title: "Front desk", tone: "desk", ts: p.ts }
+          }
         >
           <Answer
             labels={copy}
@@ -3618,7 +3786,7 @@ export function AgentChat({
               </div>
             )}
           />
-        </div>,
+        </AnswerMessage>,
       );
       continue;
     }
@@ -3856,7 +4024,7 @@ export function AgentChat({
         />,
       );
     } else if (e.kind === "agent") {
-      rows.push(
+      const message = (
         <AgentMessage
           key={e.id}
           slug={slug}
@@ -3917,7 +4085,18 @@ export function AgentChat({
               </div>
             ) : null
           }
-        />,
+        />
+      );
+      // AGT-637: the card it speaks of is settled: no longer a live statement.
+      const note = settledNote(e);
+      rows.push(
+        note ? (
+          <SettledNoteLine key={e.id} entry={e} note={note} unread={isUnread}>
+            {message}
+          </SettledNoteLine>
+        ) : (
+          message
+        ),
       );
     } else if (e.kind === "task" && e.cardId) {
       // A worker's card: shown whether or not it is the task's newest entry (B-078).
@@ -4261,228 +4440,230 @@ export function AgentChat({
   };
   const content = (
     <ShowStar.Provider value={showStar}>
-      <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-clip">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-          {back ? (
-            <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4">
-              <div className="pointer-events-auto flex items-center rounded-full border border-border bg-background/95 shadow-sm backdrop-blur">
-                <button
-                  type="button"
-                  onClick={() => {
-                    focusStar(slug, back.key);
-                    panel.openTab({ tab: AGENT_TAB });
-                  }}
-                  className="flex h-8 items-center gap-1.5 rounded-l-full pl-3 pr-2 text-xs font-medium hover:bg-state-hover"
-                >
-                  <Icon name="ArrowLeft" className="size-3.5" />
-                  Back to Starred
-                </button>
+      <JumpTo.Provider value={jumpTo}>
+        <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-clip">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
+            {back ? (
+              <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4">
+                <div className="pointer-events-auto flex items-center rounded-full border border-border bg-background/95 shadow-sm backdrop-blur">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      focusStar(slug, back.key);
+                      panel.openTab({ tab: AGENT_TAB });
+                    }}
+                    className="flex h-8 items-center gap-1.5 rounded-l-full pl-3 pr-2 text-xs font-medium hover:bg-state-hover"
+                  >
+                    <Icon name="ArrowLeft" className="size-3.5" />
+                    Back to Starred
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    onClick={clearBack}
+                    className="flex size-8 items-center justify-center rounded-r-full text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                  >
+                    <Icon name="X" className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <div
+                ref={scrollRef}
+                data-agents-chat-list
+                style={{
+                  overscrollBehaviorY: chatData?.hasMore || chatData?.hasNewer ? "none" : undefined,
+                }}
+                onScroll={onListScroll}
+                onTouchStart={() => {
+                  pageLanding.current = null;
+                  touching.current = true;
+                }}
+                className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+              >
+                <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
+                  <style>{TABLE_FADE}</style>
+                  {chatLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
+                  {!chatLoading && entries.length === 0 ? (
+                    <p className="mt-12 text-center text-sm text-muted-foreground">
+                      Write the first message. {agentName} starts when you send it.
+                    </p>
+                  ) : null}
+                  {chatData?.hasMore && entries[0] ? (
+                    <div className="mb-2 text-center">
+                      <button
+                        type="button"
+                        className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                        onClick={() => loadPage("older")}
+                      >
+                        Show earlier
+                      </button>
+                    </div>
+                  ) : null}
+                  <ChatRows
+                    rows={shownRows}
+                    aliases={aliases}
+                    keep={[
+                      "unread-line",
+                      firstLive?.id,
+                      newBelow ?? undefined,
+                      ...(pageKeep.current?.snap?.map((row) => row.id) ?? []),
+                    ]}
+                    scroll={scrollRef}
+                    measureRead={measureRead}
+                    restorePage={restorePage}
+                    access={rowAccess}
+                  />
+                  {win && chatData?.hasNewer ? (
+                    <div className="mt-2 text-center">
+                      <button
+                        type="button"
+                        className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                        onClick={() => loadPage("newer")}
+                      >
+                        Show later
+                      </button>
+                    </div>
+                  ) : null}
+                  <div ref={holdEl} aria-hidden />
+                </div>
+              </div>
+            </div>
+            <DeskLine
+              name={agentName}
+              working={chatData?.working ?? false}
+              pending={chatData?.deskPending}
+              firstSend={entries.length === 0}
+              justSent={justSentDesk > 0}
+            />
+            <RunningBar
+              items={running}
+              onResize={keepEndOnTray}
+              onOpen={(i) => open(i.ref, i.title, i.threadId)}
+              onStop={async (i) => {
+                let after: string | null = null;
+                const ok = await act(async () => {
+                  after = (await rpc.call("tasks.stop", { slug, task: i.ref })).state;
+                });
+                return ok ? after : null;
+              }}
+            />
+            {win || toEnd || showNewBelow || (jump && liveCount > 0) ? (
+              <nav
+                aria-label="Message navigation"
+                className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-end gap-2 px-3 text-xs font-medium text-muted-foreground md:px-6"
+              >
+                {jump && liveCount > 0 ? (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={toUnread}
+                    aria-label={`Jump to unread: ${liveCount}`}
+                    className="mr-auto flex h-8 items-center gap-1 rounded-md px-2 hover:bg-state-hover hover:text-foreground pointer-coarse:h-10"
+                  >
+                    <Icon
+                      name={jump === "up" ? "ArrowUp" : "ArrowDown"}
+                      className="size-3.5 text-ring"
+                    />
+                    Jump to unread
+                    <span className="rounded-full bg-ring/15 px-1.5 tabular-nums text-ring">
+                      {liveCount}
+                    </span>
+                  </button>
+                ) : null}
+                {showNewBelow || win || toEnd ? (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={showNewBelow ? toNewBelow : toLatest}
+                    aria-label={
+                      showNewBelow
+                        ? "New messages"
+                        : newCount
+                          ? `To the newest message: ${newCount} new`
+                          : "To the newest message"
+                    }
+                    className="flex h-8 items-center gap-1 rounded-md px-2 hover:bg-state-hover hover:text-foreground pointer-coarse:h-10"
+                  >
+                    {showNewBelow ? "New messages" : "Jump to latest"}
+                    {newCount && !showNewBelow ? (
+                      <span className="tabular-nums">{newCount}</span>
+                    ) : null}
+                    <Icon name="ArrowDown" className="size-4" />
+                  </button>
+                ) : null}
+              </nav>
+            ) : null}
+            {flash ? (
+              <div
+                role={flash.error ? "alert" : "status"}
+                className={`mx-auto flex w-full max-w-3xl items-start gap-2 px-4 pt-1.5 text-xs md:px-6 ${flash.error ? "text-destructive-text" : "text-muted-foreground"}`}
+              >
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{flash.text}</span>
                 <button
                   type="button"
                   aria-label="Dismiss"
-                  onClick={clearBack}
-                  className="flex size-8 items-center justify-center rounded-r-full text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                  onClick={() => setFlash(null)}
+                  className="-my-0.5 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:-my-2.5 [@media(hover:none)_and_(pointer:coarse)]:size-9"
                 >
                   <Icon name="X" className="size-3.5" />
                 </button>
               </div>
-            </div>
-          ) : null}
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <div
-              ref={scrollRef}
-              data-agents-chat-list
-              style={{
-                overscrollBehaviorY: chatData?.hasMore || chatData?.hasNewer ? "none" : undefined,
+            ) : null}
+            <Composer
+              questionJump={
+                offscreen.length ? (
+                  <button
+                    type="button"
+                    aria-label={`Next question, ${waiting.length} total`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={toNextWaiting}
+                    className="flex h-8 min-w-9 shrink-0 pointer-coarse:size-10 items-center justify-center gap-1 rounded-full border border-warning bg-background px-1 text-xs tabular-nums text-warning-text shadow-sm hover:bg-state-hover"
+                  >
+                    <Icon name="ArrowUp" className="size-4" />
+                    {waiting.length}
+                  </button>
+                ) : null
+              }
+              slug={slug}
+              agentName={agentName}
+              personalProjectId={personalProjectId}
+              hostId={hostId}
+              defaultModel={defaultModel}
+              workerModel={workerModel}
+              reply={reply}
+              setReply={setReply}
+              onHeightChange={keepEndOnTray}
+              onSend={() => {
+                const el = scrollRef.current;
+                const atEnd =
+                  !!el &&
+                  el.clientHeight > 0 &&
+                  isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+                const now = Date.now();
+                sentAtEndTime.current = sendFollows(atEnd, !!win) ? now : 0;
+                setJustSentDesk(now);
               }}
-              onScroll={onListScroll}
-              onTouchStart={() => {
-                pageLanding.current = null;
-                touching.current = true;
+              onSendFailed={() => {
+                sentAtEndTime.current = 0;
+                setJustSentDesk(0);
               }}
-              className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
-            >
-              <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
-                <style>{TABLE_FADE}</style>
-                {chatLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
-                {!chatLoading && entries.length === 0 ? (
-                  <p className="mt-12 text-center text-sm text-muted-foreground">
-                    Write the first message. {agentName} starts when you send it.
-                  </p>
-                ) : null}
-                {chatData?.hasMore && entries[0] ? (
-                  <div className="mb-2 text-center">
-                    <button
-                      type="button"
-                      className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                      onClick={() => loadPage("older")}
-                    >
-                      Show earlier
-                    </button>
-                  </div>
-                ) : null}
-                <ChatRows
-                  rows={shownRows}
-                  aliases={aliases}
-                  keep={[
-                    "unread-line",
-                    firstLive?.id,
-                    newBelow ?? undefined,
-                    ...(pageKeep.current?.snap?.map((row) => row.id) ?? []),
-                  ]}
-                  scroll={scrollRef}
-                  measureRead={measureRead}
-                  restorePage={restorePage}
-                  access={rowAccess}
-                />
-                {win && chatData?.hasNewer ? (
-                  <div className="mt-2 text-center">
-                    <button
-                      type="button"
-                      className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                      onClick={() => loadPage("newer")}
-                    >
-                      Show later
-                    </button>
-                  </div>
-                ) : null}
-                <div ref={holdEl} aria-hidden />
-              </div>
-            </div>
+            />
           </div>
-          <DeskLine
-            name={agentName}
-            working={chatData?.working ?? false}
-            pending={chatData?.deskPending}
-            firstSend={entries.length === 0}
-            justSent={justSentDesk > 0}
-          />
-          <RunningBar
-            items={running}
-            onResize={keepEndOnTray}
-            onOpen={(i) => open(i.ref, i.title, i.threadId)}
-            onStop={async (i) => {
-              let after: string | null = null;
-              const ok = await act(async () => {
-                after = (await rpc.call("tasks.stop", { slug, task: i.ref })).state;
-              });
-              return ok ? after : null;
-            }}
-          />
-          {win || toEnd || showNewBelow || (jump && liveCount > 0) ? (
-            <nav
-              aria-label="Message navigation"
-              className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-end gap-2 px-3 text-xs font-medium text-muted-foreground md:px-6"
-            >
-              {jump && liveCount > 0 ? (
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={toUnread}
-                  aria-label={`Jump to unread: ${liveCount}`}
-                  className="mr-auto flex h-8 items-center gap-1 rounded-md px-2 hover:bg-state-hover hover:text-foreground pointer-coarse:h-10"
-                >
-                  <Icon
-                    name={jump === "up" ? "ArrowUp" : "ArrowDown"}
-                    className="size-3.5 text-ring"
-                  />
-                  Jump to unread
-                  <span className="rounded-full bg-ring/15 px-1.5 tabular-nums text-ring">
-                    {liveCount}
-                  </span>
-                </button>
-              ) : null}
-              {showNewBelow || win || toEnd ? (
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={showNewBelow ? toNewBelow : toLatest}
-                  aria-label={
-                    showNewBelow
-                      ? "New messages"
-                      : newCount
-                        ? `To the newest message: ${newCount} new`
-                        : "To the newest message"
-                  }
-                  className="flex h-8 items-center gap-1 rounded-md px-2 hover:bg-state-hover hover:text-foreground pointer-coarse:h-10"
-                >
-                  {showNewBelow ? "New messages" : "Jump to latest"}
-                  {newCount && !showNewBelow ? (
-                    <span className="tabular-nums">{newCount}</span>
-                  ) : null}
-                  <Icon name="ArrowDown" className="size-4" />
-                </button>
-              ) : null}
-            </nav>
+          {pane ? (
+            <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
+          ) : backgroundOpen ? (
+            // One panel at a time beside the chat: an open thread pane wins.
+            <BackgroundPanel
+              slug={slug}
+              agentName={agentName}
+              onOpenTask={open}
+              onShowInChat={showTaskInChat}
+            />
           ) : null}
-          {flash ? (
-            <div
-              role={flash.error ? "alert" : "status"}
-              className={`mx-auto flex w-full max-w-3xl items-start gap-2 px-4 pt-1.5 text-xs md:px-6 ${flash.error ? "text-destructive-text" : "text-muted-foreground"}`}
-            >
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{flash.text}</span>
-              <button
-                type="button"
-                aria-label="Dismiss"
-                onClick={() => setFlash(null)}
-                className="-my-0.5 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:-my-2.5 [@media(hover:none)_and_(pointer:coarse)]:size-9"
-              >
-                <Icon name="X" className="size-3.5" />
-              </button>
-            </div>
-          ) : null}
-          <Composer
-            questionJump={
-              offscreen.length ? (
-                <button
-                  type="button"
-                  aria-label={`Next question, ${waiting.length} total`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={toNextWaiting}
-                  className="flex h-8 min-w-9 shrink-0 pointer-coarse:size-10 items-center justify-center gap-1 rounded-full border border-warning bg-background px-1 text-xs tabular-nums text-warning-text shadow-sm hover:bg-state-hover"
-                >
-                  <Icon name="ArrowUp" className="size-4" />
-                  {waiting.length}
-                </button>
-              ) : null
-            }
-            slug={slug}
-            agentName={agentName}
-            personalProjectId={personalProjectId}
-            hostId={hostId}
-            defaultModel={defaultModel}
-            workerModel={workerModel}
-            reply={reply}
-            setReply={setReply}
-            onHeightChange={keepEndOnTray}
-            onSend={() => {
-              const el = scrollRef.current;
-              const atEnd =
-                !!el &&
-                el.clientHeight > 0 &&
-                isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-              const now = Date.now();
-              sentAtEndTime.current = sendFollows(atEnd, !!win) ? now : 0;
-              setJustSentDesk(now);
-            }}
-            onSendFailed={() => {
-              sentAtEndTime.current = 0;
-              setJustSentDesk(0);
-            }}
-          />
         </div>
-        {pane ? (
-          <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
-        ) : backgroundOpen ? (
-          // One panel at a time beside the chat: an open thread pane wins.
-          <BackgroundPanel
-            slug={slug}
-            agentName={agentName}
-            onOpenTask={open}
-            onShowInChat={showTaskInChat}
-          />
-        ) : null}
-      </div>
+      </JumpTo.Provider>
     </ShowStar.Provider>
   );
   return (

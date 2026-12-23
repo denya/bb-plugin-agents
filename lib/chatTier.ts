@@ -59,7 +59,7 @@ export const internalWork = (e: TaskEntry): boolean =>
 export function oneLineResult(e: TaskEntry): boolean {
   if (e.event !== "result" && e.event !== "review" && e.event !== "failed") return false;
   if (e.link || e.cardId) return false;
-  if (internalWork(e)) return true;
+  if (internalWork(e) || e.carriedBy) return true;
   if (e.uncarried) return false;
   return e.event !== "failed" && (e.compact === "pending" || e.compact === "on");
 }
@@ -181,6 +181,26 @@ export function tierContext(
     cardLive: e.kind === "task" && cardLive(e, task),
     waits: page.waiting?.has(e.id) ?? false,
     ...(page.answered ? { answered: page.answered } : {}),
+  };
+}
+
+/**
+ * AGT-637: the page's decision for every entry, from the chat alone: the one
+ * answer to «is this row drawn» for the answer blocks and the reply chain. A
+ * card or a question to the user counts as talk also once it is settled, so
+ * that settling it never moves an answer over it.
+ */
+export function rowTiers(entries: readonly PublicEntry[]): (e: PublicEntry) => ChatTier {
+  const latest = latestTaskEntries(entries);
+  const answered = answeredAsks(entries);
+  const duplicates = duplicateReturnEntries(entries);
+  return (e) => {
+    if (duplicates.has(e.id)) return "hidden";
+    if (e.kind !== "task") return chatTier(e, { answered });
+    // A start that is still its task's newest entry is work that runs.
+    const tier = chatTier(e, { latest: latest.get(e.task) === e.id, task: { state: "running" } });
+    const asked = e.event === "needs_you" && !internalWork(e);
+    return asked && tier === "activity" ? "talk" : tier;
   };
 }
 

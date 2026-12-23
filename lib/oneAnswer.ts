@@ -1,5 +1,6 @@
 // Display lineage only. Never pass these links to instruction, permission or routing checks.
 
+import { rowTiers } from "./chatTier.ts";
 import type { AgentEntry, PublicEntry, Task, TaskEntry } from "./types.ts";
 import { substantiveReply } from "./wakeDup.ts";
 import { wakeRefOf } from "./wakeRef.ts";
@@ -61,57 +62,118 @@ export function deskLink(entries: PublicEntry[], key: string | null | undefined)
 }
 
 /**
- * The answer blocks of a chat, keyed by the id of each block's first part.
- * AGT-556: a block never crosses a message of the user. A routine's root lives
- * while its thread is reused and a later revision keeps its root, so the first
- * part after the user wrote starts a new block of the same root: an answer
- * always stands below the message it answers.
+ * AGT-637: the user's message each answer answers, by the answer's id, from what
+ * is stored and never from where it stands: the turn that asked (`reportRoot`),
+ * the user's own reply to that work (`replyTo`), then the root of the answer. A
+ * reply on a result it read answers what the result answered.
  */
-export function answerParts(entries: readonly PublicEntry[]) {
+export function questions(entries: readonly PublicEntry[]): Map<string, string> {
+  const own = new Set(
+    entries.flatMap((e) => (e.kind === "user" && e.sender.kind === "user" ? [e.id] : [])),
+  );
+  const known = (id: string | undefined) => (id && own.has(id) ? id : undefined);
+  const followUp = new Map<string, string>();
+  const out = new Map<string, string>();
+  for (const e of entries.flatMap((x): PublicEntry[] => x.parts ?? [x])) {
+    if (e.kind === "user" && own.has(e.id) && e.replyTo) followUp.set(e.replyTo, e.id);
+    if (e.kind !== "task" && e.kind !== "agent") continue;
+    const work = e.kind === "task" ? e.task : e.about;
+    const question =
+      known(e.reportRoot) ??
+      out.get(e.answer?.source ?? "") ??
+      followUp.get(work ?? "") ??
+      known(e.answer?.root);
+    if (question) out.set(e.id, question);
+  }
+  return out;
+}
+
+/**
+ * The answer blocks of a chat, keyed by the id of each block's first part.
+ * AGT-637: a block holds parts of one answer to one question that stand next to
+ * each other. A row the page draws between them ends it, so a later result is
+ * never lifted above what was written before it; the reply chain
+ * (lib/replyChain.ts) leads back to the question. A failure always starts its
+ * own block: it is news, also under an answer already read. One exception, from
+ * AGT-556: the agent's reply on a result it just read joins that result across
+ * folded lines of the agents, never across a message.
+ */
+export function answerParts(entries: readonly PublicEntry[], shown = entries) {
   const groups = new Map<string, Part[]>();
-  let open = new Map<string, Part[]>();
-  for (const [index, e] of entries.entries()) {
-    if (e.kind === "user" && e.sender.kind === "user") {
-      open = new Map();
+  const question = questions(entries);
+  const tier = rowTiers(shown);
+  let open: Part[] = [];
+  let apart = false;
+  for (const [i, e] of entries.entries()) {
+    const part = answerPart(e);
+    if (!part) {
+      const drawn = tier(shown[i] ?? e);
+      if (drawn === "talk") open = [];
+      else if (drawn === "activity") apart = true;
       continue;
     }
-    if (!e.answer || e.audience !== "user" || (e.kind !== "task" && e.kind !== "agent") || e.choice)
-      continue;
-    if (
-      e.kind === "task"
-        ? e.cardId || e.returnedTo || e.link || !["result", "review", "failed"].includes(e.event)
-        : e.answers || e.ownerProposal
-    )
-      continue;
-    let group = open.get(e.answer.root);
-    // Folding a stop into the first answer must never lift it above an intervening row.
-    if (
-      group &&
-      e.kind === "task" &&
-      e.event === "failed" &&
-      entries[index - group.length] !== group[0]
-    )
-      continue;
-    if (!group) {
-      group = [];
-      open.set(e.answer.root, group);
-      groups.set(e.id, group);
+    const first = open[0];
+    const read = part.kind === "agent" && open.some((p) => p.id === part.answer?.source);
+    const joins =
+      first?.answer?.root === part.answer?.root &&
+      question.get(first?.id ?? "") === question.get(part.id) &&
+      !(part.kind === "task" && part.event === "failed") &&
+      (!apart || read);
+    if (!first || !joins) {
+      open = [];
+      groups.set(e.id, open);
+      apart = false;
     }
-    group.push(e);
+    open.push(part);
   }
   return groups;
 }
 
+/** The entry as a part of an answer to the user. */
+function answerPart(e: PublicEntry): Part | null {
+  if (!e.answer || e.audience !== "user" || (e.kind !== "task" && e.kind !== "agent") || e.choice)
+    return null;
+  const other =
+    e.kind === "task"
+      ? e.cardId || e.returnedTo || e.link || !["result", "review", "failed"].includes(e.event)
+      : // AGT-637: a note about a card folds once the card is settled, on its own.
+        e.answers || e.ownerProposal || e.aboutCard?.length;
+  return other ? null : e;
+}
+
+/** The agent's reply stands for the result it read: the result's text need not show again. */
+const stands = (reply: AgentEntry, result: TaskEntry): boolean =>
+  result.compact === "on" || substantiveReply(reply.text, result.text ?? "");
+
 // Keep the log, original ids, star targets and reply quotes intact. Collapse only
 // in the read model, before windowing. The first card owns the read cursor.
-export function markAnswers(entries: readonly PublicEntry[]) {
+// `shown`: the same entries with the page's marks (lib/chatReturn.ts), which say
+// what the page draws between two parts.
+export function markAnswers(entries: readonly PublicEntry[], shown = entries) {
   const anchors = new Map<string, string>();
-  for (const group of answerParts(entries).values()) {
+  const groups = answerParts(entries, shown);
+  const parts = new Map<string, Part>();
+  for (const group of groups.values()) {
+    for (const e of group) parts.set(e.id, e);
     if (group.length < 2) continue;
-    const first = group[0]!;
-    for (const e of group) anchors.set(e.id, first.id);
+    for (const e of group) anchors.set(e.id, group[0]!.id);
   }
-  return entries.map((e) => (anchors.has(e.id) ? { ...e, answerAnchor: anchors.get(e.id) } : e));
+  // A reply in another block carries the result it read: the content shows once, there.
+  const carried = new Map<string, string>();
+  const inPlace = new Set<string>();
+  for (const p of parts.values()) {
+    const source = p.kind === "agent" ? parts.get(p.answer?.source ?? "") : undefined;
+    if (p.kind !== "agent" || source?.kind !== "task" || !stands(p, source)) continue;
+    const together = anchors.has(p.id) && anchors.get(p.id) === anchors.get(source.id);
+    if (together) inPlace.add(source.id);
+    else carried.set(source.id, p.id);
+  }
+  return entries.map((e) => {
+    const answerAnchor = anchors.get(e.id);
+    const carriedBy = inPlace.has(e.id) ? undefined : carried.get(e.id);
+    if (!answerAnchor && !carriedBy) return e;
+    return { ...e, ...(answerAnchor ? { answerAnchor } : {}), ...(carriedBy ? { carriedBy } : {}) };
+  });
 }
 
 export function answerPage(entries: readonly PublicEntry[]) {
@@ -220,16 +282,12 @@ export function visibleParts(parts: Part[]) {
     if (
       p.kind === "agent" &&
       p.answer?.source &&
-      parts.some(
-        (t) =>
-          t.id === p.answer?.source &&
-          t.kind === "task" &&
-          (t.compact === "on" || substantiveReply(p.text, t.text ?? "")),
-      )
+      parts.some((t) => t.id === p.answer?.source && t.kind === "task" && stands(p, t))
     )
       summaries.set(p.answer.source, p);
   }
   const current = parts
+    .filter((p) => !p.carriedBy)
     .filter((p) =>
       p.kind === "agent"
         ? !p.answer?.source || !summaries.has(p.answer.source)

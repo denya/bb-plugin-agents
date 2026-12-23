@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { dispatchContent } from "./dispatchContent.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
-import { visibleParts } from "./oneAnswer.ts";
+import { type Part, visibleParts } from "./oneAnswer.ts";
 import { chatList } from "./ops.ts";
 import { notForUser, pushBody, pushTemplate } from "./push.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
@@ -516,6 +516,12 @@ test("a restored stopped attempt keeps facts verbatim and cannot announce progre
     }
 });
 
+/** AGT-637: every answer the chat shows, in order: a failure stands in a block of its own. */
+const answersShown = (rt: Runtime) =>
+  chatList(rt, { slug: "s", limit: 10 })
+    .entries.filter((e) => e.kind === "agent" || (e.kind === "task" && e.event !== "started"))
+    .flatMap((e) => (e.parts ? visibleParts(e.parts) : [e as Part]));
+
 test("restored facts survive changes of subject, voice and word order without a verifier", async () => {
   for (const withDetails of [false, true])
     for (const [fact, body, separate] of [
@@ -545,8 +551,7 @@ test("restored facts survive changes of subject, voice and word order without a 
       const store = new Store(a.rt.store.root);
       await store.loadAll();
       const next = new Runtime(a.rt.bb, store, new Roles(), a.rt.settings);
-      const last = chatList(next, { slug: "s", limit: 10 }).entries.at(-1)!;
-      const visible = last.parts ? visibleParts(last.parts) : [last];
+      const visible = answersShown(next);
       expect(visible.filter((e) => e.kind === "agent").map((e) => e.text)).toEqual(
         fact ? [fact] : [],
       );
@@ -858,8 +863,7 @@ test("malformed checks never republish a stale promise as a quote or hide an ind
     await a.rt.dispatched("s", a.t.ref, "Paid order confirmed.");
     await a.result(a.t, "STATUS: failed\nMissing ledger.");
     await a.deskTurn("desk", "> Paid order confirmed. | I will check delivery.");
-    const last = chatList(a.rt, { slug: "s", limit: 10 }).entries.at(-1)!;
-    const visible = visibleParts(last.parts!);
+    const visible = answersShown(a.rt);
     expect(visible.map((e) => e.kind)).toEqual(["agent", "task"]);
     expect(visible[0]?.text).toBe("Paid order confirmed.");
     expect(visible[0]?.details).toBeUndefined();
@@ -919,8 +923,7 @@ test("confirmed dispatch content has its own source before the worker outcome an
     if (early) await a.result(a.t, "STATUS: failed\nMissing ledger.");
     await a.deskTurn("desk", "[[silent]]");
     if (!early) await a.result(a.t, "STATUS: failed\nMissing ledger.");
-    const last = chatList(a.rt, { slug: "s", limit: 10 }).entries.at(-1)!;
-    const parts = visibleParts(last.parts!);
+    const parts = answersShown(a.rt);
     expect(parts.map((e) => e.kind)).toEqual(["agent", "task"]);
     expect(parts[0]?.text).toBe(fact);
     expect(parts[1]).toMatchObject({ event: "failed" });

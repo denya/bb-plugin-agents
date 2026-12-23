@@ -10,7 +10,7 @@
 // or moves with Alt+ArrowUp/Down, as in the sidebar (ui/listDrag.ts).
 
 import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
-import { type ListOrder, sortAgents } from "../lib/agentOrder.ts";
+import { type ListOrder, previewText, sortAgents } from "../lib/agentOrder.ts";
 import type { WorkRow } from "../lib/houseWorks.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import {
@@ -40,6 +40,7 @@ import { HouseBar } from "./HouseBar.tsx";
 import { useListDrag } from "./listDrag.ts";
 import { ThreadsByAgent } from "./ThreadsByAgent.tsx";
 import { UnreadMark } from "./UnreadMark.tsx";
+import { WorkingMark } from "./WorkingMark.tsx";
 
 interface SectionView {
   id: string;
@@ -165,6 +166,7 @@ function OverviewRow({
           >
             {agent.name}
           </span>
+          <WorkingMark activity={agent.activity} />
           <LastReplyDate agent={agent} />
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
@@ -188,9 +190,9 @@ function OverviewRow({
           ) : null}
           <span
             className={`min-w-0 flex-1 truncate text-[13px] leading-5 ${agent.unread ? "text-foreground" : "text-muted-foreground"}`}
-            title={agent.lastLine || undefined}
+            title={agent.lastLine ? previewText(agent) : undefined}
           >
-            {agent.lastLine || agent.role || " "}
+            {previewText(agent) || " "}
           </span>
           <UnreadMark unreadCount={agent.unreadCount} />
         </span>

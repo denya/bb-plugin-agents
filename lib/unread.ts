@@ -39,6 +39,8 @@ export function countsForUnread(e: PublicEntry): boolean {
     return e.choice.state === "open" && !e.choice.laterUntil;
   if (e.audience === "internal") return false;
   if (e.answerAnchor) return e.id === e.answerAnchor;
+  // AGT-637: the reply that carries this result counts in its place.
+  if (e.carriedBy) return false;
   switch (e.kind) {
     case "agent":
       // An answer that goes back to the agent that asked is agents' business.

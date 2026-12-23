@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { answerFiles, answerSources, type Part, visibleParts } from "../lib/oneAnswer.ts";
 import type { TaskEntry } from "../lib/types.ts";
+import { AnswerLink } from "./ReplyChain.tsx";
 
 export function Answer({
   parts,
@@ -20,10 +21,19 @@ export function Answer({
   pending: { ref: string; title: string; state: string }[];
 }) {
   const groups = answerSources(parts);
+  const shown = visibleParts(parts);
+  // A jump to a part lands on its text here, else on its original under the
+  // fold, opened (AGT-637). The block itself carries the first part's id.
+  const inSight = new Set(shown.map((p) => p.id));
   return (
     <div className="min-w-0 text-sm leading-6 [overflow-wrap:anywhere]">
-      {visibleParts(parts).map((p) => (
-        <div key={p.id} className="my-1 min-w-0" data-agents-text="">
+      {shown.map((p) => (
+        <div
+          key={p.id}
+          className="my-1 min-w-0"
+          data-agents-text=""
+          data-entry={p.id === parts[0]?.id ? undefined : p.id}
+        >
           {p.kind === "task" && p.event === "failed" ? (
             <strong className="text-destructive">{p.title} · failed</strong>
           ) : null}
@@ -59,8 +69,14 @@ export function Answer({
                 <span>Front desk</span>
               )}
               {versions.map((v, i) => (
-                <div key={v.id} data-entry={v.id === parts[0]?.id ? undefined : v.id}>
-                  <details>
+                <div
+                  key={v.id}
+                  data-entry={inSight.has(v.id) || v.id === parts[0]?.id ? undefined : v.id}
+                >
+                  {v.carriedBy ? (
+                    <AnswerLink chain={{ from: { id: v.carriedBy, count: 1 } }} />
+                  ) : null}
+                  <details data-original={inSight.has(v.id) ? undefined : v.id}>
                     <summary className="min-h-11 cursor-pointer py-2">
                       {labels.original}
                       {versions.length > 1 ? ` · ${i + 1}` : ""}

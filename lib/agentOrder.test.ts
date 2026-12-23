@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { lastWhen, listOrderOf, sortAgents } from "./agentOrder.ts";
+import { lastSaidLabel, lastWhen, listOrderOf, previewText, sortAgents } from "./agentOrder.ts";
 
 const iso = (...a: [number, number, number, number?, number?]) =>
   new Date(a[0], a[1], a[2], a[3] ?? 0, a[4] ?? 0).toISOString();
@@ -78,4 +78,18 @@ describe("sortAgents", () => {
     expect(listOrderOf("latest")).toBe("manual");
     expect(listOrderOf(undefined)).toBe("manual");
   });
+});
+
+test("AGT-637: the preview says when the words are the user's own", () => {
+  const row = { lastLine: "Buy milk", role: "Keeps the list" };
+  expect(previewText({ ...row, previewFrom: "user" })).toBe("You: Buy milk");
+  expect(previewText({ ...row, previewFrom: "agent" })).toBe("Buy milk");
+  expect(previewText(row)).toBe("Buy milk");
+  expect(previewText({ ...row, previewFrom: null })).toBe("Buy milk");
+  expect(previewText({ ...row, lastLine: "", previewFrom: "user" })).toBe("Keeps the list");
+  // The time beside it is named the same way.
+  expect(lastSaidLabel("user")).toEqual({ short: "You · ", full: "Your last message" });
+  expect(lastSaidLabel("agent")).toEqual({ short: "Reply · ", full: "Last reply to you" });
+  for (const from of [null, undefined])
+    expect(lastSaidLabel(from)).toEqual({ short: "", full: "Last message" });
 });

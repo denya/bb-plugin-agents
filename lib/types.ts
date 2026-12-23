@@ -834,6 +834,19 @@ interface ChatBase {
    */
   returnShown?: { as: "hidden" | "line"; by: string } | { as: "reading" };
   /**
+   * AGT-637: the reply chain: the message this one answers (`to`), and the newest
+   * answer to this one with how many there are (`from`). A pair with nothing
+   * between them carries neither. Set on the page's copy only
+   * (lib/replyChain.ts), never stored.
+   */
+  chain?: import("./replyChain.ts").ReplyChain;
+  /**
+   * AGT-637: the agent's reply that carries this result and stands below it as a
+   * message of its own: the result shows folded. Set on reading only
+   * (lib/oneAnswer.ts markAnswers), never stored.
+   */
+  carriedBy?: string;
+  /**
    * AGT-574: a reply about the user's own request that was stored as an internal
    * note. It shows as a message. Set on reading only (lib/audience.ts), never stored.
    */

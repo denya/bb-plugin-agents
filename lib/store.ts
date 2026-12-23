@@ -25,8 +25,10 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { addressedHistory } from "./audience.ts";
+import { markCarried } from "./chatReturn.ts";
 import { chatId, chatNum, sha256 } from "./ids.ts";
 import { markAnswers } from "./oneAnswer.ts";
+import { markSuperseded } from "./peerLine.ts";
 import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
 import { saysNothing } from "./saysNothing.ts";
@@ -1160,13 +1162,10 @@ export class Store {
     const chat = this.require(slug).chat;
     const hit = this.viewCache.get(chat);
     if (hit && hit.length === chat.length) return hit.out.slice();
-    const out = markAnswers(
-      addressedHistory(
-        materialize(chat),
-        this.require(slug).tasks.tasks,
-        this.require(slug).exchanges.items,
-      ),
-    );
+    const { items } = this.require(slug).exchanges;
+    const entries = addressedHistory(materialize(chat), this.require(slug).tasks.tasks, items);
+    // AGT-637: what stands between two parts of an answer is what the page draws.
+    const out = markAnswers(entries, markCarried(markSuperseded(entries), items));
     this.viewCache.set(chat, { length: chat.length, out });
     return out.slice();
   }

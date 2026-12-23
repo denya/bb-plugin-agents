@@ -21,6 +21,7 @@ import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
 import { cachedProbes } from "./probes.ts";
 import { isProgress } from "./reply.ts";
+import { withReplyChain } from "./replyChain.ts";
 import { takeBack } from "./route.ts";
 import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime } from "./runtime.ts";
 import { saysNothing } from "./saysNothing.ts";
@@ -1111,7 +1112,7 @@ export function chatList(
     ),
     items,
   );
-  const all = answerPage(raw);
+  const all = withReplyChain(answerPage(raw));
   let start: number;
   let stop: number;
   const at = (id: string | undefined) =>

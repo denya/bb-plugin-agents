@@ -97,3 +97,23 @@ export function lastWhen(
   }
   return { short, compact, full };
 }
+
+/** AGT-637: a list row's second line; the user's own words say so. */
+export function previewText(agent: {
+  lastLine: string;
+  previewFrom?: "user" | "agent" | null;
+  role: string;
+}): string {
+  if (!agent.lastLine) return agent.role;
+  return agent.previewFrom === "user" ? `You: ${agent.lastLine}` : agent.lastLine;
+}
+
+/** AGT-637: what a row's time is the time of; neutral when it is not told whose. */
+export function lastSaidLabel(from: "user" | "agent" | null | undefined): {
+  short: string;
+  full: string;
+} {
+  if (from === "user") return { short: "You · ", full: "Your last message" };
+  if (from === "agent") return { short: "Reply · ", full: "Last reply to you" };
+  return { short: "", full: "Last message" };
+}

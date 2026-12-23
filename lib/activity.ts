@@ -8,6 +8,9 @@ export interface ActivityCounts {
   needsYou: number;
 }
 
+/** AGT-637: at work right now: its front desk is writing or a worker of it runs. */
+export const worksNow = (a: ActivityCounts): boolean => a.thinking > 0 || a.working > 0;
+
 export type Dot = "needs" | "work" | "wait";
 
 export interface Marks {

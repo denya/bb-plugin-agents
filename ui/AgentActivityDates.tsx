@@ -1,4 +1,4 @@
-import { lastWhen } from "../lib/agentOrder.ts";
+import { lastSaidLabel, lastWhen } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 
 export function LastReplyDate({
@@ -10,14 +10,17 @@ export function LastReplyDate({
 }) {
   const when = lastWhen(agent.lastAt);
   if (!when || !agent.lastAt) return null;
+  const said = lastSaidLabel(agent.previewFrom);
   return (
     <time
       dateTime={agent.lastAt}
-      title={`Last reply to you: ${when.full}`}
+      title={`${said.full}: ${when.full}`}
       className={`shrink-0 whitespace-nowrap text-[11px] tabular-nums ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
     >
-      <span aria-hidden="true">{compact ? when.compact : `Reply · ${when.short}`}</span>
-      <span className="sr-only">Last reply to you: {when.full}</span>
+      <span aria-hidden="true">{compact ? when.compact : `${said.short}${when.short}`}</span>
+      <span className="sr-only">
+        {said.full}: {when.full}
+      </span>
     </time>
   );
 }

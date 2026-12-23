@@ -19,6 +19,8 @@ import {
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import { worksNow } from "../lib/activity.ts";
+import { previewText } from "../lib/agentOrder.ts";
 import { sidebarGroups } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import {
@@ -51,6 +53,7 @@ import { useListDrag } from "./listDrag.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
 import { UnreadMark } from "./UnreadMark.tsx";
+import { WorkingMark, WorkingSpinner } from "./WorkingMark.tsx";
 
 interface SectionView {
   id: string;
@@ -70,7 +73,7 @@ const ACTIVE_ROW_CLS =
   "relative bg-[color-mix(in_oklab,var(--timeline-accent)_16%,transparent)] text-foreground ring-1 ring-inset ring-[color-mix(in_oklab,var(--timeline-accent)_45%,transparent)] hover:bg-[color-mix(in_oklab,var(--timeline-accent)_22%,transparent)] before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-[3px] before:rounded-full before:bg-(--timeline-accent) before:content-['']";
 
 function RightMark({ agent }: { agent: AgentSummary }) {
-  // The avatar's ring and dots show work; the column keeps what waits and the unread count.
+  // The avatar and WorkingMark show work; the column keeps what waits and the unread count.
   return (
     <>
       {agent.needsYou > 0 ? (
@@ -205,6 +208,7 @@ function AgentRow({
               >
                 {agent.name}
               </span>
+              <WorkingMark activity={agent.activity} />
               <LastReplyDate agent={agent} compact />
             </span>
             <span className="mt-[1px] flex min-w-0 items-center gap-[5px]">
@@ -218,9 +222,9 @@ function AgentRow({
               ) : null}
               <span
                 className="min-w-0 flex-1 truncate text-[11.5px] leading-[15px] text-muted-foreground"
-                title={agent.lastLine || undefined}
+                title={agent.lastLine ? previewText(agent) : undefined}
               >
-                {agent.lastLine || agent.role || " "}
+                {previewText(agent) || " "}
               </span>
               {agent.needsYou > 0 || agent.unreadCount > 0 ? (
                 <span className="flex shrink-0 items-center gap-1">
@@ -616,11 +620,10 @@ export function AgentList({ subPath }: { subPath: string }) {
                       className="size-3 shrink-0"
                     />
                     <span className="truncate">{section.name}</span>
-                    {folded && members.some((a) => a.activity.thinking) ? (
-                      <span
-                        className="ml-1 size-2 rounded-full border border-brand/30 border-t-brand animate-spin motion-reduce:animate-none"
-                        title="Thinking"
-                      />
+                    {folded && members.some((a) => worksNow(a.activity)) ? (
+                      <span className="ml-1 flex" title="Working">
+                        <WorkingSpinner />
+                      </span>
                     ) : null}
                     {folded && flag === "needs" ? (
                       <span
@@ -713,6 +716,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                     <span className="tabular-nums" aria-hidden="true">
                       {members.length}
                     </span>
+                    {members.some((a) => worksNow(a.activity)) ? <WorkingSpinner /> : null}
                     {hiddenActivity.length ? (
                       <span
                         aria-hidden="true"

@@ -305,7 +305,14 @@ import { testPlan } from "./test-area.ts";
 // agent's card, its history) and moves and deletes in the folder a request is about.
 // Three more from its review: a card's wake that also carries something else, a card that
 // comes with another branch's result, and a card read in the thread that raised it.
-const TEST_CEILING = 2501;
+// AGT-637: +5: a later result below what came before it (lib/chatOneAnswer.test.ts), the reply chain of a
+// late result, of a follow-up and of the user's reply (lib/chatReplyChain.test.ts), a message about a
+// settled card (lib/chatSettledNote.test.ts).
+// AGT-637 (agents list): +1: the user's own words in a row's preview (lib/agentOrder.test.ts).
+// AGT-637 (review): +6: a failure after a read result, a result its reply carries across a card, what
+// the page draws between two parts (lib/chatOneAnswer.test.ts), the stored question over the nearest,
+// two questions side by side, a hidden line between question and answer (lib/chatReplyChain.test.ts).
+const TEST_CEILING = 2513;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

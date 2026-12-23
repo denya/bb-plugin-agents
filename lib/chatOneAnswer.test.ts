@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { chatTier } from "./chatTier.ts";
 import { fakeRuntime } from "./fakes.ts";
 import {
   answerFiles,
@@ -12,7 +13,7 @@ import {
 } from "./oneAnswer.ts";
 import { chatList } from "./ops.ts";
 import type { AgentEntry, PublicEntry, Task, TaskEntry } from "./types.ts";
-import { countsForUnread } from "./unread.ts";
+import { countsForUnread, unreadSummary } from "./unread.ts";
 
 const narrow = {
   ref: "t_narrow",
@@ -89,12 +90,15 @@ test("desk before and after the worker, stale reply, failures and actions", () =
   };
   expect(visibleParts(page([a, b, correction, desk])[0]!.parts!)).toMatchObject([b, correction]);
   const failure = { ...b, event: "failed" as const, text: "Network failure" };
-  expect(visibleParts(page([a, failure])[0]!.parts!)).toMatchObject([a, failure]);
+  // AGT-637: a failure is news: it starts its own block, also right under the answer.
+  expect(page([a, failure])).toMatchObject([a, failure]);
   const progress = { ...desk, id: "progress", answer: undefined, text: "Audit in progress" };
   const ordered = markAnswers([early, progress, a, failure]);
-  expect(answerPage(ordered).map((e) => e.id)).toEqual([early.id, progress.id, failure.id]);
-  expect(countsForUnread(ordered.at(-1)!)).toBe(true);
-  // A later display filter cannot fold the stop again or duplicate it.
+  // AGT-637: neither the result nor the stop rises above the message before them.
+  const all = [early.id, progress.id, a.id, failure.id];
+  expect(answerPage(ordered).map((e) => e.id)).toEqual(all);
+  expect(ordered.filter(countsForUnread).map((e) => e.id)).toEqual(all);
+  // A later display filter cannot fold them into the first answer or duplicate them.
   expect(
     answerPage(ordered.filter((e) => e.id !== progress.id))
       .flatMap((e) => e.parts ?? [e])
@@ -241,7 +245,7 @@ test("AGT-556: an answer block never crosses the user's message", () => {
   ]);
   expect(out[0]?.parts).toBeUndefined();
   expect(out[4]?.parts?.map((p) => p.id)).toEqual(["c_000014", "c_000015"]);
-  // A message another agent passed on does not break a block: only the user's own does.
+  // A message another agent passed on does not part the reply from the result it read.
   const relayed = {
     ...you("c_000021", "15:01"),
     sender: { kind: "agent", slug: "hub" },
@@ -255,4 +259,122 @@ test("AGT-556: an answer block never crosses the user's message", () => {
     "c_000020",
     "c_000022",
   ]);
+});
+
+test("AGT-637: a later result stays below what was written before it", () => {
+  const at = (hm: string) => `2026-12-16T${hm}:00.000Z`;
+  const link = { root: "c_000001", revision: 1 };
+  const ack: AgentEntry = {
+    id: "c_000003",
+    ts: at("14:18"),
+    kind: "agent",
+    text: "Passed on.",
+    audience: "user",
+    answer: { root: link.root },
+  };
+  const done: TaskEntry = { ...a, id: "c_000006", ts: at("14:33"), answer: link };
+  const card: TaskEntry = {
+    ...a,
+    id: "c_000004",
+    ts: at("14:23"),
+    event: "needs_you",
+    audience: "action",
+    answer: link,
+    cardId: "card-1",
+  };
+  const note: AgentEntry = {
+    id: "c_000005",
+    ts: at("14:24"),
+    kind: "agent",
+    text: "The work waits for your approval.",
+    audience: "user",
+  };
+  const relay = {
+    id: "c_000005",
+    ts: at("14:24"),
+    kind: "relay",
+    dir: "out",
+    peer: "hub",
+    text: "A check.",
+    exchange: "x_1",
+  } as unknown as PublicEntry;
+  const started: TaskEntry = { ...a, id: "c_000005", ts: at("14:24"), event: "started" };
+  const ids = (entries: PublicEntry[]) => page(entries).map((e) => e.id);
+  expect(ids([ack, card, note, done])).toEqual([ack.id, card.id, note.id, done.id]);
+  // Even a line between agents keeps the order for a result.
+  expect(ids([ack, relay, done])).toEqual([ack.id, relay.id, done.id]);
+  expect(page([ack, card, note, done]).every((e) => !e.parts)).toBe(true);
+  // A start of work is not a row: neighbours stay one answer.
+  expect(ids([ack, started, done])).toEqual([ack.id, started.id]);
+});
+
+const say = (n: number, text: string, over: Partial<AgentEntry> = {}): AgentEntry => ({
+  id: `c_${String(n).padStart(6, "0")}`,
+  ts: "2026-12-16T10:00:00.000Z",
+  kind: "agent",
+  text,
+  audience: "user",
+  ...over,
+});
+const root = "c_000001";
+
+test("AGT-637: a failure that comes after the read result is unread", () => {
+  const chat = [
+    say(2, "On it.", { answer: { root } }),
+    say(3, "Still checking."),
+    { ...a, id: "c_000004", answer: { root, revision: 1 } },
+    { ...b, id: "c_000005", event: "failed" as const, answer: { root, revision: 2 } },
+  ];
+  const read = { cursor: "c_000004", ahead: [] };
+  expect(unreadSummary(markAnswers(chat), read)).toMatchObject({ count: 1, firstId: "c_000005" });
+});
+
+test("AGT-637: a result its reply carries across a card shows once, in the reply", () => {
+  const link = { root, revision: 1 };
+  const early = say(2, "On it.", { answer: { root } });
+  const card: TaskEntry = {
+    ...a,
+    id: "c_000004",
+    task: "t_other",
+    event: "needs_you",
+    audience: "action",
+    cardId: "card-1",
+    text: "Allow the move?",
+  };
+  const summary = say(5, "Two parts are ordered, one is late.", {
+    answer: { root, source: "c_000003" },
+  });
+  const done = { ...a, id: "c_000003", answer: link, text: "Ordered 2, late 1." };
+  // `compact: "on"`, or a reply long enough to stand for the result: the same.
+  for (const result of [{ ...done, compact: "on" as const }, done]) {
+    const out = page([early, result, card, summary]);
+    expect(out.map((e) => e.id)).toEqual([early.id, card.id, summary.id]);
+    expect(visibleParts(out[0]!.parts!)).toEqual(out[0]!.parts!.slice(0, 1));
+    expect(out[0]?.parts?.[1]?.carriedBy).toBe(summary.id);
+    expect(out[2]?.text).toBe(summary.text);
+    // Alone above the card it is a folded line, and the reply counts as the news.
+    const alone = markAnswers([result, card, summary]);
+    expect(chatTier(alone[0]!)).toBe("activity");
+    expect(alone.filter(countsForUnread).map((e) => e.id)).toEqual([summary.id]);
+  }
+});
+
+test("AGT-637: what the page draws decides what stands between two parts", () => {
+  const result: TaskEntry = { ...a, id: "c_000003", answer: { root, revision: 1 } };
+  const summary = say(5, "Two links are wrong.", { answer: { root, source: result.id } });
+  const notice = {
+    id: "c_000004",
+    ts: result.ts,
+    kind: "notice",
+    level: "info",
+    text: "An approval waits.",
+    settled: true,
+  } as unknown as PublicEntry;
+  expect(page([result, notice, summary]).map((e) => e.id)).toEqual([result.id, notice.id]);
+  // The agent's own note about the user's request shows as a message: nothing moves over it.
+  const note = say(4, "I asked for one more check.", { audience: "internal", ownNote: true });
+  expect(page([result, note, summary]).map((e) => e.id)).toEqual([result.id, note.id, summary.id]);
+  // A plain internal note folds away: the reply joins the result it read (AGT-556).
+  const folded = say(4, "Noted.", { audience: "internal" });
+  expect(page([result, folded, summary]).map((e) => e.id)).toEqual([result.id, folded.id]);
 });
