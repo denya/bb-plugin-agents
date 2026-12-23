@@ -281,7 +281,7 @@ describe("send rules", () => {
     }
   });
 
-  test("the thread list reaches every list and place, and with sections it reads as narrowing them", async () => {
+  test("the thread list reaches every list and place in full, says what it limits, and shows no opening right it cancels", async () => {
     const { PendingRoutines, RoutineRow } = await import("../ui/RoutinesPart.tsx");
     const { AllRoutines } = await import("../ui/AllRoutines.tsx");
     const rt = await rules();
@@ -291,7 +291,7 @@ describe("send rules", () => {
       Routine,
     ];
     const five = ["thr_a", "thr_b", "thr_c", "thr_d", "thr_e"];
-    both.threadSendTargets = ["thr_a", "thr_b"];
+    both.threadSendTargets = five;
     delete threads.requireEventOutcomes;
     threads.threadSendTargets = five;
     none.threadSendTargets = [];
@@ -302,15 +302,16 @@ describe("send rules", () => {
     const group = every.groups[0];
     if (!group) throw new Error("expected a group");
     for (const rows of [list.routines, group.routines, pending.items]) {
-      expect(rows[0]).toMatchObject({ threadSendTargets: ["thr_a", "thr_b"] });
+      expect(rows[0]).toMatchObject({ threadSendTargets: five });
       expect(rows[1]).toMatchObject({ threadSendTargets: five });
       expect(rows[2]).not.toHaveProperty("threadSendTargets");
     }
 
-    const BOTH = "May write into threads of Alpha, sec_b, only these: First thread, thr_b<";
-    const THREADS = "May write into these threads: First thread, thr_b, thr_c and 2 more<";
+    const all = "First thread, thr_b, thr_c, thr_d, thr_e";
+    const BOTH = `May write into threads of Alpha, sec_b, only these: ${all}<`;
+    const THREADS = `Probe reports may go only to ${all}. Scheduled results may go to any of your eligible threads.<`;
     const shown = (html: string) =>
-      [BOTH, THREADS, "May write into"].map((x) => html.split(x).length - 1);
+      [BOTH, THREADS, "May write into", "May open"].map((x) => html.split(x).length - 1);
     const row = (i: number) =>
       renderToStaticMarkup(
         React.createElement(RoutineRow, {
@@ -319,15 +320,15 @@ describe("send rules", () => {
           zone: TZ,
         }),
       );
-    expect(shown(row(0))).toEqual([1, 0, 1]);
-    expect(shown(row(1))).toEqual([0, 1, 1]);
-    expect(shown(row(2))).toEqual([0, 0, 0]);
+    expect(shown(row(0))).toEqual([1, 0, 1, 0]);
+    expect(shown(row(1))).toEqual([0, 1, 0, 0]);
+    expect(shown(row(2))).toEqual([0, 0, 0, 0]);
 
     answers = { "routines.pending": pending };
-    expect(shown(renderToStaticMarkup(React.createElement(PendingRoutines)))).toEqual([1, 1, 2]);
+    expect(shown(renderToStaticMarkup(React.createElement(PendingRoutines)))).toEqual([1, 1, 1, 0]);
     for (const archived of [false, true]) {
       answers = { "routines.all": { ...every, groups: [{ ...group, archived }] } };
-      expect(shown(renderToStaticMarkup(React.createElement(AllRoutines)))).toEqual([1, 1, 2]);
+      expect(shown(renderToStaticMarkup(React.createElement(AllRoutines)))).toEqual([1, 1, 1, 0]);
     }
   });
 });

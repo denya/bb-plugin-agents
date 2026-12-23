@@ -1024,7 +1024,6 @@ export function PendingRoutines({ slug }: { slug?: string } = {}) {
 }
 
 type Rules = Pick<View, "sendSections" | "threadSendTargets" | "requireEventOutcomes">;
-const THREADS_SHOWN = 3;
 
 /**
  * AGT-606: where a routine's runs may send and what they must record, read-only: the
@@ -1036,11 +1035,16 @@ export function SendRules({ r }: { r: Rules }) {
   ) : null;
 }
 
-/** Where the runs may write; with both lists set both must hold, so the threads narrow the sections. */
+/**
+ * Where the runs may write, every thread named: the click approves them all. With both lists
+ * set both must hold; a thread list alone limits probe reports only (routineSendTarget).
+ */
 function whereWords(sections: string[], threads: string[]): string | null {
-  const more = threads.length - THREADS_SHOWN;
-  const list = threads.slice(0, THREADS_SHOWN).join(", ") + (more > 0 ? ` and ${more} more` : "");
-  if (!sections.length) return threads.length ? `May write into these threads: ${list}` : null;
+  const list = threads.join(", ");
+  if (!sections.length)
+    return threads.length
+      ? `Probe reports may go only to ${list}. Scheduled results may go to any of your eligible threads.`
+      : null;
   const of = sections.join(", ");
   return threads.length
     ? `May write into threads of ${of}, only these: ${list}`
@@ -1053,16 +1057,18 @@ function SendRuleLines({ r }: { r: Rules }) {
   const name = (id: string) => known.sections.find((s) => s.id === id)?.name || id;
   const title = (id: string) => known.threads.find((t) => t.id === id)?.displayTitle || id;
   const sections = r.sendSections ?? [];
+  const threads = r.threadSendTargets ?? [];
   const where = whereWords(
     sections.map((s) => name(s.section)),
-    (r.threadSendTargets ?? []).map(title),
+    threads.map(title),
   );
   const line = "block break-words text-xs text-warning-text";
   return (
     <>
       {where ? <span className={line}>{where}</span> : null}
+      {/* A thread list cancels the right to open: a new thread is never on it. */}
       {sections.map((s) =>
-        s.mayOpen ? (
+        s.mayOpen && !threads.length ? (
           <span key={s.section} className={line}>
             {`May open new threads in: ${name(s.section)}`}
           </span>
