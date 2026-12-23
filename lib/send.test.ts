@@ -192,6 +192,19 @@ test("dispatch: a person's message beside a send is theirs, a quoted mark is no 
     const desk = { ...own, senderThreadId: "thr_fd", content: [{ type: "text", text }] };
     expect(await w.hook([desk])).toBeNull();
   }
+  // The plugin's own message that ends with a mark nobody knows is refused, its run gone or not.
+  const lost = "<send-attempt>00000000-0000-4000-8000-000000000000</send-attempt>";
+  const ending = (text: string) => ({
+    ...own,
+    senderThreadId: "thr_gone",
+    content: [{ type: "text", text }],
+  });
+  expect((await w.hook([ending(`Blue signal\n\n${lost}\n`)]))?.action).toBe("reject");
+  expect((await w.hook([ending(`Blue signal\n\n${lost}`), person]))?.action).toBe("reject");
+  // Quoted inside the text, at the end of a sentence, or by somebody else, it is ordinary text.
+  for (const text of [`Look:\n\n${lost}\n\nWhat is it?`, `What is ${lost}`])
+    expect(await w.hook([ending(text)])).toBeNull();
+  expect(await w.hook([{ ...ending(`Look:\n${lost}`), originPluginId: null }])).toBeNull();
   const longer = [...content, { type: "text", text: "And more" }];
   expect((await w.hook([{ ...own, content: longer }]))?.action).toBe("reject");
   const elsewhere = { environment: { id: "env_2", hostId: "host_2" } };

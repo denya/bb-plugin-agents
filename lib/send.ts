@@ -854,6 +854,14 @@ function marksOf(rt: Runtime, row: HookRow): string[] {
   );
 }
 
+const LAST_MARK =
+  /(?:^|\n)<send-attempt>([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})<\/send-attempt>$/;
+/** The plugin's own message closes with a mark the store does not know: its row is lost. */
+function lostMark(rt: Runtime, row: HookRow & { marks: string[] }): boolean {
+  const last = LAST_MARK.exec(row.text.trimEnd())?.[1];
+  return row.origin === rt.bb.pluginId && last !== undefined && !row.marks.includes(last);
+}
+
 /** The owner's own words, or BB's notice about another thread. An unknown author is neither. */
 const ownerOrBb = (row: HookRow) =>
   row.origin === null && (row.by === "system" || (row.by === "user" && row.sender === null));
@@ -913,12 +921,13 @@ async function judge(
       action: "reject",
       message: "A run of this routine writes into threads only with `bb agents thread-send`.",
     };
-  const marked = own.filter((row) => row.ours && row.marks.length);
-  if (!marked.length) return null;
   const stale: MessageDispatchHookDecision = {
     action: "reject",
     message: "This routine message no longer matches its send; nothing was started.",
   };
+  if (own.some((row) => lostMark(rt, row))) return stale;
+  const marked = own.filter((row) => row.ours && row.marks.length);
+  if (!marked.length) return null;
   if (
     own.some((row) => row.ours && row.marks.length !== 1) ||
     // The owner's own words and BB's notices may stand beside a send. An agent's or another
