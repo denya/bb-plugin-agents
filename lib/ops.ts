@@ -236,9 +236,6 @@ export function listAgents(rt: Runtime): AgentSummary[] {
   return rt.store.slugs().map((s) => summarize(rt, s));
 }
 
-/** Runs that carry data of their own: messages, a script's data, a thread's failure. */
-const EVENT_CAUSES: ReadonlySet<string> = new Set(["probe", "cli", "thread"]);
-
 /** AGT-611: the overview's list of work across agents. A read. */
 export async function houseRead(rt: Runtime, now = Date.now()): Promise<HouseWorks> {
   const agents = await Promise.all(
@@ -254,9 +251,7 @@ export async function houseRead(rt: Runtime, now = Date.now()): Promise<HouseWor
         tasks: rec.tasks.tasks,
         entries: rt.store.view(slug),
         choices: rec.exchanges.choices ?? [],
-        eventRuns: new Set(
-          rec.routines.runs.filter((r) => EVENT_CAUSES.has(r.cause)).map((r) => r.id),
-        ),
+        runCauses: new Map(rec.routines.runs.map((r) => [r.id, r.cause])),
         slotsFull: rt.liveCount(slug) >= rt.maxWorkersFor(slug),
         activity: archived || sandbox ? new Map<string, number>() : await rt.lastActivity(slug),
       };

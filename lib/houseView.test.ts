@@ -3,7 +3,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { canAct, closeAll, closeReport, stopRows, workLabel } from "./houseView.ts";
+import { actOn, canAct, closeAll, closeReport, stopRows, workLabel } from "./houseView.ts";
 import type { HouseWorks, WorkRow } from "./houseWorks.ts";
 
 const row = (ref: string | null, status = "failed", extra: Partial<WorkRow> = {}): WorkRow => ({
@@ -11,6 +11,7 @@ const row = (ref: string | null, status = "failed", extra: Partial<WorkRow> = {}
   slug: "a",
   agent: "A",
   ref,
+  revision: ref === null ? null : 1,
   title: `Work ${ref}`,
   status,
   by: null,
@@ -43,6 +44,13 @@ test("the work button counts what waits, failed and runs, in that order, without
     "2 wait on you|warning",
     "1 running|muted",
   ]);
+  // Overdue and stopped work did not fail, and is counted apart.
+  const stopped = row("t_4", "stopped: an approval got no answer");
+  expect(words(works({ late: [stopped] }))).toEqual(["1 overdue|destructive"]);
+  expect(words(works({ late: [row("t_1"), stopped, row("t_2")] }))).toEqual([
+    "2 failed|destructive",
+    "1 overdue|destructive",
+  ]);
   // Nothing open, and nothing read yet.
   expect(words(works({ done: two }))).toEqual(["Work|muted"]);
   expect(words()).toEqual(["Work|muted"]);
@@ -53,6 +61,13 @@ test("only a failed row with work behind it can be retried or closed", () => {
   expect(canAct(row(null))).toBe(false);
   expect(canAct(row("t_1", "no activity"))).toBe(false);
   expect(canAct(row("t_1", "stopped: an approval got no answer"))).toBe(false);
+  expect(canAct(row("t_1", "failed", { revision: null }))).toBe(false);
+  // The call names the work as the row showed it.
+  expect(actOn(row("t_1", "failed", { revision: 3 }))).toEqual({
+    slug: "a",
+    task: "t_1",
+    expect: { state: "failed", revision: 3 },
+  });
 });
 
 test("«Close all» closes one after another, goes on after a refusal and says how many", async () => {
@@ -146,6 +161,10 @@ test("a failed row has Retry and Close beside its own tap; the section closes th
   expect(h.match(/>Retry</g)).toHaveLength(2);
   expect(h.match(/>Close</g)).toHaveLength(2);
   expect(h).toContain("Close all 2");
+  // tasks.retry refuses a routed message, so its row does not offer it.
+  const routed = list([row("t_1", "failed", { routed: true })]);
+  expect(routed).toContain(">Close<");
+  expect(routed).not.toContain(">Retry<");
   // A button inside a button would take the row's tap with it.
   expect(h).not.toMatch(/<button(?:(?!<\/button>).)*<button/);
   // The rule is on the heading; its line stands only under the chosen filter.

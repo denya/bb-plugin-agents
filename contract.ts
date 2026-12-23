@@ -42,6 +42,8 @@ const file = z.enum(["identity", "memory", "state"]);
 // Only the instructions are written from the page.
 const writableFile = z.enum(["identity"]);
 const ok = z.object({ ok: z.literal(true) });
+/** AGT-627: the work as the list showed it; work that changed since is refused. */
+const expectWork = z.object({ state: z.string(), revision: z.number() }).strict().optional();
 const runStatus = z.enum([
   "reserved",
   "running",
@@ -441,11 +443,11 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.close": {
-    input: z.object({ slug, task: z.string() }).strict(),
+    input: z.object({ slug, task: z.string(), expect: expectWork }).strict(),
     output: z.object({ state: z.string(), kept: z.string().optional() }),
   },
   "tasks.retry": {
-    input: z.object({ slug, task: z.string() }).strict(),
+    input: z.object({ slug, task: z.string(), expect: expectWork }).strict(),
     output: z.object({ state: z.string() }),
   },
   "tasks.takeBack": { input: z.object({ slug, task: z.string() }).strict(), output: ok },

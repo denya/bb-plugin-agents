@@ -16,7 +16,7 @@ import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
 import { keyFor } from "./stateDb.ts";
 import { Store } from "./store.ts";
-import { retryTask, startTask } from "./tasks.ts";
+import { closeTask, retryTask, startTask } from "./tasks.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { ChatEntry, Task } from "./types.ts";
 import { STALL_MS } from "./watchdog.ts";
@@ -1178,6 +1178,59 @@ test("AGT-558: Retry of work with a chosen model stays on it", async () => {
   await retryTask(rt, "s", task.ref);
   expect(calls.spawn).toEqual([]);
   expect(task).toMatchObject({ model: "gpt-6.3-astra", modelSource: "explicit" });
+  rt.dispose();
+});
+
+test("AGT-627: Close from a list refuses work that changed since, and leaves it as it is", async () => {
+  const shown = { state: "failed", revision: 1 };
+  const question = { type: "question", text: "Which option?", interactionId: null };
+  for (const change of [
+    { state: "needs_you", revision: 2, needsYou: question },
+    { state: "running", revision: 2 },
+    { state: "queued", revision: 2 },
+    // Failed again, in a later turn.
+    { state: "failed", revision: 2 },
+    // The same turn asks after all.
+    { state: "needs_you", needsYou: question },
+  ]) {
+    const { rt, task } = await setup({ status: "idle" });
+    Object.assign(task, change);
+    const before = structuredClone(task);
+    await expect(closeTask(rt, "s", task.ref, shown)).rejects.toThrow("That work has changed");
+    expect(task).toEqual(before);
+    expect(cards(rt)).toEqual([]);
+    rt.dispose();
+  }
+  // Still as shown; and the chat's own Close, which expects nothing.
+  for (const expected of [shown, undefined]) {
+    const { rt, task } = await setup({ status: "idle" });
+    task.state = "failed";
+    expect((await closeTask(rt, "s", task.ref, expected)).state).toBe("closed");
+    expect(rt.store.task("s", task.ref)).toMatchObject({ state: "closed" });
+    rt.dispose();
+  }
+});
+
+test("AGT-627: Retry from a list sends nothing to work that ended well meanwhile", async () => {
+  const shown = { state: "failed", revision: 1 };
+  const { rt, task, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
+  const { provider, model } = task;
+  Object.assign(task, {
+    state: "done",
+    revision: 2,
+    modelSource: "explicit",
+    workerModelPin: { provider, model, reasoning: "medium" },
+  });
+  const before = structuredClone(task);
+  await expect(retryTask(rt, "s", task.ref, shown)).rejects.toThrow("That work has changed");
+  expect([calls.send, calls.retry, calls.spawn]).toEqual([[], [], []]);
+  expect(task).toEqual(before);
+  // Without an expectation, and for work still as shown, it goes on.
+  await retryTask(rt, "s", task.ref);
+  expect(calls.send).toHaveLength(1);
+  Object.assign(task, { state: "failed", revision: 5 });
+  await retryTask(rt, "s", task.ref, { state: "failed", revision: 5 });
+  expect(calls.send).toHaveLength(2);
   rt.dispose();
 });
 

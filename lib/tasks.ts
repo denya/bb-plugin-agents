@@ -3681,13 +3681,26 @@ export async function expireApprovals(rt: Runtime, slug: string, now = Date.now(
   }
 }
 
+/** AGT-627: the work as a list showed it; an action from that list is for no other. */
+export interface ExpectWork {
+  state: string;
+  revision: number;
+}
+
+function requireUnchanged(task: Task, expect: ExpectWork | undefined): void {
+  if (expect && (task.state !== expect.state || task.revision !== expect.revision))
+    throw new Error("That work has changed; look at it again.");
+}
+
 /** agents_task_close / tasks.close. Inside the agent queue. */
 export async function closeTask(
   rt: Runtime,
   slug: string,
   ref: string,
+  expect?: ExpectWork,
 ): Promise<{ state: string; kept?: string }> {
   const task = requireTask(rt, slug, ref);
+  requireUnchanged(task, expect);
   if (task.state === "closed") return { state: "closed" };
   if (task.route) {
     if (isRoutedOpen(task))
@@ -3756,8 +3769,10 @@ export async function retryTask(
   rt: Runtime,
   slug: string,
   ref: string,
+  expect?: ExpectWork,
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
+  requireUnchanged(task, expect);
   if (
     ((task.recovery?.cause === "limit" || task.recovery?.cause === "auth") &&
       task.state === "running") ||

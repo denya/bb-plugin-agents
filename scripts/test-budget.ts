@@ -293,7 +293,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-627 (lane A): +7 for the overview's bar, a failed row's Retry and Close and the stops
 // (lib/houseView.test.ts, 6), and a failed run a later run made good (lib/houseWorks.test.ts, 1).
 // AGT-627: +7 for all threads (lib/houseThreads.test.ts, 5) and all saved (lib/houseStars.test.ts, 2).
-const TEST_CEILING = 2473;
+// AGT-627 (review): +4: Close and Retry of changed work (lib/recovery.test.ts, 2), a run's cause kept
+// on its work (lib/houseWorks.test.ts), Escape in the overview's lists (lib/switcherKey.test.ts).
+const TEST_CEILING = 2477;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

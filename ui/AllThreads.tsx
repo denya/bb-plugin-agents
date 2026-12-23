@@ -8,6 +8,7 @@ import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { filterThreads, type HouseThreadRow } from "../lib/houseThreads.ts";
 import { elapsed } from "./format.ts";
+import { onPageEscape } from "./Switcher.tsx";
 import { useDocumentVisible, useNow } from "./useNow.ts";
 
 const PAGE = 50;
@@ -28,14 +29,8 @@ export function HouseView({
   onBack: () => void;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    // What is open on top (a menu, an image) takes its own Escape first.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onBack();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onBack]);
+  // What is open on top (a menu, an image) takes its own Escape first.
+  useEffect(() => onPageEscape(onBack), [onBack]);
   return (
     <section aria-label={title} className="px-2 pb-2">
       <div className="flex min-w-0 items-center gap-2 pb-1">

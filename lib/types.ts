@@ -1737,6 +1737,8 @@ export interface TaskRoutine {
   covered?: boolean;
   /** AGT-27: started by a probe: its card offers «Not relevant». */
   probe?: true;
+  /** AGT-627: what started the run; the run history forgets old runs, the work does not. */
+  cause?: RoutineRun["cause"];
   /** AGT-606: started while the routine had sections to send into; a later edit frees nothing. */
   ownSends?: true;
   /** AGT-606: the rules it started with ask for an outcome of every message; a later edit does not. */

@@ -7,7 +7,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
-import { canAct, closeAll, closeReport } from "../lib/houseView.ts";
+import { actOn, canAct, closeAll, closeReport, type WorkAct } from "../lib/houseView.ts";
 import { type HouseWorks, LATE_RULE, statusWords, type WorkRow } from "../lib/houseWorks.ts";
 import { elapsed } from "./format.ts";
 import { errorText } from "./shared.ts";
@@ -30,21 +30,19 @@ export const focusRing =
 const smallButton = `rounded-md px-2 py-1 text-xs font-medium hover:bg-state-hover disabled:opacity-40 pointer-coarse:min-h-10 ${focusRing}`;
 const textButton = `${smallButton} text-muted-foreground hover:text-foreground`;
 
-/** The two calls of a failed row, by its agent and task. */
-export type RunWork = (
-  method: "tasks.retry" | "tasks.close",
-  slug: string,
-  task: string,
-) => Promise<unknown>;
+/** The two calls of a failed row, for the work as the row showed it. */
+export type RunWork = (method: "tasks.retry" | "tasks.close", act: WorkAct) => Promise<unknown>;
 
 /** Under a failed row, beside its tap and not inside it. */
 function RowActions({
   row,
+  target,
   off,
   run,
   reread,
 }: {
   row: WorkRow;
+  target: WorkAct;
   /** «Close all» is at work. */
   off: boolean;
   run: RunWork;
@@ -53,17 +51,16 @@ function RowActions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const act = async (method: "tasks.retry" | "tasks.close") => {
-    if (row.ref === null) return;
     setBusy(true);
     setError("");
     try {
-      await run(method, row.slug, row.ref);
-      await reread();
+      await run(method, target);
     } catch (err) {
       setError(errorText(err));
-    } finally {
-      setBusy(false);
     }
+    // After a refusal too: the work may have changed since the list was read.
+    await reread();
+    setBusy(false);
   };
   return (
     <div className="flex items-center justify-end gap-1 px-1 pb-1">
@@ -76,21 +73,24 @@ function RowActions({
           {error}
         </p>
       ) : null}
-      {(["tasks.retry", "tasks.close"] as const).map((method) => {
-        const word = method === "tasks.retry" ? "Retry" : "Close";
-        return (
-          <button
-            key={method}
-            type="button"
-            aria-label={`${word}: ${row.title}`}
-            disabled={busy || off}
-            onClick={() => void act(method)}
-            className={`shrink-0 ${textButton}`}
-          >
-            {word}
-          </button>
-        );
-      })}
+      {/* A routed message is never retried: tasks.retry refuses it. */}
+      {(row.routed ? (["tasks.close"] as const) : (["tasks.retry", "tasks.close"] as const)).map(
+        (method) => {
+          const word = method === "tasks.retry" ? "Retry" : "Close";
+          return (
+            <button
+              key={method}
+              type="button"
+              aria-label={`${word}: ${row.title}`}
+              disabled={busy || off}
+              onClick={() => void act(method)}
+              className={`shrink-0 ${textButton}`}
+            >
+              {word}
+            </button>
+          );
+        },
+      )}
     </div>
   );
 }
@@ -209,7 +209,10 @@ export function WorkList({
   const closeFailed = async () => {
     setClosing(true);
     setReport("");
-    const result = await closeAll(failed, (r) => run("tasks.close", r.slug, r.ref ?? ""));
+    const result = await closeAll(failed, async (r) => {
+      const target = actOn(r);
+      if (target) await run("tasks.close", target);
+    });
     setReport(closeReport(result));
     await reread();
     setClosing(false);
@@ -275,13 +278,22 @@ export function WorkList({
             ) : null}
             {open ? (
               <ul>
-                {shown.map((r) => (
-                  <Row key={r.key} row={r} tone={s.tone} now={now} onOpen={onOpen}>
-                    {s.id === "late" && canAct(r) ? (
-                      <RowActions row={r} off={closing} run={run} reread={reread} />
-                    ) : null}
-                  </Row>
-                ))}
+                {shown.map((r) => {
+                  const target = s.id === "late" ? actOn(r) : null;
+                  return (
+                    <Row key={r.key} row={r} tone={s.tone} now={now} onOpen={onOpen}>
+                      {target ? (
+                        <RowActions
+                          row={r}
+                          target={target}
+                          off={closing}
+                          run={run}
+                          reread={reread}
+                        />
+                      ) : null}
+                    </Row>
+                  );
+                })}
               </ul>
             ) : null}
             {open && shown.length < rows.length ? (

@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { fakeRuntime } from "./fakes.ts";
 import { type HouseAgent, houseWorks, statusWords, type WorkRow } from "./houseWorks.ts";
 import { houseRead, worksList } from "./ops.ts";
-import type { Choice, PublicEntry, Task } from "./types.ts";
+import type { Choice, PublicEntry, RoutineRun, Task } from "./types.ts";
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
@@ -113,9 +113,9 @@ test("one row per work: a card for its question is the same row, at the chat tha
       ],
     }),
   );
-  expect(s.waits.map((r) => [r.key, r.slug, r.chat, r.entryId])).toEqual([
-    ["a:t_1:1", "a", "b", "m_c_1"],
-    ["b:c_2", "b", "b", "m_c_2"],
+  expect(s.waits.map((r) => [r.key, r.slug, r.chat, r.entryId, r.revision])).toEqual([
+    ["a:t_1:1", "a", "b", "m_c_1", 1],
+    ["b:c_2", "b", "b", "m_c_2", null],
   ]);
   // A card with no entry yet: the chat opens, never on an entry of the other chat.
   const early = read(
@@ -145,7 +145,7 @@ test("put off by you: it waits until then, and comes back by itself", () => {
 
 test("failed work shows for seven days, unless closed or a later run of its routine worked", () => {
   const day = 24 * 60;
-  const routine = { id: "r_1" };
+  const routine = { id: "r_1", cause: "schedule" };
   const s = read(
     agent(
       "a",
@@ -176,7 +176,7 @@ test("failed work shows for seven days, unless closed or a later run of its rout
 });
 
 test("a failed run is made good by any later run that ended well, and by no other", () => {
-  const routine = (extra = {}) => ({ id: "r_1", run: "run_x", ...extra });
+  const routine = (extra = {}) => ({ id: "r_1", run: "run_x", cause: "schedule", ...extra });
   const failed = t("t_1", "failed", { finishedAt: ago(30), routine: routine() });
   const late = (state: string, extra: Record<string, unknown> = {}) =>
     read(
@@ -208,16 +208,16 @@ test("a run started by its own event stays until its work is done, whatever ran 
   const routine = (run: string, probe = true) => ({ id: "r_1", run, ...(probe ? { probe } : {}) });
   const failed = (ref: string, r: object) => t(ref, "failed", { finishedAt: ago(30), routine: r });
   const ok = (ref: string, r: object) => t(ref, "done", { finishedAt: ago(5), routine: r });
-  const refs = (tasks: Task[], eventRuns: string[] = []) =>
-    read(agent("a", tasks, { eventRuns: new Set(eventRuns) })).late.map((r) => r.ref);
+  const refs = (tasks: Task[], causes: Record<string, RoutineRun["cause"]> = {}) =>
+    read(agent("a", tasks, { runCauses: new Map(Object.entries(causes)) })).late.map((r) => r.ref);
   // Two batches of messages: the second one's success says nothing of the first.
   expect(refs([failed("t_1", routine("run_1")), ok("t_2", routine("run_2"))])).toEqual(["t_1"]);
   // A run fired with data of its own, by a script or a failed thread.
   const fired = [failed("t_1", routine("run_1", false)), ok("t_2", routine("run_2", false))];
-  expect(refs(fired, ["run_1", "run_2"])).toEqual(["t_1"]);
+  expect(refs(fired, { run_1: "cli", run_2: "thread" })).toEqual(["t_1"]);
   // A batch does not do the scheduled run's work either; the next scheduled run does.
-  expect(refs(fired, ["run_2"])).toEqual(["t_1"]);
-  expect(refs(fired)).toEqual([]);
+  expect(refs(fired, { run_1: "schedule", run_2: "cli" })).toEqual(["t_1"]);
+  expect(refs(fired, { run_1: "schedule", run_2: "panel" })).toEqual([]);
 
   // Its thread went away: the run ended with nothing done, and its messages are not sent again.
   const { rt } = await fakeRuntime({});
@@ -234,6 +234,27 @@ test("a run started by its own event stays until its work is done, whatever ran 
   expect((await houseRead(rt)).late).toMatchObject([
     { ref: "t_3", status: "stopped: its thread is gone", text: "Ended: its thread was deleted." },
   ]);
+});
+
+test("a run's cause stays known when its record left the history; an unknown one hides nothing", () => {
+  const late = (failed?: string, good?: string) =>
+    read(
+      agent("a", [
+        t("t_1", "failed", {
+          finishedAt: ago(30),
+          routine: { id: "r_1", run: "run_1", ...(failed ? { cause: failed } : {}) },
+        }),
+        t("t_2", "done", {
+          finishedAt: ago(5),
+          routine: { id: "r_1", run: "run_2", ...(good ? { cause: good } : {}) },
+        }),
+      ]),
+    ).late.map((r) => r.ref);
+  for (const cause of ["cli", "thread", "probe"]) expect(late(cause, "schedule")).toEqual(["t_1"]);
+  for (const cause of ["schedule", "catch-up", "manual", "panel"])
+    expect(late(cause, "schedule")).toEqual([]);
+  expect(late(undefined, "schedule")).toEqual(["t_1"]);
+  expect(late("schedule", undefined)).toEqual(["t_1"]);
 });
 
 test("a wait that is not over is not late when its thread cannot be read", () => {

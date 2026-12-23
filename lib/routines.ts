@@ -2380,6 +2380,7 @@ async function routineTask(
       rev: r.rev,
       title: r.title,
       report: r.action.report,
+      cause: run.cause,
       // AGT-341 (D-038): set at birth too, so the desk's wake gets the probe line.
       ...(run.cause === "probe"
         ? {

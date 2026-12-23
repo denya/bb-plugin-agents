@@ -11,7 +11,7 @@
 import { clockLabel } from "./agentOrder.ts";
 import { plainLine } from "./plainLine.ts";
 import { scrub } from "./scrub.ts";
-import type { Choice, PublicEntry, Task, TaskEntry } from "./types.ts";
+import type { Choice, PublicEntry, RoutineRun, Task, TaskEntry } from "./types.ts";
 import { STALL_COMPUTER_MS, STALL_MS } from "./watchdog.ts";
 
 export interface WorkRow {
@@ -22,6 +22,8 @@ export interface WorkRow {
   agent: string;
   /** Null for a question an agent asks on its own, with no work behind it. */
   ref: string | null;
+  /** The work's revision when the list was read; null where there is no work. */
+  revision: number | null;
   title: string;
   status: string;
   /** The time that belongs to the status. */
@@ -55,12 +57,15 @@ export interface HouseAgent {
   tasks: readonly Task[];
   entries: readonly PublicEntry[];
   choices: readonly Choice[];
-  /** Ids of routine runs started by an event of their own: another run does not do their work. */
-  eventRuns?: ReadonlySet<string>;
+  /** What started each routine run the history still has, by the run's id. */
+  runCauses?: ReadonlyMap<string, RoutineRun["cause"]>;
   slotsFull: boolean;
   /** Epoch ms of the newest event in a running work's thread; absent when not known. */
   activity: ReadonlyMap<string, number>;
 }
+
+/** Runs that carry data of their own: messages, a script's data, a thread's failure. */
+const EVENT_CAUSES: ReadonlySet<RoutineRun["cause"]> = new Set(["probe", "cli", "thread"]);
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -169,6 +174,7 @@ export function houseWorks(
             slug: a.slug,
             agent: a.name,
             ref: null,
+            revision: null,
             title: line(c.question) ?? "A question",
             text: null,
             at: c.at,
@@ -198,9 +204,16 @@ export function houseWorks(
       const e = newest.get(`${t.ref}|${event}`);
       return e && e.audience !== "internal" && !e.returnedTo ? e.id : null;
     };
-    /** Its messages or data are its own: a later run of the routine had others. */
-    const ownEvent = (t: Task) =>
-      !!t.routine && (!!t.routine.probe || !!a.eventRuns?.has(t.routine.run));
+    /**
+     * Its messages or data are its own: a later run of the routine had others.
+     * A run whose cause nothing tells any more counts as one: it is never hidden.
+     */
+    const ownEvent = (t: Task) => {
+      if (!t.routine) return false;
+      if (t.routine.probe) return true;
+      const cause = t.routine.cause ?? a.runCauses?.get(t.routine.run);
+      return !cause || EVENT_CAUSES.has(cause);
+    };
     const okRuns = new Map<string, string>();
     // As the routine's own record: done or reported, or nothing to report (closed at once).
     const endedWell = (t: Task) =>
@@ -217,6 +230,7 @@ export function houseWorks(
         slug: a.slug,
         agent: a.name,
         ref: t.ref,
+        revision: t.revision,
         title: scrub(t.route?.title ?? t.title),
         text: null,
         chat: a.slug,

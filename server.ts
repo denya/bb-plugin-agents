@@ -2316,8 +2316,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }),
     "tasks.stop": ({ slug, task }) =>
       store.run(requireSlug(slug), () => stopTask(rt, slug, task, { byUser: true })),
-    "tasks.close": ({ slug, task }) =>
-      store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
+    "tasks.close": ({ slug, task, expect }) =>
+      store.run(requireSlug(slug), () => closeTask(rt, slug, task, expect)),
     "tasks.matterThread": ({ slug, task, keep }) =>
       store.run(requireSlug(slug), () => setMatterThread(rt, slug, task, keep)),
     "tasks.matterArchive": ({ slug, task, archived }) =>
@@ -2394,8 +2394,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       rt.signal(slug, "routes");
       return { ok: true as const };
     },
-    "tasks.retry": ({ slug, task }) =>
-      store.run(requireSlug(slug), () => retryTask(rt, slug, task)),
+    "tasks.retry": ({ slug, task, expect }) =>
+      store.run(requireSlug(slug), () => retryTask(rt, slug, task, expect)),
     "files.read": ({ slug, file }) => filesRead(rt, requireSlug(slug), file),
     "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
     "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),

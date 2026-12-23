@@ -115,6 +115,20 @@ export function mountSwitcherKey({ signal }: { signal: AbortSignal }): () => voi
   };
 }
 
+/**
+ * AGT-627: a view of the Agents page that Escape leaves. The guard above cancels
+ * Escape on the document, so a listener on the window sees it as taken: this one
+ * is on the root element, after the page's own handlers and before the guard.
+ */
+export function onPageEscape(leave: () => void): () => void {
+  const root = document.documentElement;
+  const onKey = (e: globalThis.KeyboardEvent) => {
+    if (isLooseEscape(e) && agentsOwnKey(false)) leave();
+  };
+  root.addEventListener("keydown", onKey);
+  return () => root.removeEventListener("keydown", onKey);
+}
+
 /** The header button: one tap, also on a phone. Its hit area is 44 px at
  *  every width (28 + 2×8 on a phone, 32 + 2×6 from sm), and takes as little
  *  as it can of the Starred button next to it. */

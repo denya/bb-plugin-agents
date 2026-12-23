@@ -708,6 +708,8 @@ describe("a run's open question (B-052)", () => {
     if (!("id" in saved)) throw new Error("expected a save");
     const task = await ask(rt, saved.id, NOW);
     expect(task.state).toBe("needs_you");
+    // AGT-627: the work keeps what started it, whatever the run history forgets.
+    expect(task.routine?.cause).toBe("manual");
     expect(task.needsYou?.since).toBeTruthy();
     // Next scheduled runs (13:25, the next day…) are skipped, with no second question.
     const later = await fireAt(rt, saved.id, NOW + 6 * 60 * MINUTE);

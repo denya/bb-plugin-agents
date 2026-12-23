@@ -12,17 +12,30 @@ export interface LabelPart {
 export function workLabel(data: HouseWorks | undefined): LabelPart[] {
   const parts: LabelPart[] = [];
   const waits = data?.waits.length ?? 0;
-  const late = data?.late.length ?? 0;
+  const failed = data?.late.filter((r) => r.status === "failed").length ?? 0;
+  const overdue = (data?.late.length ?? 0) - failed;
   const running = data?.running.length ?? 0;
   if (waits) parts.push({ text: `${waits} wait${waits === 1 ? "s" : ""} on you`, tone: "warning" });
-  if (late) parts.push({ text: `${late} failed`, tone: "destructive" });
+  if (failed) parts.push({ text: `${failed} failed`, tone: "destructive" });
+  if (overdue) parts.push({ text: `${overdue} overdue`, tone: "destructive" });
   if (running) parts.push({ text: `${running} running`, tone: "muted" });
   return parts.length ? parts : [{ text: "Work", tone: "muted" }];
 }
 
+/** What Retry and Close send: the work, and the state the row showed it in. */
+export interface WorkAct {
+  slug: string;
+  task: string;
+  expect: { state: "failed"; revision: number };
+}
+
 /** Retry and Close need work that failed; an overdue one still goes on. */
-export const canAct = (row: Pick<WorkRow, "ref" | "status">): boolean =>
-  row.ref !== null && row.status === "failed";
+export const actOn = (row: WorkRow): WorkAct | null =>
+  row.ref !== null && row.revision !== null && row.status === "failed"
+    ? { slug: row.slug, task: row.ref, expect: { state: "failed", revision: row.revision } }
+    : null;
+
+export const canAct = (row: WorkRow): boolean => actOn(row) !== null;
 
 /** Closes one after another; a refusal does not stop the rest. */
 export async function closeAll(

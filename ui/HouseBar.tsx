@@ -76,7 +76,7 @@ export function HouseBar({
           />
           <span className="min-w-0 truncate text-muted-foreground">
             {label.map((p, i) => (
-              <span key={p.tone}>
+              <span key={p.text}>
                 {i ? " · " : ""}
                 <span className={TONE[p.tone]}>{p.text}</span>
               </span>
@@ -122,7 +122,7 @@ export function HouseBar({
           data={data}
           now={now}
           onOpen={onOpenWork}
-          run={(method, slug, task) => rpc.call(method, { slug, task })}
+          run={(method, act) => rpc.call(method, act)}
           reread={() => refetch().catch(() => undefined)}
         />
       ) : null}

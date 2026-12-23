@@ -25,7 +25,12 @@ class Target {
   addEventListener(type: string, fn: (e: Fake) => void) {
     this.fns.set(type, [...(this.fns.get(type) ?? []), fn]);
   }
-  removeEventListener() {}
+  removeEventListener(type: string, fn: (e: Fake) => void) {
+    this.fns.set(
+      type,
+      (this.fns.get(type) ?? []).filter((f) => f !== fn),
+    );
+  }
   dispatchEvent(e: Fake & { type: string; defaultPrevented: boolean }): boolean {
     for (const fn of this.fns.get(e.type) ?? []) fn(e);
     return !e.defaultPrevented;
@@ -35,6 +40,7 @@ class Target {
 function world(opts: { pageVisible: boolean; focus: "body" | "composer" }) {
   const win = new Target();
   const doc = new Target() as Target & Fake;
+  const root = new Target();
   const marks = new Set<string>();
   const body = { tagName: "BODY", getAttribute: () => null, closest: () => null };
   const composer = {
@@ -53,7 +59,7 @@ function world(opts: { pageVisible: boolean; focus: "body" | "composer" }) {
   };
   Object.assign(doc, {
     activeElement: opts.focus === "body" ? body : composer,
-    documentElement: { hasAttribute: (n: string) => marks.has(n) },
+    documentElement: Object.assign(root, { hasAttribute: (n: string) => marks.has(n) }),
     querySelectorAll: (s: string) => (s.includes("data-agents-panel") ? [page] : []),
   });
   g.window = win;
@@ -65,7 +71,7 @@ function world(opts: { pageVisible: boolean; focus: "body" | "composer" }) {
     toggles++;
     (e as unknown as Event).preventDefault();
   });
-  return { win, doc, marks, toggles: () => toggles };
+  return { win, doc, root, marks, toggles: () => toggles };
 }
 
 function key(init: Fake) {
@@ -124,6 +130,33 @@ test("AGT-327: page hidden or focus in a thread composer: both keys stay BB's", 
     const e = key({ code: "Escape", key: "Escape" });
     w.doc.dispatchEvent(e);
     expect(e.defaultPrevented).toBe(false);
+    ac.abort();
+  }
+});
+
+test("AGT-627: Escape leaves a list of the overview, though the guard cancels it for BB", async () => {
+  const { mountSwitcherKey, onPageEscape } = await import("../ui/Switcher.tsx");
+  for (const focus of ["body", "composer"] as const) {
+    const w = world({ pageVisible: true, focus });
+    const ac = new AbortController();
+    mountSwitcherKey({ signal: ac.signal });
+    let left = 0;
+    const off = onPageEscape(() => left++);
+    /** The key's way up the page. */
+    const press = (init: Fake = {}) => {
+      const e = key({ code: "Escape", key: "Escape", ...init });
+      for (const at of [w.root, w.doc, w.win]) at.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    // The list goes back and BB does not; an Escape in another thread's box is not the list's.
+    expect(press()).toBe(focus === "body");
+    expect(left).toBe(focus === "body" ? 1 : 0);
+    // A menu, an image or the search took it first.
+    press({ defaultPrevented: true });
+    expect(left).toBe(focus === "body" ? 1 : 0);
+    off();
+    press();
+    expect(left).toBe(focus === "body" ? 1 : 0);
     ac.abort();
   }
 });
