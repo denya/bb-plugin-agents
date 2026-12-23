@@ -300,7 +300,10 @@ import { testPlan } from "./test-area.ts";
 // (lib/tokenUsage.test.ts, 9 with the one from lib/turns.test.ts), a held worker (lib/eventsUnread.test.ts).
 // AGT-631 (review): +3: an unmeasured turn kept pending, a stopped check that cannot be read again,
 // a covering line outside the window (lib/tokenUsage.test.ts).
-const TEST_CEILING = 2490;
+// AGT-636: eight: «null» as a dispatch result (the field, the publish and stored records),
+// the desk's line about an approval card (each ending, two cards, its own turn, another
+// agent's card, its history) and moves and deletes in the folder a request is about.
+const TEST_CEILING = 2498;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -128,13 +128,13 @@ async function world() {
 
 const ALLOWED = { status: "resolved", resolution: { decision: "allow_once" } };
 
-for (const [end, outcome] of [
-  [ALLOWED, "done"],
-  [{ status: "resolved", resolution: { decision: "deny" } }, "declined"],
-  [{ status: "interrupted", statusReason: "timeout" }, "expired"],
-  [{ status: "interrupted", statusReason: "thread-stopped" }, "cancelled"],
-] as const)
-  test(`the desk's line about a card is settled with it, once: ${outcome}`, async () => {
+test("the desk's line about a card is settled with it, once, however it ends", async () => {
+  for (const [end, outcome] of [
+    [ALLOWED, "done"],
+    [{ status: "resolved", resolution: { decision: "deny" } }, "declined"],
+    [{ status: "interrupted", statusReason: "timeout" }, "expired"],
+    [{ status: "interrupted", statusReason: "thread-stopped" }, "cancelled"],
+  ] as const) {
     const w = await world();
     const t = w.work("t_aaaaaa");
     await w.ask(t, "int_1");
@@ -152,7 +152,8 @@ for (const [end, outcome] of [
     const fresh = new Store(w.root);
     await fresh.loadAll();
     expect(fresh.view("s").find((e) => e.kind === "agent")).toEqual(w.notes()[0] as AgentEntry);
-  });
+  }
+});
 
 test("a line that names two cards is settled by the last of them", async () => {
   const w = await world();
