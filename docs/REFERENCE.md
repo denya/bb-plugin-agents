@@ -408,9 +408,11 @@ too). While `sendSections` is set, `threadSendTargets` changes under the same
 strict rule. If the saved scope of a routine with either field was changed
 outside the chat, only the user's own message in this chat, in a turn that read
 no other thread, saves it again: the Routines panel, a proposed change's Apply
-and the terminal are refused. A routine with `sendSections` cannot be moved to
-another agent. This version stores and shows the two fields; nothing sends by
-them yet.
+and the terminal are refused. That save must state every such rule, or it is
+refused with the rules the file now holds: `sendSections`, `requireEventOutcomes`
+if set, and `threadSendTargets` while sections remain. `confirmed: true` does not
+replace that. A routine with `sendSections` cannot be moved to another agent.
+This version stores and shows the two fields; nothing sends by them yet.
 
 ### Deleting an agent
 

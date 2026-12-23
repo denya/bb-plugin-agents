@@ -582,6 +582,28 @@ function unsignedSendRules(r: Routine): boolean {
   return (usesThreadSend(r) || !!r.requireEventOutcomes) && scopeHashOf(r) !== r.scopeHash;
 }
 
+/**
+ * AGT-606: why the user's own save does not sign the unapproved send rules of `r`: it must
+ * state each of them, so none is approved unseen. `confirmed` is no substitute, the calling
+ * agent sets it itself. The thread list counts while sections remain, for it narrows them.
+ */
+function unstatedSendRules(r: Routine, args: SaveArgs): string | null {
+  const left = [
+    ...(usesThreadSend(r) && args.sendSections === undefined ? ["sendSections"] : []),
+    ...((args.sendSections ?? r.sendSections)?.length && args.threadSendTargets === undefined
+      ? ["threadSendTargets"]
+      : []),
+    ...(r.requireEventOutcomes && args.requireEventOutcomes === undefined
+      ? ["requireEventOutcomes"]
+      : []),
+  ];
+  if (!left.length) return null;
+  const sections = r.sendSections
+    ?.map((s) => s.section + (s.mayOpen ? " (may open new threads)" : ""))
+    .join(", ");
+  return `«${r.title}» was changed outside the chat; nothing was saved. Its file now says: sections to send into: ${sections || "none"}; threads: ${r.threadSendTargets?.join(", ") || "no list"}; outcomes required: ${r.requireEventOutcomes ? "yes" : "no"}. Show this to the user and ask what should hold, then save again stating ${left.join(", ")} as they answer ([] or false removes a rule).`;
+}
+
 /** AGT-606: the section list as given, checked and in the stored shape (true flags only). */
 function checkedSections(
   list: NonNullable<SaveArgs["sendSections"]>,
@@ -1058,14 +1080,14 @@ async function storeRoutine(
   // AGT-606: a save signs the whole scope. Send rules that nobody approved are signed only
   // by the user's own untainted message in this chat: another agent's turn, the panel, a
   // proposal's card and the terminal do not show them.
-  if (
-    existing &&
-    unsignedSendRules(existing) &&
-    !(source?.via === "user-turn" && userTurn(rt, slug) && !isTainted(rt, slug))
-  )
-    throw new Error(
-      `«${existing.title}» was changed outside the chat and carries sections to send into or required outcomes; only the user saves it again, in their own message in this agent's chat, in a turn that read no other thread.`,
-    );
+  if (existing && unsignedSendRules(existing)) {
+    if (!(source?.via === "user-turn" && userTurn(rt, slug) && !isTainted(rt, slug)))
+      throw new Error(
+        `«${existing.title}» was changed outside the chat and carries sections to send into or required outcomes; only the user saves it again, in their own message in this agent's chat, in a turn that read no other thread.`,
+      );
+    const unstated = unstatedSendRules(existing, args);
+    if (unstated) throw new Error(unstated);
+  }
   const live = via !== "import";
   if (
     !existing &&

@@ -776,8 +776,52 @@ test("AGT-606: with sections set, only the user's own untainted message changes 
     await expect(save()).rejects.toThrow(/changed outside the chat/);
     expect(routine).toEqual(before);
   }
-  await saveRoutine(rt, "s", { id, sendSections: [{ section: "sec_a" }] });
+  await saveRoutine(rt, "s", {
+    id,
+    sendSections: [{ section: "sec_a" }],
+    threadSendTargets: [FOREIGN],
+  });
   expect(routine.sendSections).toEqual([{ section: "sec_a" }]);
+  expect(routine.scopeHash).toBe(scopeHashOf(routine));
+});
+
+test("AGT-606: the user's own save signs send rules written outside the chat only when it states them", async () => {
+  const { saveRoutine, scopeHashOf } = await import("./routines.ts");
+  const { rt, record, routine } = await routineWithTargets();
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? null);
+  const { id } = routine;
+  const sendSections = [{ section: "sec_a", mayOpen: true as const }, { section: "sec_b" }];
+  Object.assign(routine, { sendSections, requireEventOutcomes: true });
+  const before = structuredClone(routine);
+  // Saying yes to a preview is no statement either, and every rule left out is named.
+  const all = "sendSections, threadSendTargets, requireEventOutcomes";
+  for (const { left, ...patch } of [
+    { label: "x", left: all },
+    { label: "x", confirmed: true, left: all },
+    { sendSections, left: "threadSendTargets, requireEventOutcomes" },
+    { sendSections, requireEventOutcomes: true, left: "threadSendTargets" },
+    { sendSections: [], left: "requireEventOutcomes" },
+  ]) {
+    const save = saveRoutine(rt, "s", { id, ...patch });
+    await expect(save).rejects.toThrow(`stating ${left} `);
+    await expect(save).rejects.toThrow("sec_a (may open new threads), sec_b");
+    expect(routine).toEqual(before);
+  }
+  await saveRoutine(rt, "s", {
+    id,
+    sendSections,
+    threadSendTargets: [],
+    requireEventOutcomes: true,
+  });
+  expect(routine.scopeHash).toBe(scopeHashOf(routine));
+  // Signed again: a label alone is enough.
+  await saveRoutine(rt, "s", { id, label: "x" });
+  expect(routine.label).toBe("x");
+  // Removing the rules needs no word about the thread list.
+  routine.sendSections = [{ section: "sec_c" }];
+  await saveRoutine(rt, "s", { id, sendSections: [], requireEventOutcomes: false });
+  expect(routine.sendSections).toBeUndefined();
   expect(routine.scopeHash).toBe(scopeHashOf(routine));
 });
 
