@@ -65,6 +65,7 @@ const sendRules = {
   sendSections: z
     .array(z.object({ section: z.string(), mayOpen: z.literal(true).optional() }))
     .optional(),
+  threadSendTargets: z.array(z.string()).optional(),
   requireEventOutcomes: z.literal(true).optional(),
 };
 const routineView = z.object({

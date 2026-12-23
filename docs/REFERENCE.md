@@ -412,8 +412,9 @@ and the terminal are refused. That save must state every such rule, or it is
 refused with the rules the file now holds: `sendSections`, `requireEventOutcomes`
 if set, and `threadSendTargets` while sections remain. `confirmed: true` does not
 replace that. A routine with `sendSections` cannot be moved to another agent.
-The Routines panel shows both, read-only, in the routine's row and before Turn
-on. This version stores and shows the two fields; nothing sends by them yet.
+The Routines panel shows both, and `threadSendTargets`, read-only, in the
+routine's row and before Turn on. This version stores and shows the two fields;
+nothing sends by them yet.
 
 ### Deleting an agent
 

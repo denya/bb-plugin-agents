@@ -172,8 +172,9 @@ export interface RoutineView {
   probe: string | null;
   /** AGT-445: each probe event may open a visible BB case thread. */
   caseThreads: boolean;
-  /** AGT-606: the sections its runs may send into, and the outcome rule; only when set. */
+  /** AGT-606: the sections and threads its runs may send into, and the outcome rule; only when set. */
   sendSections?: NonNullable<Routine["sendSections"]>;
+  threadSendTargets?: string[];
   requireEventOutcomes?: true;
   /** AGT-360: the probe block (sources, state, last activity, gap), from probes.json only. */
   probeInfo?: ProbeView | null;
@@ -257,9 +258,12 @@ export function scheduleOf(
 }
 
 /** AGT-606: the routine's send rules, only those that are set. */
-function sendRulesOf(r: Routine): Pick<RoutineView, "sendSections" | "requireEventOutcomes"> {
+function sendRulesOf(
+  r: Routine,
+): Pick<RoutineView, "sendSections" | "threadSendTargets" | "requireEventOutcomes"> {
   return {
     ...(r.sendSections?.length ? { sendSections: r.sendSections } : {}),
+    ...(r.threadSendTargets?.length ? { threadSendTargets: r.threadSendTargets } : {}),
     ...(r.requireEventOutcomes ? { requireEventOutcomes: true } : {}),
   };
 }
@@ -519,6 +523,7 @@ export interface PendingRoutine {
   frequent: boolean;
   /** AGT-606: as in RoutineView; the click approves them, so the block shows them. */
   sendSections?: NonNullable<Routine["sendSections"]>;
+  threadSendTargets?: string[];
   requireEventOutcomes?: true;
 }
 

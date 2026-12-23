@@ -1023,29 +1023,44 @@ export function PendingRoutines({ slug }: { slug?: string } = {}) {
   );
 }
 
-type Rules = Pick<View, "sendSections" | "requireEventOutcomes">;
+type Rules = Pick<View, "sendSections" | "threadSendTargets" | "requireEventOutcomes">;
+const THREADS_SHOWN = 3;
 
 /**
  * AGT-606: where a routine's runs may send and what they must record, read-only: the
  * owner changes them in the agent's chat. Shown wherever a routine is turned on or moved.
  */
 export function SendRules({ r }: { r: Rules }) {
-  return r.sendSections?.length || r.requireEventOutcomes ? <SendRuleLines r={r} /> : null;
+  return r.sendSections?.length || r.threadSendTargets?.length || r.requireEventOutcomes ? (
+    <SendRuleLines r={r} />
+  ) : null;
 }
 
-/** Apart from SendRules, so that only a routine with rules reads BB's section names. */
+/** Where the runs may write; with both lists set both must hold, so the threads narrow the sections. */
+function whereWords(sections: string[], threads: string[]): string | null {
+  const more = threads.length - THREADS_SHOWN;
+  const list = threads.slice(0, THREADS_SHOWN).join(", ") + (more > 0 ? ` and ${more} more` : "");
+  if (!sections.length) return threads.length ? `May write into these threads: ${list}` : null;
+  const of = sections.join(", ");
+  return threads.length
+    ? `May write into threads of ${of}, only these: ${list}`
+    : `May write into threads of: ${of}`;
+}
+
+/** Apart from SendRules, so that only a routine with rules reads BB's section and thread names. */
 function SendRuleLines({ r }: { r: Rules }) {
-  const known = useSidebarThreads().sections;
-  const name = (id: string) => known.find((s) => s.id === id)?.name || id;
+  const known = useSidebarThreads();
+  const name = (id: string) => known.sections.find((s) => s.id === id)?.name || id;
+  const title = (id: string) => known.threads.find((t) => t.id === id)?.displayTitle || id;
   const sections = r.sendSections ?? [];
+  const where = whereWords(
+    sections.map((s) => name(s.section)),
+    (r.threadSendTargets ?? []).map(title),
+  );
   const line = "block break-words text-xs text-warning-text";
   return (
     <>
-      {sections.length ? (
-        <span className={line}>
-          {`May write into threads of: ${sections.map((s) => name(s.section)).join(", ")}`}
-        </span>
-      ) : null}
+      {where ? <span className={line}>{where}</span> : null}
       {sections.map((s) =>
         s.mayOpen ? (
           <span key={s.section} className={line}>

@@ -183,7 +183,7 @@ describe("routines.list", () => {
 describe("send rules", () => {
   const host = globalThis as { __bbPluginRuntime?: unknown };
   const before = host.__bbPluginRuntime;
-  // What the page's queries answer, by method; the host's own section list.
+  // What the page's queries answer, by method; the host's own sections and threads.
   let answers: Record<string, unknown> = {};
   beforeAll(() => {
     host.__bbPluginRuntime = {
@@ -193,7 +193,10 @@ describe("send rules", () => {
         useRpc: () => ({ call: async () => ({}) }),
         experimental_useAppPanel: () => ({}),
         experimental_useRpcQuery: ({ method }: { method: string }) => ({ data: answers[method] }),
-        experimental_useSidebarThreads: () => ({ sections: [{ id: "sec_a", name: "Alpha" }] }),
+        experimental_useSidebarThreads: () => ({
+          sections: [{ id: "sec_a", name: "Alpha" }],
+          threads: [{ id: "thr_a", displayTitle: "First thread" }],
+        }),
       },
     };
   });
@@ -272,6 +275,56 @@ describe("send rules", () => {
     expect(block).toContain("Turn on selected (3)");
     expect(shown(block)).toEqual([1, 1, 2]);
 
+    for (const archived of [false, true]) {
+      answers = { "routines.all": { ...every, groups: [{ ...group, archived }] } };
+      expect(shown(renderToStaticMarkup(React.createElement(AllRoutines)))).toEqual([1, 1, 2]);
+    }
+  });
+
+  test("the thread list reaches every list and place, and with sections it reads as narrowing them", async () => {
+    const { PendingRoutines, RoutineRow } = await import("../ui/RoutinesPart.tsx");
+    const { AllRoutines } = await import("../ui/AllRoutines.tsx");
+    const rt = await rules();
+    const [both, threads, none] = rt.store.require("s").routines.routines as [
+      Routine,
+      Routine,
+      Routine,
+    ];
+    const five = ["thr_a", "thr_b", "thr_c", "thr_d", "thr_e"];
+    both.threadSendTargets = ["thr_a", "thr_b"];
+    delete threads.requireEventOutcomes;
+    threads.threadSendTargets = five;
+    none.threadSendTargets = [];
+
+    const list = rpcContract["routines.list"].output.parse(await routinesView(rt, "s", NOW));
+    const every = rpcContract["routines.all"].output.parse(await allRoutines(rt, NOW));
+    const pending = rpcContract["routines.pending"].output.parse({ items: pendingApprovals(rt) });
+    const group = every.groups[0];
+    if (!group) throw new Error("expected a group");
+    for (const rows of [list.routines, group.routines, pending.items]) {
+      expect(rows[0]).toMatchObject({ threadSendTargets: ["thr_a", "thr_b"] });
+      expect(rows[1]).toMatchObject({ threadSendTargets: five });
+      expect(rows[2]).not.toHaveProperty("threadSendTargets");
+    }
+
+    const BOTH = "May write into threads of Alpha, sec_b, only these: First thread, thr_b<";
+    const THREADS = "May write into these threads: First thread, thr_b, thr_c and 2 more<";
+    const shown = (html: string) =>
+      [BOTH, THREADS, "May write into"].map((x) => html.split(x).length - 1);
+    const row = (i: number) =>
+      renderToStaticMarkup(
+        React.createElement(RoutineRow, {
+          slug: "s",
+          r: group.routines[i] as (typeof group.routines)[number],
+          zone: TZ,
+        }),
+      );
+    expect(shown(row(0))).toEqual([1, 0, 1]);
+    expect(shown(row(1))).toEqual([0, 1, 1]);
+    expect(shown(row(2))).toEqual([0, 0, 0]);
+
+    answers = { "routines.pending": pending };
+    expect(shown(renderToStaticMarkup(React.createElement(PendingRoutines)))).toEqual([1, 1, 2]);
     for (const archived of [false, true]) {
       answers = { "routines.all": { ...every, groups: [{ ...group, archived }] } };
       expect(shown(renderToStaticMarkup(React.createElement(AllRoutines)))).toEqual([1, 1, 2]);
