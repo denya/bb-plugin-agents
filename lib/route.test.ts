@@ -323,6 +323,22 @@ test("the routed turn is the one its own request started", () => {
   expect(bindRoute([req(5, text, null), started(6, "t1")], { head, footer })).toEqual({
     state: "none",
   });
+  // AGT-629: unless the message went with no sender thread: the user may have joined it, in
+  // BB's queue, behind a message of their own, and BB records the pair without an origin.
+  const joined = [req(5, `Mine\n${text}`, null), started(6, "t1")];
+  expect(bindRoute(joined, { head, footer, typed: true })).toMatchObject({
+    state: "bound",
+    turnId: "t1",
+  });
+  // Its own request is preferred, and another thread's or plugin's copy never counts.
+  const own = [...joined, req(7, text, "agents"), started(8, "t2")];
+  expect(bindRoute(own, { head, footer, typed: true })).toMatchObject({ turnId: "t2" });
+  const told = req(5, text, null);
+  const sent = { ...told, data: { ...told.data, senderThreadId: "thr_x" } };
+  for (const row of [sent, req(5, text, "another")])
+    expect(bindRoute([row, started(6, "t1")], { head, footer, typed: true })).toEqual({
+      state: "none",
+    });
   // Rejected.
   expect(
     bindRoute(

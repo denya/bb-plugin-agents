@@ -397,17 +397,27 @@ export type Binding =
  */
 export function bindRoute(
   rows: readonly EventRowLike[],
-  route: { head: string; footer: string; requestSeq?: number | null },
+  route: { head: string; footer: string; requestSeq?: number | null; typed?: true },
   pluginId = "agents",
 ): Binding {
+  const holds = (r: EventRowLike) => {
+    const text = inputText(r);
+    return text.includes(route.footer) && text.includes(route.head);
+  };
   let reqIdx = -1;
   if (route.requestSeq != null) reqIdx = rows.findIndex((r) => r.seq === route.requestSeq);
   if (reqIdx < 0)
+    reqIdx = rows.findIndex(
+      (r) =>
+        r.type === "client/turn/requested" && rec(r.data).originPluginId === pluginId && holds(r),
+    );
+  // AGT-629: a message with no sender thread may be joined, in BB's queue, behind the user's
+  // own message; BB then records one request with that first message's origin: none.
+  if (reqIdx < 0 && route.typed)
     reqIdx = rows.findIndex((r) => {
       if (r.type !== "client/turn/requested") return false;
-      if (rec(r.data).originPluginId !== pluginId) return false;
-      const text = inputText(r);
-      return text.includes(route.footer) && text.includes(route.head);
+      const d = rec(r.data);
+      return (d.originPluginId ?? null) === null && !d.senderThreadId && holds(r);
     });
   if (reqIdx < 0) return { state: "none" };
   const req = rows[reqIdx] as EventRowLike;
@@ -464,7 +474,8 @@ export const sendOnce = (
  * plugin's work instructions do: BB records it as the user's, so the thread
  * acts on it as on a message typed into it. Everything else keeps the desk as
  * its sender: an agent's own question, a routine's result, a tap on a card
- * (its text holds the card's words), another program's message.
+ * (its text holds the card's words), another program's message, a text that
+ * quotes a delivery mark.
  */
 export const routedSender = (
   r: Pick<NonNullable<Task["route"]>, "rule" | "typed">,
@@ -892,8 +903,12 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const userText = forward ? runResult : (pending?.userText ?? turn?.text ?? "");
   // The user's files from the message that is sent; the dispatcher does not choose.
   const handles = forward ? [] : (pending?.attachments ?? userFiles ?? []);
-  // AGT-629: the same message the text and the files come from.
-  const typed = !forward && (pending ? pending.typed === true : !!user && runTyped(rt, slug, user));
+  // AGT-629: the same message the text and the files come from. A text that quotes a
+  // delivery mark keeps the desk as its sender, so the dispatch hook reads it as before.
+  const typed =
+    !forward &&
+    (pending ? pending.typed === true : !!user && runTyped(rt, slug, user)) &&
+    !/<\/?send-attempt>/.test(userText);
   const records = rt.attachmentRecords(slug);
   const unknown = handles.filter((h) => !records.has(h));
   if (unknown.length) return { refused: `Unknown attachment handle(s): ${unknown.join(", ")}.` };

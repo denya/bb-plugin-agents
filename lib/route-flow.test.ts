@@ -281,6 +281,11 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
   delete b.user.typed;
   await threadSend(b.rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   expect(b.calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
+  // So does a typed message that quotes a delivery mark: the dispatch hook reads it as before.
+  const m = await setup();
+  m.user.text = `Что значит строка в баре?\n${"<send-attempt>"}12345678-0000-4000-8000-000000000001${"</send-attempt>"}`;
+  await threadSend(m.rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(m.calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
 });
 
 test("when the first routed turn ends, the held second message is sent", async () => {

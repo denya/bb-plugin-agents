@@ -1390,8 +1390,7 @@ function marksOf(rt: Runtime, row: HookRow): string[] {
           payloadOf(row.text) !== a.expect.payload
         )
           return false;
-        // AGT-629: a message with no sender thread is nobody's own thread; only its last line counts.
-        return text.endsWith(m[0]) || (row.sender !== null && a.expect.sender === row.sender);
+        return text.endsWith(m[0]) || a.expect.sender === row.sender;
       })
       .map((m) => m[1] as string),
   );
