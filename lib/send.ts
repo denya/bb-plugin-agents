@@ -832,10 +832,31 @@ export async function resolveSend(
 interface HookRow {
   sender: string | null;
   origin: string | null;
-  /** BB's own notice to a thread. */
-  system: boolean;
+  by: string;
   text: string;
 }
+
+/**
+ * The marks this plugin put on the message: issued here, and either its last line or sent by
+ * that send's own thread. Any other text with the tag, a quoted send too, is ordinary text.
+ */
+function marksOf(rt: Runtime, row: HookRow): string[] {
+  const found = [...row.text.matchAll(MARK)];
+  if (!found.length || !hasSends(rt.store.root)) return [];
+  const text = row.text.trimEnd();
+  return look(rt.store.root, (db) =>
+    found
+      .filter((m) => {
+        const a = db.attemptOfMark(m[1] as string);
+        return !!a && (text.endsWith(m[0]) || a.expect.sender === row.sender);
+      })
+      .map((m) => m[1] as string),
+  );
+}
+
+/** The owner's own words, or BB's notice about another thread. An unknown author is neither. */
+const ownerOrBb = (row: HookRow) =>
+  row.origin === null && (row.by === "system" || (row.by === "user" && row.sender === null));
 
 /**
  * The last check before a message starts a turn, for each message of the group. It also runs
@@ -865,14 +886,14 @@ async function judge(
     ? ctx.queuedMessages.map((q) => ({
         sender: q.senderThreadId ?? null,
         origin: q.originPluginId ?? null,
-        system: q.initiator === "system",
+        by: q.initiator,
         text: textOf(q.content),
       }))
     : [
         {
           sender: ctx.senderThreadId ?? null,
           origin: ctx.originPluginId ?? null,
-          system: ctx.initiator === "system",
+          by: ctx.initiator,
           text: textOf(ctx.input.blocks),
         },
       ];
@@ -881,7 +902,7 @@ async function judge(
     const run = !!w && runSendsItself(rt, w.slug, w.task);
     return {
       ...row,
-      marks: [...row.text.matchAll(MARK)].map((m) => m[1] as string),
+      marks: marksOf(rt, row),
       // Words of a person or of another agent that quote a mark are no send.
       ours: run || row.origin === rt.bb.pluginId,
       probeRun: run && !!w?.task.routine?.probe,
@@ -900,11 +921,10 @@ async function judge(
   };
   if (
     own.some((row) => row.ours && row.marks.length !== 1) ||
-    // The owner's own words and BB's notices may stand beside a send. Another thread's or
+    // The owner's own words and BB's notices may stand beside a send. An agent's or another
     // plugin's message may not: nothing here approves it.
-    own.some((row) => !row.ours && !row.system && (row.sender || row.origin)) ||
-    new Set(marked.map((row) => row.marks[0])).size !== marked.length ||
-    !hasSends(rt.store.root)
+    own.some((row) => !row.ours && !ownerOrBb(row)) ||
+    new Set(marked.map((row) => row.marks[0])).size !== marked.length
   )
     return stale;
   for (const row of marked) {

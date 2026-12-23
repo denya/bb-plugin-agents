@@ -161,7 +161,12 @@ test("dispatch: a person's message beside a send is theirs, a quoted mark is no 
   const content = w.sent[0] ?? [];
   const own: Row = { id: "q1", originPluginId: "agents", senderThreadId: RUN, content };
   const plain = [{ type: "text", text: "Mine" }];
-  const person = { originPluginId: null, senderThreadId: null, content: plain };
+  const person = {
+    initiator: "user",
+    originPluginId: null,
+    senderThreadId: null,
+    content: plain,
+  };
   expect(await w.hook([own])).toEqual({ action: "proceed" });
   // Not refused, and not waved through either: the other rules still judge the group.
   expect(await w.hook([own, person])).toBeNull();
@@ -177,6 +182,18 @@ test("dispatch: a person's message beside a send is theirs, a quoted mark is no 
   expect((await w.hook([own, other]))?.action).toBe("reject");
   expect((await w.hook([own, { ...person, originPluginId: "another" }]))?.action).toBe("reject");
   expect(await w.hook([own, { ...other, initiator: "system" }])).toBeNull();
+  // Neither an agent that BB does not name nor a plugin's own «system» message is one of those.
+  const plugin = { ...other, initiator: "system", originPluginId: "another" };
+  for (const row of [{ ...person, initiator: "agent" }, plugin])
+    expect((await w.hook([own, row]))?.action).toBe("reject");
+  // A desk's message may quote a mark, made up or real: only the plugin's own last line is one.
+  for (const quote of ["<send-attempt>example</send-attempt>", content[0]?.text ?? ""]) {
+    const text = `The user wrote:\n\n${quote}\n\nThe answer goes to the user.`;
+    const desk = { ...own, senderThreadId: "thr_fd", content: [{ type: "text", text }] };
+    expect(await w.hook([desk])).toBeNull();
+  }
+  const longer = [...content, { type: "text", text: "And more" }];
+  expect((await w.hook([{ ...own, content: longer }]))?.action).toBe("reject");
   const elsewhere = { environment: { id: "env_2", hostId: "host_2" } };
   expect((await w.hook([own], elsewhere))?.action).toBe("reject");
   expect((await w.status()).state).toBe("sending");
@@ -276,10 +293,19 @@ test("a desk message behind a send says until when, and is written down before i
   await trackRoute(w.rt, "s", task);
   expect(task.state).toBe("queued");
   w.queue.length = 0;
+  const twin = structuredClone(task);
   await trackRoute(w.rt, "s", task);
   expect(task.state as string).toBe("failed");
   await w.sweep();
   expect(w.sent).toHaveLength(2);
+  // One that leaves BB's queue for the thread while both are read has started.
+  w.on.queue = async () => {
+    w.request(w.sent[1] ?? []);
+    w.start();
+    return [];
+  };
+  await trackRoute(w.rt, "s", twin);
+  expect(twin.state).toBe("running");
 });
 
 test("a held question of a run's wake does not follow its thread out of the section", async () => {

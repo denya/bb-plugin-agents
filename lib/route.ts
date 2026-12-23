@@ -1268,17 +1268,15 @@ async function finish(
 }
 
 /**
- * AGT-606: a held message whose send no answer came back for (a restart), and which neither
- * the thread nor its queue shows after two minutes. It must not hold the thread's line.
+ * AGT-606: a held message whose send no answer came back for (a restart), and which BB's queue
+ * does not show after two minutes. If the thread does not show it either, it is lost and must
+ * not hold the thread's line. Ask this first: a message that leaves the queue meanwhile is in
+ * the history read after.
  */
-async function lostOnTheWay(
-  rt: Runtime,
-  r: NonNullable<Task["route"]>,
-  rowsRead: number,
-): Promise<boolean> {
+async function goneFromQueue(rt: Runtime, r: NonNullable<Task["route"]>): Promise<boolean> {
   if (!r.intentAt || r.deliverySeq !== null || r.queuedMessageId || r.requestSeq !== null)
     return false;
-  if (Date.now() - r.intentAt < 2 * 60_000 || rowsRead >= RECEIPT_ROWS) return false;
+  if (Date.now() - r.intentAt < 2 * 60_000) return false;
   const queue = await rt.sdk.threads.queuedMessages
     .list({ threadId: r.threadId })
     .catch(() => null);
@@ -1295,6 +1293,7 @@ async function lostOnTheWay(
 export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route;
   if (!r || r.held || !isRoutedOpen(task)) return;
+  const gone = await goneFromQueue(rt, r);
   let rows: Awaited<ReturnType<Runtime["listEvents"]>>;
   try {
     rows = await receiptRows(rt, r.threadId, r.intentSeq ?? 0);
@@ -1307,7 +1306,7 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   }
   const b = bindRoute(rows, r);
   if (b.state === "none") {
-    if (await lostOnTheWay(rt, r, rows.length))
+    if (gone && rows.length < RECEIPT_ROWS)
       await finish(
         rt,
         slug,
