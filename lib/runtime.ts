@@ -6512,6 +6512,25 @@ export class Runtime {
   }
 
   /**
+   * AGT-606: may a check run on this model now? An unknown quota is not free.
+   * `until`: when a known limit resets.
+   */
+  async executorQuota(
+    provider: string,
+    model: string,
+  ): Promise<{ free: boolean; until?: number | undefined }> {
+    const host = this.primaryHostId;
+    if (!host || !this.sdk.plugins?.experimental_discoverRpc) return { free: false };
+    const res = await timed(
+      resource(this, host, provider, { allowAnonymous: provider === "antigravity-plus" }),
+    ).catch(() => null);
+    const seen = res && (await observe(this, res, model).catch(() => null));
+    if (!seen) return { free: false };
+    if (!seen.q) return { free: false, until: seen.reset };
+    return seen.q.blocked ? { free: false, until: seen.q.until } : { free: true };
+  }
+
+  /**
    * AGT-595: recheck a booked limit against live provider-usage. Clears stale
    * bookings in limits.json (and journal.book via observe) when live quota is free.
    */

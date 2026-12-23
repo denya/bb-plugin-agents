@@ -262,7 +262,9 @@ import { testPlan } from "./test-area.ts";
 // and the approval carry them past the contract; a row, the approval block and an archived agent's row show them.
 // AGT-622 (D-205): +2 for an unconfirmed hold that an old-form handover no longer overwrites
 // (lib/caseBinding.test.ts): six variants keep the hold and send once; other holds behave as before.
-const TEST_CEILING = 2398;
+// AGT-606 (WP6): +8 for `independent-check` (lib/check.test.ts): who may ask and who answers, limit and
+// unknown quota, no usable answer, one deadline, stored answers, insufficient, pages, changed pages.
+const TEST_CEILING = 2406;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

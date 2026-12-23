@@ -21,6 +21,7 @@ import { saveCaseFact } from "./caseDelivery.ts";
 import { RELEASE, type ReleaseReason } from "./caseJournal.ts";
 import { openCase, releaseCase, restoreCase } from "./caseOpen.ts";
 import { caseStep } from "./caseSteps.ts";
+import { independentCheck } from "./check.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
@@ -1949,6 +1950,35 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           { ok: true, language: task.draftLanguage },
           "Draft language checked.",
         );
+      },
+    }),
+    "independent-check": cliCommand({
+      summary: "From a worker: have another model read the given material once and answer",
+      options: {
+        file: {
+          type: "string",
+          required: true,
+          description:
+            "JSON in this worker's workspace: instruction, material, files, avoid, timeoutSec",
+        },
+        json,
+      },
+      run: async ({ options }, ctx) => {
+        if (!workerTaskOf(rt, ctx.threadId))
+          throw new PluginCliError("Only a worker of an agent may ask for an independent check.", {
+            code: "forbidden",
+          });
+        const text = await readCliFile(rt, ctx.threadId, options.file, SPEC_FILE_MAX_BYTES, {
+          scoped: true,
+        });
+        let data: unknown;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new PluginCliError("The file is not JSON.", { code: "usage" });
+        }
+        const r = await independentCheck(rt, ctx.threadId, data);
+        return out(options.json, r, [`${r.state}: ${r.result}`, ...r.missing].join("\n"));
       },
     }),
     "routine case-step": cliCommand({
