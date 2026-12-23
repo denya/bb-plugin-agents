@@ -2219,3 +2219,120 @@ test("AGT-596: a run held with nothing new stays quiet once its own step is conf
     expect(w.t.result?.text ?? "").toBe("");
   }
 });
+
+/** A run whose case is held by a delivery in doubt that an earlier run made. */
+async function inDoubt() {
+  const w = await setup();
+  const sent: string[] = [];
+  Object.assign(w.rt.sdk.threads, {
+    archive: async () => ({}),
+    send: async ({ input }: { input: unknown }) => {
+      sent.push(JSON.stringify(input));
+      return {};
+    },
+  });
+  const key = await caseKeyOf();
+  const hold = "Unconfirmed outcome. Check the case before retrying.";
+  let seq = 1;
+  const meet = async (steps: unknown[] = []) => {
+    Object.assign(w.t, { state: "running", result: null, caseWait: undefined });
+    w.t.routine = { ...w.t.routine!, run: `run${seq}` };
+    await saveCaseFact(w.rt, "s", w.t, { ...routed, steps });
+    transaction(w.rt.store.root, (j) => {
+      j.cases[key]!.hold ??= hold;
+    });
+  };
+  const say = async (status: string, text?: string) => {
+    reply(w.rt, status, seq, text);
+    seq += 10;
+    await w.rt.processThread("s", "worker");
+  };
+  await meet();
+  await say("done");
+  expect(w.t.state).toBe("failed");
+  return { ...w, sent, meet, say, line: `Case ${key.slice(0, 12)} is held: ${hold}` };
+}
+
+test("AGT-622: evidence that does not match its input is not remembered as told", async () => {
+  const w = await inDoubt();
+  const good = need("validate", true);
+  const ends = async (steps: unknown[], state: string) => {
+    await w.meet(steps);
+    await w.say("done");
+    expect(w.t.state).toBe(state as never);
+  };
+  // Refused every time: it brings nothing the case could ever take.
+  for (let i = 0; i < 2; i++) await ends([{ ...good, evidence: "other material" }], "failed");
+  // The first valid evidence is this run's own; only the same again is nothing new.
+  await ends([good], "failed");
+  await ends([good], "done");
+  expect(w.t.result?.text).toContain(w.line);
+  // Nor does it pass once the valid one is known, in one run or in two calls of it.
+  await ends([{ ...good, evidence: "other material" }], "failed");
+  await w.meet([good]);
+  await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [{ ...good, evidence: "other" }] });
+  await w.say("done");
+  expect(w.t.state).toBe("failed");
+});
+
+const SHORT_RU = "Остальные дела готовы.";
+const LONG_EN = "All of the other cases are done and nothing else is waiting for an answer.";
+
+test("AGT-622: the plugin's own line never makes the worker's report the wrong language", async () => {
+  const w = await inDoubt();
+  w.t.language = "Russian";
+  await w.meet();
+  await w.say("done", SHORT_RU);
+  expect(w.sent).toEqual([]);
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toBe(`${SHORT_RU}\n\n${w.line}`);
+});
+
+test("AGT-622: a report sent back for its language still carries the line of the held case", async () => {
+  for (const second of ["done", "nothing"]) {
+    const w = await inDoubt();
+    w.t.language = "Russian";
+    await w.meet();
+    await w.say("done", LONG_EN);
+    expect(w.sent).toHaveLength(1);
+    expect(w.t.state).toBe("running");
+    await w.say(second, second === "done" ? SHORT_RU : "");
+    expect(w.sent).toHaveLength(1);
+    expect(w.t.state).toBe("done");
+    expect(w.t.routine?.quiet).not.toBe(true);
+    expect(w.t.result?.text).toBe(second === "done" ? `${SHORT_RU}\n\n${w.line}` : w.line);
+    // Said once: a later message in the thread is not a report.
+    Object.assign(w.t, { state: "running", result: null });
+    await w.say("done", "Ответ на вопрос.");
+    expect(w.t.result?.text).toBe("Ответ на вопрос.");
+  }
+});
+
+test("AGT-622: a wait that ran out and a held case are both told, also after a language retry", async () => {
+  for (const wrong of [false, true]) {
+    const start = new Date("2026-12-16T09:07:00Z");
+    setSystemTime(start);
+    const w = await inDoubt();
+    w.t.language = "Russian";
+    await w.meet();
+    await w.register("validate", "own check", "12|1");
+    await w.say("done", wrong ? LONG_EN : SHORT_RU);
+    expect(w.t.recovery?.cause).toBe("case-step");
+    setSystemTime(new Date(start.getTime() + 31 * 60_000));
+    await w.rt.decideLimits("s", Date.now());
+    expect(w.sent).toHaveLength(wrong ? 1 : 0);
+    if (wrong) await w.say("done", SHORT_RU);
+    expect(w.t.state).toBe("done");
+    expect(w.t.result?.text).toStartWith(`${SHORT_RU}\n\nNot confirmed within`);
+    expect(w.t.result?.text).toEndWith(w.line);
+  }
+});
+
+test("AGT-622: a run with nothing new stays quiet when it only met the held case", async () => {
+  const w = await inDoubt();
+  await w.meet();
+  await w.say("nothing", "");
+  expect(w.t.state).toBe("done");
+  expect(w.t.routine?.quiet).toBe(true);
+  expect(w.t.result?.text ?? "").toBe("");
+});

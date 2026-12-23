@@ -285,17 +285,27 @@ const CAUSES: Record<Cause | "file" | "model" | "text", string> = {
  * even where the update could not take it.
  */
 type Delivery = { key: string; id: string; met?: true; told?: string[] };
-/** The run told an update the case already has. `first`: for the first time in this run. */
-export function noteMet(j: Journal, run: string, id: string, brought: string[], first: boolean) {
+/**
+ * The run told an update the case already has. `first`: for the first time in this run.
+ * `bad`: with evidence that is not its input's. The run answers for it, and it is not
+ * remembered: the first valid evidence is still new.
+ */
+export function noteMet(
+  j: Journal,
+  run: string,
+  id: string,
+  brought: string[],
+  first: boolean,
+  bad = false,
+) {
   const all = Object.values(j.deliveries ?? {}).flat() as Delivery[];
   const known = all.filter((d) => d.id === id).flatMap((d) => d.told ?? []);
   const fresh = brought.filter((x) => !known.includes(x));
   for (const d of (j.deliveries?.[run] ?? []) as Delivery[]) {
     if (d.id !== id) continue;
-    if (fresh.length) {
-      delete d.met;
-      d.told = [...(d.told ?? []), ...fresh];
-    } else if (first) d.met = true;
+    if (fresh.length) d.told = [...(d.told ?? []), ...fresh];
+    if (fresh.length || bad) delete d.met;
+    else if (first) d.met = true;
   }
 }
 /** This run only met the update, and its case is held by a send with an unknown outcome. */
@@ -306,9 +316,10 @@ const metInDoubt = (j: Journal, d: Delivery) => {
 /**
  * AGT-561: the line of the run's report on what ended unchecked, or null. Counts and
  * causes only: the findings may name a client and stay with the worker. AGT-622: and one
- * line for each case in doubt that this run met and added nothing to.
+ * line for each case in doubt that this run met and added nothing to; `quiet`: the run had
+ * nothing to say, and those lines alone do not make it a report.
  */
-export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | null {
+export function unverifiedLine(rt: Runtime, slug: string, t: Task, quiet = false): string | null {
   if (!caseRun(rt, slug, t)) return null;
   return transaction(rt.store.root, (j) => {
     const run = runKey(slug, t);
@@ -333,6 +344,7 @@ export function unverifiedLine(rt: Runtime, slug: string, t: Task): string | nul
       checks.length ? `${checks.length} check(s) (${why})` : "",
       drafts ? `${drafts} draft(s) held back` : "",
     ].filter(Boolean);
+    if (quiet && !parts.length) return null;
     const met = (j.deliveries?.[run] ?? []).filter((d) => metInDoubt(j, d)).map((d) => d.key);
     const lines = [
       ...(parts.length ? [`Not checked: ${parts.join(", ")}.`] : []),

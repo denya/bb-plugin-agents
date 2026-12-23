@@ -4836,6 +4836,8 @@ export class Runtime {
         !!task.routine?.probe &&
         (parsed.status === "nothing" || parsed.status === "done" || parsed.status === null);
       const told = !!task.caseWait?.told;
+      // AGT-622: the plugin's own lines in this report: told once it is accepted.
+      const notices: string[] = [];
       const missing =
         task.routine &&
         (parsed.status === "nothing" ||
@@ -4887,8 +4889,8 @@ export class Runtime {
           parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
         } else if (!task.caseWait.told) {
           // AGT-552: the wait is over. The run ends and says what stays unconfirmed.
-          task.caseWait.told = true;
           const line = `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${pending.length} check(s) of this run.`;
+          notices.push(line);
           if (parsed.status === "nothing") parsed.status = "done";
           const report = task.caseWait.report;
           parsed.text = [...new Set([report?.text, parsed.text, line])]
@@ -4915,12 +4917,18 @@ export class Runtime {
         task.routine &&
         !told &&
         (parsed.status === "nothing" || parsed.status === "done" || parsed.status === null)
-          ? unverifiedLine(this, slug, task)
+          ? unverifiedLine(
+              this,
+              slug,
+              task,
+              // An empty answer to a language retry takes back a report: not a quiet run.
+              parsed.status === "nothing" && task.languageRetried !== task.revision,
+            )
           : null;
       if (unchecked) {
+        notices.push(unchecked);
         parsed.status = "done";
         parsed.text = [parsed.text, unchecked].filter(Boolean).join("\n\n");
-        task.caseWait = { ...(task.caseWait ?? { since: nowIso() }), told: true };
       }
       const covered =
         !missing &&
@@ -4957,7 +4965,9 @@ export class Runtime {
         const problem =
           reply && task.draftLanguage ? draftProblem(reply.draft, task.draftLanguage) : null;
         const language = expectedLanguage(task);
-        const wrongReport = wrongScript(reply?.report ?? env.text, language);
+        // Only the worker's own words are judged, not the plugin's lines in them.
+        const own = notices.reduce((text, line) => text.replace(line, ""), env.text);
+        const wrongReport = wrongScript(reply?.report ?? own, language);
         const correction =
           problem ??
           (reply && wrongReport
@@ -4968,6 +4978,8 @@ export class Runtime {
           task.languageRetried !== task.revision &&
           (await this.askAgainInLanguage(slug, task, language, correction))
         ) {
+          // The answer replaces what was held at the park, and gets the plugin's lines again.
+          if (notices.length) delete task.caseWait?.report;
           task.eventCursor = Math.max(task.eventCursor, o.seq);
           await this.store.saveTasks(slug);
           return;
@@ -4978,8 +4990,10 @@ export class Runtime {
           env.files = [];
           delete env.details;
           delete env.sources;
+          notices.length = 0;
         }
       }
+      if (notices.length) task.caseWait = { ...(task.caseWait ?? { since: nowIso() }), told: true };
       if (
         task.routine?.probe &&
         !quiet &&

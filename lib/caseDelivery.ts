@@ -13,7 +13,7 @@ import {
   resolvePlace,
   threadKind,
 } from "./caseBinding.ts";
-import { checkPages, pageFile } from "./caseFiles.ts";
+import { checkPages, pageFile, stepInput } from "./caseFiles.ts";
 import {
   AMBIGUOUS,
   acquire,
@@ -337,14 +337,16 @@ function take(
   noteDelivery(j, run, key, known.id);
   // AGT-622: a step, its evidence or a stricter draft the journal lacks is this run's own,
   // also where the update can no longer take it.
+  const bad = needs.filter((n) => n.evidence && stepInput(n.evidence, n.files) !== n.input);
   const lacking = needs.filter((need) => {
+    if (bad.includes(need)) return false;
     const s = j.steps?.[idOf(need)];
     return !s || (!!need.evidence && !s.evidence) || (!!s.independent && !need.independent);
   });
   const brought = lacking.map((need) =>
     keyFor(idOf(need), need.evidence ? "evidence" : "", need.independent ? "independent" : ""),
   );
-  noteMet(j, run, known.id, brought, first);
+  noteMet(j, run, known.id, brought, first, bad.length > 0);
   const idle = needs.map(idOf).filter((id) => !j.steps?.[id] || ended(j, id));
   const fact = known.fact;
   const path = keyFor(slug, a.caseKey, event);
