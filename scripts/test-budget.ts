@@ -285,7 +285,8 @@ import { testPlan } from "./test-area.ts";
 // desk message kept as sent before it goes, a held question bound to its run's sections.
 // AGT-606 (WP5): +3 for the outcome of every message (lib/send.test.ts): a record is whole and
 // final, a run that ends right after a start, a long report with none recorded.
-const TEST_CEILING = 2447;
+// AGT-606 (panel): +1 for a routine's thread list shown next to its sections (lib/routines-view.test.ts).
+const TEST_CEILING = 2448;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
