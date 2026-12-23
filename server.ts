@@ -165,6 +165,7 @@ import { errMessage, expandPath, isSandbox, Runtime } from "./lib/runtime.ts";
 import { maskSecrets } from "./lib/scrub.ts";
 import { selfUpdate } from "./lib/selfIdentity.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
+import { sendDispatch, sweepSends } from "./lib/send.ts";
 import {
   imageBytesMatch,
   STAR_IMAGE_TYPES,
@@ -3091,6 +3092,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // Red alerts: another thread's message waits while a front desk answers the user.
   // Fail-open: any error lets the message through (a throw would fail the send).
   bb.experimental_hooks.on("message.dispatch", async (ctx) => {
+    // AGT-606: a routine's own send is checked against its row, and only it passes here.
+    const sendDecision = await sendDispatch(rt, ctx);
+    if (sendDecision) return sendDecision;
     // A routine's old direct tell must not bypass preflight or the durable
     // case journal. Includes a queued dispatch with mixed senders.
     if (
@@ -3129,6 +3133,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     await reconcileBindings(rt).catch((err) =>
       bb.log.warn(`bindings reconcile: ${errMessage(err)}`),
     );
+    // AGT-606: a fallback for a missed event or timer. Not awaited: BB may hold one send.
+    void sweepSends(rt);
     // Health and pending notes on every tick (no-op while off).
     await hindsight.health();
     await rt.memory?.flush().catch(() => undefined);
@@ -3216,6 +3222,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       } catch (err) {
         bb.log.warn(`startup reconcile failed: ${errMessage(err)}`);
       }
+      // AGT-606: routines' own sends go on from their rows, and their timer is set anew.
+      void sweepSends(rt);
     })();
   }, 1500);
   bb.onDispose(async () => {
