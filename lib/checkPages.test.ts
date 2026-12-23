@@ -19,7 +19,7 @@ import {
   MAX_PAGE_BYTES,
   pagesOpened,
   stepInput,
-} from "./caseFiles.ts";
+} from "./checkPages.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { sha256 } from "./ids.ts";
 import { usedTool } from "./verify.ts";

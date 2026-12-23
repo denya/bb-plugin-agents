@@ -9,7 +9,7 @@
 // one-turn check thread (runPrompt, runCheck) and its verdict.
 
 import { randomBytes } from "node:crypto";
-import { attachedPages, dropCopies, opensPage, type Page, pagesOpened } from "./caseFiles.ts";
+import { attachedPages, dropCopies, opensPage, type Page, pagesOpened } from "./checkPages.ts";
 import { newTaskRef } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import { spawnModeFor } from "./permission.ts";

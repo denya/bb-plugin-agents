@@ -13,7 +13,6 @@ import {
   resolvePlace,
   threadKind,
 } from "./caseBinding.ts";
-import { checkPages, pageFile, stepInput } from "./caseFiles.ts";
 import {
   AMBIGUOUS,
   acquire,
@@ -49,6 +48,7 @@ import {
 import { caseCandidate, denial, observe, resetDate, resource, timed } from "./caseQuota.ts";
 import { eventKeyOf, noteMet, openProblem, register, runKey, stepId } from "./caseSteps.ts";
 import { reconcileWork, sendToWork, workDispatch } from "./caseWork.ts";
+import { checkPages, pageFile, stepInput } from "./checkPages.ts";
 import { outsideThreadCircle } from "./circles.ts";
 import { chainAfter } from "./fallback.ts";
 import { stepLines } from "./handover.ts";

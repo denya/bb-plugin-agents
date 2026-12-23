@@ -5,15 +5,6 @@ import { basename } from "node:path";
 import { z } from "zod";
 import type { requirement } from "./caseDelivery.ts";
 import {
-  attachedPages,
-  dropCopies,
-  loadPages,
-  PAGE_PROVIDERS,
-  PAGES_TIMEOUT_SEC,
-  pagesOpened,
-  stepInput,
-} from "./caseFiles.ts";
-import {
   dropDependents,
   ended,
   type Journal,
@@ -25,6 +16,15 @@ import {
   unbound,
 } from "./caseJournal.ts";
 import { caseCandidate, observe, resource, timed } from "./caseQuota.ts";
+import {
+  attachedPages,
+  dropCopies,
+  loadPages,
+  PAGE_PROVIDERS,
+  PAGES_TIMEOUT_SEC,
+  pagesOpened,
+  stepInput,
+} from "./checkPages.ts";
 import { chainAfter, linkKey } from "./fallback.ts";
 import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";

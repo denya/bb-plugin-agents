@@ -3,13 +3,12 @@
     "contract.ts": 1,
     "lib/audience.ts": 2,
     "lib/caseBinding.ts": 24,
-    "lib/caseDelivery.ts": 39,
-    "lib/caseFiles.ts": 1,
+    "lib/caseDelivery.ts": 38,
     "lib/caseFollow.ts": 13,
     "lib/caseJournal.ts": 19,
     "lib/caseOpen.ts": 17,
     "lib/caseQuota.ts": 2,
-    "lib/caseSteps.ts": 23,
+    "lib/caseSteps.ts": 22,
     "lib/caseWork.ts": 15,
     "lib/cliMore.ts": 46,
     "lib/probes.ts": 1,
@@ -20,7 +19,6 @@
     "lib/routines.ts": 26,
     "lib/runtime.ts": 38,
     "lib/types.ts": 4,
-    "lib/verify.ts": 1,
     "server.ts": 11,
     "ui/AllRoutines.tsx": 3,
     "ui/RoutinesPart.tsx": 3
@@ -63,7 +61,6 @@
   "F": {
     "lib/caseBinding.ts": 1,
     "lib/caseDelivery.ts": 1,
-    "lib/caseFiles.ts": 1,
     "lib/caseFollow.ts": 1,
     "lib/caseJournal.ts": 1,
     "lib/caseOpen.ts": 1,
@@ -73,7 +70,6 @@
     "lib/cliMore.ts": 5,
     "lib/routines.ts": 1,
     "lib/runtime.ts": 4,
-    "lib/verify.ts": 1,
     "server.ts": 1
   },
   "G": {

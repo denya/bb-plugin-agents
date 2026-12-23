@@ -1108,7 +1108,7 @@ test("AGT-561: a write in doubt outlives its ended check and is still read back"
 async function pages(w: Awaited<ReturnType<typeof setup>>, n = 2) {
   const { mkdirSync, realpathSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const { stepInput } = await import("./caseFiles.ts");
+  const { stepInput } = await import("./checkPages.ts");
   const dir = join(realpathSync(w.rt.store.root), "..", `work-${Math.random()}`);
   mkdirSync(dir, { recursive: true });
   Object.assign(w.rt.sdk.environments, {
@@ -1685,7 +1685,7 @@ test("AGT-594: case-step with pages works on antigravity-plus anonymous quota an
   ]);
 
   // 2) Model-scoped limit on gemini-4-neon falls back to antigravity-plus/gemini-helium (also anonymous quota).
-  const { stepInput } = await import("./caseFiles.ts");
+  const { stepInput } = await import("./checkPages.ts");
   const ev2 = `${evidence} (doc 2)`;
   const id2 = (
     await saveCaseFact(w.rt, "s", w.t, {

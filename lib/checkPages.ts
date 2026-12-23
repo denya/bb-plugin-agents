@@ -42,7 +42,7 @@ export const PAGE_PROVIDERS: Record<string, { opens: boolean }> = {
 /**
  * The fingerprint of a step's material. With pages: sha256 of the canonical JSON
  * `{"evidence":…,"files":[sha256…]}` (no spaces, non-ASCII as is, pages in order).
- * The caller's script computes the same value: the vector in caseFiles.test.ts is shared.
+ * The caller's script computes the same value: the vector in checkPages.test.ts is shared.
  */
 export function stepInput(evidence: string, files?: readonly { sha256: string }[]): string {
   return files?.length
