@@ -3,6 +3,7 @@
 
 import { join } from "node:path";
 import { fileIcon, keepCopy, MAX_KEPT_BYTES, mayCopy, orderedArtifacts } from "./artifacts.ts";
+import { type HouseStar, houseStars } from "./houseStars.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { starRows } from "./stars.ts";
@@ -94,6 +95,30 @@ export function clearWorking(rt: Runtime, slug: string): Promise<void> {
 export function starsList(rt: Runtime, slug: string) {
   const record = rt.store.require(slug);
   return starRows(record.starred, rt.store.view(slug), record.agent.name);
+}
+
+/** stars.all (AGT-627): every live agent's stars in one list, for the page only. */
+export function allStars(
+  rt: Runtime,
+  caller: { readonly kind: "client" | "plugin"; readonly pluginId?: string },
+): { items: HouseStar[] } {
+  if (caller.kind !== "client")
+    throw new Error("The list of saved items is for the Agents page only.");
+  const agents = rt.store.slugs().flatMap((slug) => {
+    const rec = rt.store.require(slug);
+    // An agent with nothing starred needs no read of its chat.
+    if (rec.agent.archivedAt || !rec.starred.items.length) return [];
+    return [
+      {
+        slug,
+        name: rec.agent.name,
+        archived: false,
+        stars: rec.starred.items,
+        rows: starsList(rt, slug),
+      },
+    ];
+  });
+  return { items: houseStars(agents) };
 }
 
 /** Files and links of results, pinned first; ids never leave as text. */
