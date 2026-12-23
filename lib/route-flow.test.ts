@@ -7,7 +7,15 @@ import { join } from "node:path";
 import { markTainted } from "./ask.ts";
 import { setThread } from "./bindings.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
-import { deliver, routeGone, routeInteraction, takeBack, threadSend, trackRoute } from "./route.ts";
+import {
+  deliver,
+  routedSender,
+  routeGone,
+  routeInteraction,
+  takeBack,
+  threadSend,
+  trackRoute,
+} from "./route.ts";
 import { newAgentJson } from "./store.ts";
 import { cutResult } from "./turns.ts";
 import type { Task, UserEntry } from "./types.ts";
@@ -70,6 +78,8 @@ async function setup(opts: { busy?: boolean; loseReceipt?: boolean } = {}) {
       sends += 1;
       if (opts.busy) return { delivery: "queued", queuedMessage: { id: `qmsg_${sends}` } };
       const text = ((a.input as Array<{ text?: string }>)[0]?.text ?? "") as string;
+      // BB prefixes a message only when it names a sender thread.
+      const from = a.senderThreadId ? `[bb message from thread:${a.senderThreadId}]\n\n` : "";
       const seq = rows.length + 1;
       rows.push({
         seq,
@@ -79,7 +89,7 @@ async function setup(opts: { busy?: boolean; loseReceipt?: boolean } = {}) {
           originPluginId: "agents",
           requestId: `creq_${sends}`,
           target: { kind: "new-turn" },
-          input: [{ type: "text", text: `[bb message from thread:thr_fd]\n\n${text}` }],
+          input: [{ type: "text", text: `${from}${text}` }],
         },
       });
       if (opts.loseReceipt) throw new Error("transport timeout after delivery");
@@ -178,7 +188,8 @@ for (const [status, expected] of [
     expect(send?.args.mode).toBe("queue-if-active");
     for (const k of ["model", "reasoningLevel", "serviceTier", "permissionMode"])
       expect(send?.args).not.toHaveProperty(k);
-    expect(send?.args.senderThreadId).toBe("thr_fd");
+    // AGT-629: the user's own words go in as the user's, with no sender thread.
+    expect(send?.args).not.toHaveProperty("senderThreadId");
     // configure gives the foreign thread nothing of this plugin.
     const cfg = rt.configure({
       thread: { id: FOREIGN },
@@ -257,6 +268,11 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
     "The user wrote to their agent «S» about «бар», which is handled in this thread. Their message, word for word:",
   );
   expect(input).toHaveLength(1); // the entry had no files; the forged handle is ignored
+  // AGT-629: only what the user did not write keeps the desk as its sender.
+  for (const rule of ["reply", "bound", "known", "title", "confirmed", "checked"] as const)
+    expect(routedSender(rule, "thr_fd")).toBeNull();
+  for (const rule of ["ask", "routine"] as const)
+    expect(routedSender(rule, "thr_fd")).toBe("thr_fd");
 });
 
 test("when the first routed turn ends, the held second message is sent", async () => {
@@ -434,6 +450,8 @@ test("AGT-262 (a): a routine run sends its result into the thread on its send li
   const text = ((sent?.args.input ?? []) as Array<{ text?: string }>)[0]?.text ?? "";
   expect(text).toContain("The scheduled routine «Buyers»");
   expect(text).toContain("not written by the user");
+  // AGT-629: a routine's result is not the user's message.
+  expect(sent?.args.senderThreadId).toBe("thr_fd");
   expect(text).toContain("a message from the buyer about the deposit date");
   const [task] = routedTask(rt);
   expect(task?.route?.rule).toBe("routine");
@@ -856,7 +874,8 @@ test("AGT-262: a routine run asks the thread on its list, and another of the use
     question: "Новое от покупателя: дата задатка. Учти в плане.",
   });
   expect(out).toMatchObject({ state: "sent" });
-  expect(calls.some((c) => c.method === "threads.send")).toBe(true);
+  // AGT-629: an agent's own question is not the user's message.
+  expect(calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
   const ask = routedTask(rt).find((t) => t.route?.rule === "ask");
   expect(ask?.fromRoutine).toBe(true);
   const other = await threadAsk(rt, "s", { source: "src:thread:thr_other", question: "x" });

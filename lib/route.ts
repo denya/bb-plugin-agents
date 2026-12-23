@@ -457,6 +457,17 @@ export const sendOnce = (
     input: m.input,
   });
 
+/**
+ * AGT-629: who a routed message is from, for BB. The user's own message, word
+ * for word (every rule but the two below; threadSend builds it only from a chat
+ * entry the user sent), goes with no sender thread, as the plugin's work
+ * instructions do: BB records it as the user's, so the thread acts on it as on
+ * a message typed into it. An agent's own question and a routine's result are
+ * not the user's words and keep the desk as their sender.
+ */
+export const routedSender = (rule: RouteRule, desk: string | null): string | null =>
+  rule === "ask" || rule === "routine" ? desk : null;
+
 /** BB said no: the message did not go in. After any other error it may have. */
 export function definiteRefusal(err: unknown): boolean {
   const status = httpStatus(err);
@@ -1068,7 +1079,11 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
     }
   }
   try {
-    const res = await sendOnce(rt, { threadId: r.threadId, sender: fd.threadId, input: r.input });
+    const res = await sendOnce(rt, {
+      threadId: r.threadId,
+      sender: routedSender(r.rule, fd.threadId),
+      input: r.input,
+    });
     if (res.delivery === "sent") r.deliverySeq = res.messageSequence;
     else r.queuedMessageId = res.queuedMessage.id;
     // An agent's own question or a routine's result does not make the thread the home of a matter.
