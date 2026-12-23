@@ -276,16 +276,6 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
   }
   for (const rule of ["ask", "routine"] as const)
     expect(routedSender({ rule, typed: true }, "thr_fd")).toBe("thr_fd");
-  // A tap, another program's call and an older message carry no such mark: the desk stays.
-  const b = await setup();
-  delete b.user.typed;
-  await threadSend(b.rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
-  expect(b.calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
-  // So does a typed message that quotes a delivery mark: the dispatch hook reads it as before.
-  const m = await setup();
-  m.user.text = `Что значит строка в баре?\n${"<send-attempt>"}12345678-0000-4000-8000-000000000001${"</send-attempt>"}`;
-  await threadSend(m.rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
-  expect(m.calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
 });
 
 test("when the first routed turn ends, the held second message is sent", async () => {
@@ -341,7 +331,9 @@ test("The old test allowlist file no longer gates anything", async () => {
 });
 
 test("Several threads fit: the agent's choice goes, not a question to the user", async () => {
-  const { rt, calls } = await setup();
+  const { rt, calls, user } = await setup();
+  // AGT-629: a tap, another program's call and an older message are not marked as typed.
+  delete user.typed;
   // The thread belongs to another agent: before, this asked the user which thread.
   await rt.store.create(newAgentJson({ slug: "o", name: "O" }), "");
   await setThread(rt, FOREIGN, "o");
@@ -351,6 +343,8 @@ test("Several threads fit: the agent's choice goes, not a question to the user",
   expect(task?.route?.rule).toBe("checked");
   expect(task?.route?.check).toMatchObject({ result: "pass", model: "code" });
   expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+  // So the desk stays its sender.
+  expect(calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
 });
 
 test("A repeat sends nothing; deliver refuses a task the send rules did not pass", async () => {
@@ -374,11 +368,15 @@ test("A repeat sends nothing; deliver refuses a task the send rules did not pass
 });
 
 test("AGT-270 (#21): a verbatim forward from a turn that peeked goes without a model check", async () => {
-  const { rt, calls } = await setup();
+  const { rt, calls, user } = await setup();
   markTainted(rt, "s");
+  // AGT-629: a typed message that quotes a delivery mark keeps the desk as its sender, so the
+  // dispatch hook reads it as before.
+  user.text = `Что значит строка в баре?\n<send-attempt>${"12345678-0000-4000-8000-000000000001"}</send-attempt>`;
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   expect(out).toEqual({ state: "sent" });
   expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+  expect(calls.find((c) => c.method === "threads.send")?.args.senderThreadId).toBe("thr_fd");
   expect(calls.some((c) => c.method === "threads.spawn")).toBe(false);
 });
 
