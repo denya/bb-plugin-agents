@@ -2,6 +2,7 @@
 // root-turn outcomes. Pure; the SDK paging lives in the runtime.
 
 import { authFailure, creditLimit } from "./credits.ts";
+import { addUsage, type TokenMark, type TurnUsage, usageStep } from "./tokenUsage.ts";
 
 export interface EventRowLike {
   seq: number;
@@ -26,8 +27,10 @@ export interface TurnOutcome {
   errorCategory?: string | null;
   /** A failed turn: the thread's newest rate-limit report said `blocked` (B-147). */
   blocked?: { resetsAtMs: number | null } | null;
-  /** B-034: the turn's tokens as BB reports them (thread/tokenUsage/updated `last`). */
+  /** B-034, AGT-631: the whole turn's tokens (lib/tokenUsage.ts); absent when BB has no report. */
   usage?: TurnUsage | null;
+  /** AGT-631: the thread's running token counter after this turn, when known. */
+  tokenMark?: TokenMark;
   /** A failed turn: the last agent message it wrote (a limit text may be only there). */
   lastText?: string | null;
   /** A failed turn: nothing ran after that message, so it can be the final report (AGT-576). */
@@ -48,13 +51,6 @@ const msOf = (v: unknown): number | null => {
   }
   return null;
 };
-
-export interface TurnUsage {
-  cacheRead: number;
-  cacheWrite: number;
-  input: number;
-  output: number;
-}
 
 export const TURN_EVENT_TYPES = [
   "client/turn/requested",
@@ -91,9 +87,11 @@ function errorText(data: Record<string, unknown>): string | null {
 /**
  * Reduces rows (ascending, all after the saved cursor) to the outcomes of
  * root turns whose turn/completed is present. A turn still open at the end is
- * not reported; the caller keeps the cursor before it.
+ * not reported; the caller keeps the cursor before it. `tokens`: the thread's
+ * token counter before the rows (NO_TOKENS when they start with its first turn).
  */
-export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
+export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): TurnOutcome[] {
+  let counter = tokens;
   const open = new Map<
     string,
     {
@@ -140,15 +138,10 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       continue;
     }
     if (row.type === "thread/tokenUsage/updated") {
-      const last = rec(rec(data.tokenUsage).last);
-      if (!["inputTokens", "outputTokens"].some((key) => typeof last[key] === "number")) continue;
-      const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-      turn.usage = {
-        cacheRead: n(last.cacheReadInputTokens ?? last.cachedInputTokens),
-        cacheWrite: n(last.cacheWriteInputTokens),
-        input: n(last.inputTokens),
-        output: n(last.outputTokens),
-      };
+      const step = usageStep(data, row.seq, counter);
+      if (!step) continue;
+      turn.usage = step.mark && turn.usage ? addUsage(turn.usage, step.used) : step.used;
+      counter = step.mark ?? counter;
       continue;
     }
     if (row.type === "item/completed") {
@@ -168,7 +161,10 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     if (row.type === "turn/completed") {
       open.delete(turnId);
       const end = msOf(row.createdAt);
-      const usage = turn.usage ? { usage: turn.usage } : {};
+      const usage = {
+        ...(turn.usage ? { usage: turn.usage } : {}),
+        ...(counter ? { tokenMark: counter } : {}),
+      };
       const ran =
         turn.start !== null && end !== null && end >= turn.start ? { ranMs: end - turn.start } : {};
       const status = typeof data.status === "string" ? data.status : "completed";
@@ -565,6 +561,15 @@ export function turnRequests(rows: readonly EventRowLike[], turnId: string): Eve
     if (isRequest(r)) out.push(r);
   }
   return out;
+}
+
+/** AGT-631: the model BB was asked to run this turn on, when a request says so. */
+export function turnModel(rows: readonly EventRowLike[], turnId: string): string | null {
+  for (const r of turnRequests(rows, turnId)) {
+    const model = rec(rec(r.data).execution).model;
+    if (typeof model === "string" && model) return model;
+  }
+  return null;
 }
 
 /**

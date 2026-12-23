@@ -243,6 +243,7 @@ import {
 } from "./taskLife.ts";
 import { taskWords, workerText } from "./threadMessage.ts";
 import { Timers } from "./timers.ts";
+import { NO_TOKENS } from "./tokenUsage.ts";
 import { runOf, runText } from "./turnRun.ts";
 import {
   BACKGROUND_EVENT_TYPES,
@@ -263,6 +264,7 @@ import {
   startedAfter,
   TURN_EVENT_TYPES,
   type TurnOutcome,
+  turnModel,
   turnRequests,
   withResultDetails,
 } from "./turns.ts";
@@ -3465,7 +3467,15 @@ export class Runtime {
     const late =
       !failure && unread?.failure && !startedAfter(rows, unread.failure.at) ? unread.failure : null;
     const ended = failure ?? late;
-    const outcomes = reduceTurns(rows);
+    // AGT-631: the marks are saved with the cursor, so a turn read twice counts the same.
+    const holder = info.role === "front-desk" ? record.agent.frontDesk : task;
+    const counted =
+      cursor === 0 ? NO_TOKENS : holder?.tokenMarks?.filter((m) => m.seq <= cursor).at(-1);
+    const outcomes = reduceTurns(rows, counted);
+    if (holder?.threadId === threadId && outcomes.length)
+      holder.tokenMarks = [
+        ...new Set([counted, ...outcomes.map((o) => o.tokenMark)].filter((m) => m !== undefined)),
+      ];
     if (task && info.role === "worker" && outcomes.length) {
       this.workerTurnMetrics ??= new WorkerTurnMetrics(this.store.root, (message) =>
         this.bb.log.warn(message),
@@ -3479,6 +3489,9 @@ export class Runtime {
           turnId: outcome.turnId,
           origin,
           circle,
+          provider: task.threadId === threadId ? task.provider : null,
+          model:
+            turnModel(rows, outcome.turnId) ?? (task.threadId === threadId ? task.model : null),
           ...(outcome.usage ?? { usage: "none" }),
         });
     }
@@ -3541,6 +3554,7 @@ export class Runtime {
         continue;
       if (info.role === "front-desk") {
         const who = {
+          model: turnModel(rows, outcome.turnId),
           // Only a turn the plugin dispatched speaks to the user. The
           // synthetic "start" outcome (spawn failed) is the plugin's own.
           solicited: outcome.turnId === "start" || solicitedTurn(rows, outcome.turnId),
@@ -3949,7 +3963,12 @@ export class Runtime {
     slug: string,
     threadId: string,
     ended: TurnOutcome,
-    who: { solicited: boolean; mixed: boolean; turnEntryId?: string | null } = {
+    who: {
+      solicited: boolean;
+      mixed: boolean;
+      turnEntryId?: string | null;
+      model?: string | null;
+    } = {
       solicited: true,
       mixed: false,
     },
@@ -3999,6 +4018,8 @@ export class Runtime {
         origin: workMetricOrigin(this.store, slug, entryId),
         circle: this.store.require(slug).agent.sectionId ?? null,
         silent: o.text.trim() === "[[silent]]",
+        provider: fd.provider ?? null,
+        model: who.model ?? (fd.route?.key === entryId ? fd.route?.current.model : null) ?? null,
         ...(o.usage ?? { usage: "none" }),
       });
     }
@@ -5887,7 +5908,7 @@ export class Runtime {
   }
 
   /** B-172: one line in the local metrics log (counts and codes only). */
-  metric(slug: string, ev: MetricEvent): void {
+  metric(slug: string | null, ev: MetricEvent): void {
     void metric(this.store.root, slug, ev, (m) => this.bb.log.warn(m));
   }
 

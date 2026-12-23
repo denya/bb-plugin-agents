@@ -5,6 +5,7 @@ import type { ApprovalDetail } from "./approvalFormat.ts";
 import type { Grant } from "./grants.ts";
 import type { RequestCore, ReturnReason } from "./requestLife.ts";
 import type { RoutineTrigger } from "./routine-time.ts";
+import type { TokenMark } from "./tokenUsage.ts";
 
 export interface ShownReply {
   label: string;
@@ -66,6 +67,8 @@ export interface FrontDesk {
   baselineTokens: number | null;
   turnsSinceReset: number;
   eventCursor: number;
+  /** AGT-631: its token counter at the cursor and after each turn read past it. */
+  tokenMarks?: TokenMark[];
   pendingReset: PendingReset | null;
   historySentForGeneration: number;
   lastOpenTasksHash: string | null;
@@ -642,6 +645,8 @@ export interface Task {
   /** AGT-467: the thread this one replaces; its new thread takes the place the user gave the old. */
   placeFrom?: string | null;
   eventCursor: number;
+  /** AGT-631: its thread's token counter at the cursor and after each turn read past it. */
+  tokenMarks?: TokenMark[];
   needsYou: NeedsYou | null;
   /** AGT-557: what its thread shows of the brief: the person's words, or who asks for what. */
   words?: string;

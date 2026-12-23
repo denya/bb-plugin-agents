@@ -295,7 +295,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-627: +7 for all threads (lib/houseThreads.test.ts, 5) and all saved (lib/houseStars.test.ts, 2).
 // AGT-627 (review): +4: Close and Retry of changed work (lib/recovery.test.ts, 2), a run's cause kept
 // on its work (lib/houseWorks.test.ts), Escape in the overview's lists (lib/switcherKey.test.ts).
-const TEST_CEILING = 2477;
+// AGT-631: +9 (lib/tokenUsage.test.ts): a turn's tokens per provider shape, a restart, a new provider
+// thread, an uncounted start, the desk's and a worker's lines, a check's line, old and new lines.
+const TEST_CEILING = 2486;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

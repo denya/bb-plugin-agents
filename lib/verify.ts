@@ -15,6 +15,7 @@ import { classifyFailure } from "./limits.ts";
 import { spawnModeFor } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { NO_TOKENS } from "./tokenUsage.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type { BlockedSend, Task } from "./types.ts";
 
@@ -203,6 +204,18 @@ export async function runPrompt(
   const timeoutSec = pick?.timeoutSec ?? s.verifierTimeoutSec;
   const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
+  // AGT-631: a check's turn is counted too, however it ended.
+  const count = (rows: readonly EventRowLike[]) =>
+    rt.metric(null, {
+      kind: "check-turn",
+      check: title.replace(/^Agents · /, ""),
+      provider: s.verifierProvider,
+      model: s.verifierModel,
+      ...(reduceTurns(rows, NO_TOKENS)[0]?.usage ?? { usage: "none" }),
+    });
+  /** A check stopped in its turn: what BB reports of it once the stop went through. */
+  const countStopped = (id: string) =>
+    void rt.listEvents(id, 0, [...TURN_EVENT_TYPES], 2_000).then(count, () => count([]));
   // Over the cap the check waits for a free slot; that is not an outage.
   while (checksInUse >= s.verifierConcurrency) {
     if (Date.now() > deadline)
@@ -288,10 +301,12 @@ export async function runPrompt(
       const tool = usedTool(rows, pages);
       if (tool) {
         await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+        countStopped(thread.id);
         return { tool, model, ms: ms() };
       }
       const done = reduceTurns(rows)[0];
       if (!done) continue;
+      count(rows);
       if (done.status === "completed")
         return {
           text: done.text,
@@ -308,6 +323,7 @@ export async function runPrompt(
       };
     }
     if (pick) await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+    countStopped(thread.id);
     return {
       outage: `no answer in ${timeoutSec} s`,
       model,
@@ -321,7 +337,7 @@ export async function runPrompt(
       !threadId &&
       (!requested || (!!status && status >= 400 && status < 500 && ![408, 409].includes(status)));
     unsure = !threadId && !rejected;
-
+    if (threadId) countStopped(threadId);
     return {
       outage: cut(scrub(msg), 120) || "it could not start",
       model,

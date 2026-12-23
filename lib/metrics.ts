@@ -7,8 +7,8 @@ import { constants } from "node:fs";
 import { link, lstat, open, readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { sha256 } from "./ids.ts";
+import type { TurnUsage } from "./tokenUsage.ts";
 import type { RefusalCode } from "./toolGate.ts";
-import type { TurnUsage } from "./turns.ts";
 
 export type MetricOrigin = "user" | "agent" | "routine" | "thread" | "cli" | "unknown";
 
@@ -17,7 +17,12 @@ export const pairCode = (from: string, to: string): string =>
   `p_${sha256(`${from}>${to}`).slice(0, 8)}`;
 
 type TokenCounts = TurnUsage | { usage: "none" };
-type TokenMetric = { cost?: { currency: string; amount: number } };
+type TokenMetric = {
+  cost?: { currency: string; amount: number };
+  /** AGT-631: what the turn ran on; null when unknown, absent on older lines. */
+  provider?: string | null;
+  model?: string | null;
+};
 
 export type MetricEvent =
   | {
@@ -104,6 +109,8 @@ export type MetricEvent =
       circle: string | null;
     } & TokenCounts &
       TokenMetric)
+  /** AGT-631: the turn of a hidden check thread; `check` is its name. */
+  | ({ kind: "check-turn"; check: string } & TokenCounts & TokenMetric)
   /** B-183: one probe check that read its sources (ids and codes only). */
   | {
       kind: "probe-check";
@@ -126,7 +133,8 @@ export type MetricEvent =
       cost?: { amount: number; currency: string };
     };
 
-export type MetricLine = MetricEvent & { at: string; slug: string };
+/** `slug` is null for work no agent owns (a check). */
+export type MetricLine = MetricEvent & { at: string; slug: string | null };
 
 export const METRICS_FILE = "metrics.jsonl";
 
@@ -219,7 +227,7 @@ function appendMetric(
 
 export function metric(
   root: string,
-  slug: string,
+  slug: string | null,
   ev: MetricEvent,
   warn: (m: string) => void = () => {},
   now = Date.now(),
@@ -273,6 +281,28 @@ export class WorkerTurnMetrics {
   }
 }
 
+type TurnSums = TurnUsage & { turns: number };
+
+function addTurn(to: Record<string, TurnSums>, key: string, l: TokenCounts): void {
+  const d = to[key] ?? { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, output: 0 };
+  d.turns += 1;
+  if ("input" in l) {
+    d.cacheRead += Number(l.cacheRead) || 0;
+    d.cacheWrite += Number(l.cacheWrite) || 0;
+    d.input += Number(l.input) || 0;
+    d.output += Number(l.output) || 0;
+  }
+  to[key] = d;
+}
+
+const turnLines = (sums: Record<string, TurnSums>): string[] =>
+  Object.entries(sums)
+    .sort((a, b) => b[1].turns - a[1].turns)
+    .map(
+      ([k, d]) =>
+        `- ${k}: ${d.turns} turns, ${d.cacheWrite} / ${d.cacheRead} / ${d.input} / ${d.output}`,
+    );
+
 export interface Stats {
   days: number;
   lines: number;
@@ -285,10 +315,9 @@ export interface Stats {
   silent: { wake: number; user: number };
   refusals: Record<string, number>;
   /** B-034: desk turns by kind (wake / message × silent / not), tokens summed. */
-  desk: Record<
-    string,
-    { turns: number; cacheRead: number; cacheWrite: number; input: number; output: number }
-  >;
+  desk: Record<string, TurnSums>;
+  /** AGT-631: turns of check threads by the check's name. */
+  checks: Record<string, TurnSums>;
   /** B-183: per routine id. */
   probes: Record<string, ProbeStats>;
   /** B-220: requests between agents. */
@@ -406,6 +435,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     silent: { wake: 0, user: 0 },
     refusals: {},
     desk: {},
+    checks: {},
     probes: {},
     requests: {
       opened: 0,
@@ -430,7 +460,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     else led.set(root, (led.get(root) ?? 0) + 1);
   };
   // A work started again (another model, a lost thread) or told more is the same work.
-  const countWork = (l: { slug: string; root?: string; task?: string; overlap?: true }) => {
+  const countWork = (l: { slug: string | null; root?: string; task?: string; overlap?: true }) => {
     const first = !l.task || !seenWorks.has(`${l.root}>${l.slug}/${l.task}`);
     if (l.overlap && first) s.overlaps += 1;
     const work = l.task ? `${l.root}>${l.slug}/${l.task}` : "";
@@ -479,18 +509,12 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       case "worker-turn":
         break;
       case "desk-turn": {
-        const k = `${l.wake ? "wake" : "message"}${l.silent ? " silent" : ""}`;
-        const d = s.desk[k] ?? { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, output: 0 };
-        d.turns += 1;
-        if ("input" in l) {
-          d.cacheRead += Number(l.cacheRead) || 0;
-          d.cacheWrite += Number(l.cacheWrite) || 0;
-          d.input += Number(l.input) || 0;
-          d.output += Number(l.output) || 0;
-        }
-        s.desk[k] = d;
+        addTurn(s.desk, `${l.wake ? "wake" : "message"}${l.silent ? " silent" : ""}`, l);
         break;
       }
+      case "check-turn":
+        addTurn(s.checks, l.check, l);
+        break;
       case "request": {
         const q = s.requests;
         if (l.ev === "open") {
@@ -591,13 +615,11 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
     ...(Object.keys(s.desk).length
       ? [
           "Front-desk turns by kind (tokens: cache write / cache read / input / output):",
-          ...Object.entries(s.desk)
-            .sort((a, b) => b[1].turns - a[1].turns)
-            .map(
-              ([k, d]) =>
-                `- ${k}: ${d.turns} turns, ${d.cacheWrite} / ${d.cacheRead} / ${d.input} / ${d.output}`,
-            ),
+          ...turnLines(s.desk),
         ]
+      : []),
+    ...(Object.keys(s.checks).length
+      ? ["Check turns (tokens in the same order):", ...turnLines(s.checks)]
       : []),
     ...perMessageLine(s.perMessage),
     ...overlapLine(s),

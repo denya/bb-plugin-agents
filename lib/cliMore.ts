@@ -1618,21 +1618,23 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Local metrics of the last days: new and reused threads, front-desk context, silent turns, refusals by reason, probe checks, runs, quiet share and cost",
       options: {
         days: { type: "string", description: "How many days back (default 7, at most 90)" },
-        by: { type: "string", description: "Group token usage by agent or circle" },
+        by: { type: "string", description: "Group token usage by agent, circle or model" },
         json,
       },
       run: async ({ options }) => {
         const days = Math.min(90, Math.max(1, Number(options.days ?? 7) || 7));
         if (options.by !== undefined) {
           const by = options.by;
-          if (by !== "agent" && by !== "circle")
-            throw new PluginCliError("Use --by agent or --by circle.", {
+          if (by !== "agent" && by !== "circle" && by !== "model")
+            throw new PluginCliError("Use --by agent, --by circle or --by model.", {
               code: "invalid_grouping",
             });
           const names = new Map(
             by === "agent"
               ? rt.store.slugs().map((slug) => [slug, rt.store.require(slug).agent.name] as const)
-              : rt.store.sections.sections.map(({ id, name }) => [id, name] as const),
+              : by === "circle"
+                ? rt.store.sections.sections.map(({ id, name }) => [id, name] as const)
+                : [],
           );
           const now = Date.now();
           const grouped = tokenStats(

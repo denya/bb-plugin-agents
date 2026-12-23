@@ -1,9 +1,11 @@
 import type { MetricLine } from "./metrics.ts";
-import type { TurnUsage } from "./turns.ts";
+import type { TurnUsage } from "./tokenUsage.ts";
 
 const origins = ["user", "agent", "routine", "other"] as const;
 type Origin = (typeof origins)[number];
-export type TokenGrouping = "agent" | "circle";
+export type TokenGrouping = "agent" | "circle" | "model";
+/** AGT-631: checks belong to no agent and no circle; they get a row of their own. */
+const CHECKS = "check:";
 
 interface TokenGroup extends TurnUsage {
   id: string | null;
@@ -32,10 +34,21 @@ export function tokenStats(
       broken += 1;
       continue;
     }
-    if (!line || (line.kind !== "desk-turn" && line.kind !== "worker-turn")) continue;
+    if (
+      !line ||
+      (line.kind !== "desk-turn" && line.kind !== "worker-turn" && line.kind !== "check-turn")
+    )
+      continue;
     const at = Date.parse(line.at);
     if (!Number.isFinite(at) || at < since || at > now) continue;
-    const id = by === "agent" ? line.slug : line.circle;
+    const id =
+      by === "model"
+        ? line.provider && line.model && `${line.provider}/${line.model}`
+        : line.kind === "check-turn"
+          ? CHECKS
+          : by === "agent"
+            ? line.slug
+            : line.circle;
     const key = typeof id === "string" ? id : null;
     const group = groups.get(key) ?? {
       id: key,
@@ -52,7 +65,7 @@ export function tokenStats(
     group.runs += 1;
     if ("input" in line && Number.isFinite(line.input)) {
       group.measured += 1;
-      const origin = line.origin;
+      const origin = line.kind === "check-turn" ? null : line.origin;
       const bucket =
         origin === "user" || origin === "agent" || origin === "routine" ? origin : "other";
       const count = (value: number) => (Number.isFinite(value) && value >= 0 ? value : 0);
@@ -73,7 +86,12 @@ export function tokenStats(
   }
   const rows = [...groups.values()].map(({ byOrigin, ...group }) => {
     const total = group.cacheWrite + group.input + group.output;
-    const name = group.id ? (names.get(group.id) ?? group.id) : "Unassigned or unknown";
+    const name =
+      group.id === CHECKS
+        ? "Checks"
+        : group.id
+          ? (names.get(group.id) ?? group.id)
+          : "Unassigned or unknown";
     let shares: Record<Origin, number> | null = null;
     if (total > 0) {
       const exact = origins.map((origin) => ({

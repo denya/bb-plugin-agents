@@ -479,6 +479,9 @@ settings and at the top of the agents list.
 results and time to resolve; the 10-minute reconcile logs live requests past
 their deadline.
 
+`bb agents stats --by agent|circle|model` sums the tokens of whole turns. `input` is input
+outside the provider's cache. Checks have a row of their own. Lines written before turns
+were counted whole have no provider or model and may hold only a part of the turn.
 
 ## Probe event streams and decisions
 
