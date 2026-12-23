@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CheckInput, independentCheck } from "./check.ts";
-import { checkPages, loadPages, PAGE_PROVIDERS } from "./checkPages.ts";
+import { loadPages } from "./checkPages.ts";
 import { storedChecks } from "./checkStore.ts";
 import { fakeRuntime, tick } from "./fakes.ts";
 import { sha256 } from "./ids.ts";
@@ -89,15 +89,9 @@ async function setup() {
     if (a === "hang") return new Promise<never>(() => {});
     return { model: executor, ms: 1, executor: "thr_v", ...a } as PromptOutcome;
   }) as typeof runPrompt;
-  const pages = {
-    check: (r: typeof rt, id: string, files: Parameters<typeof checkPages>[2]) =>
-      checkPages(r, id, files, { home }),
-    load: loadPages,
-    providers: PAGE_PROVIDERS,
-  };
   const check = (over: Partial<CheckInput> = {}, threadId: string | undefined = "thr_w") =>
-    independentCheck(rt, threadId, { ...input, ...over }, { invoke, pages });
-  return { rt, store, usage, resets, answers, asked, check, pages, invoke };
+    independentCheck(rt, threadId, { ...input, ...over }, { invoke });
+  return { rt, store, usage, resets, answers, asked, check, invoke };
 }
 let n = 0;
 function page() {
@@ -261,15 +255,7 @@ test("AGT-606: a page changed after hashing gets neither a new check nor the sto
     return loadPages(files);
   };
   await expect(
-    independentCheck(
-      x.rt,
-      "thr_w",
-      { ...input, files: [late] },
-      {
-        invoke: x.invoke,
-        pages: { ...x.pages, load },
-      },
-    ),
+    independentCheck(x.rt, "thr_w", { ...input, files: [late] }, { invoke: x.invoke, load }),
   ).rejects.toThrow("changed");
   expect(x.asked).toHaveLength(1);
 });

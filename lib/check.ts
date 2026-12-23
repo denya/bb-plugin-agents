@@ -6,6 +6,14 @@
 import { randomUUID } from "node:crypto";
 import { PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import {
+  checkPages,
+  loadPages,
+  PAGE_PROVIDERS,
+  PAGES_TIMEOUT_SEC,
+  type Page,
+  pageFile,
+} from "./checkPages.ts";
 import { keepCheck, type StoredCheck, storedChecks } from "./checkStore.ts";
 import { linkKey } from "./fallback.ts";
 import { sha256 } from "./ids.ts";
@@ -15,13 +23,9 @@ import { resolveModel } from "./tasks.ts";
 import { dataFence, runPrompt } from "./verify.ts";
 
 const TEXT_TIMEOUT_SEC = 120;
-const PAGES_TIMEOUT_SEC = 240;
 const MAX_TIMEOUT_SEC = 600;
 const NOT_OPENED = "not every page was opened";
 
-const pageFile = z
-  .object({ path: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) })
-  .strict();
 const inputZ = z
   .object({
     instruction: z.string().refine((s) => !!s.trim(), "is empty"),
@@ -42,18 +46,6 @@ export type CheckResult = {
   provider: string | null;
   model: string | null;
   inputHash: string;
-};
-
-type PageFile = z.infer<typeof pageFile>;
-type Pages = NonNullable<NonNullable<Parameters<typeof runPrompt>[3]>["pages"]>;
-/** How page images are checked, read and shown. Without it a check takes text only. */
-export type PageTools = {
-  /** Scope, type, hash and size limits; throws the refusal. Returns canonical paths. */
-  check: (rt: Runtime, threadId: string, files: readonly PageFile[]) => Promise<PageFile[]>;
-  /** The hashed bytes, or null when a file changed since. */
-  load: (files: readonly PageFile[]) => Promise<Pages | null>;
-  /** Who may get pages; `opens`: each page it opened is on record. */
-  providers: Record<string, { opens: boolean }>;
 };
 
 const answerZ = z
@@ -112,7 +104,7 @@ export async function independentCheck(
   rt: Runtime,
   threadId: string | undefined,
   data: unknown,
-  deps: { invoke?: typeof runPrompt; pages?: PageTools } = {},
+  deps: { invoke?: typeof runPrompt; load?: typeof loadPages } = {},
 ): Promise<CheckResult> {
   const caller = workerTaskOf(rt, threadId);
   if (!threadId || !caller || caller.task.threadId !== threadId)
@@ -128,22 +120,17 @@ export async function independentCheck(
   const input = parsed.data;
   const { slug, task } = caller;
   const files = input.files ?? [];
-  const tools = deps.pages;
-  if (files.length && !tools)
-    throw new PluginCliError("This version cannot check page files, only text.", {
-      code: "unsupported",
-    });
   const until =
     Date.now() + (input.timeoutSec ?? (files.length ? PAGES_TIMEOUT_SEC : TEXT_TIMEOUT_SEC)) * 1000;
 
   // Read and hashed again on every call, before a stored answer is looked at.
-  let pages: Pages = [];
-  if (files.length && tools) {
+  let pages: Page[] = [];
+  if (files.length) {
     const refuse = (why: string) => new PluginCliError(why, { code: "refused" });
-    const checked = await tools.check(rt, threadId, files).catch((err) => {
+    const checked = await checkPages(rt, threadId, files).catch((err) => {
       throw err instanceof PluginCliError ? err : refuse(errMessage(err));
     });
-    const loaded = await tools.load(checked);
+    const loaded = await (deps.load ?? loadPages)(checked);
     if (!loaded) throw refuse("A page file changed while it was read.");
     pages = loaded;
   }
@@ -195,7 +182,7 @@ export async function independentCheck(
   const tried = new Set<string>();
   for (const link of rt.fallbackRows().flat()) {
     if (Date.now() >= until) return unavailable(NO_TIME);
-    if (excluded.has(linkKey(link)) || (files.length && !tools?.providers[link.provider])) continue;
+    if (excluded.has(linkKey(link)) || (files.length && !PAGE_PROVIDERS[link.provider])) continue;
     if (!providers?.some((p) => p.id === link.provider && p.available)) continue;
     const reasoning = link.reasoning ?? rt.settings.defaultWorkerReasoning;
     const choice = await within(
@@ -225,7 +212,7 @@ export async function independentCheck(
     }
     const left = until - Date.now();
     if (left <= 0) return unavailable(NO_TIME);
-    const opens = tools?.providers[provider]?.opens ?? true;
+    const opens = PAGE_PROVIDERS[provider]?.opens ?? true;
     const out = await within(
       (deps.invoke ?? runPrompt)(
         rt,
