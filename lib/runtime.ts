@@ -1441,6 +1441,8 @@ export class Runtime {
       /** A wake of a routine run. */
       routine?: Task["routine"] | null;
       fromRoutine?: boolean;
+      /** AGT-636: the chat entries that are this input itself. */
+      own?: readonly string[];
     },
   ) {
     const record = this.store.require(slug);
@@ -1515,10 +1517,13 @@ export class Runtime {
     const exchange =
       opts.exchange ??
       (opts.sender.kind === "agent" && opts.sender.returnOf ? opts.sender.exchange : null);
+    // AGT-636: the input holds what another branch of the request brought back.
+    let broughtBack = !!opts.branchNotes?.length;
     if (exchange?.asker === slug) {
       const item = record.exchanges.items.find((i) => i.id === exchange.id);
       if (item) {
         const { branches, pending } = reportState(record, reportId(item));
+        broughtBack ||= branches.some((b) => !!b.resolution);
         const prior = this.store
           .view(slug)
           .filter(
@@ -1580,7 +1585,8 @@ export class Runtime {
     // B-142: questions of other agents' work this agent holds.
     extra.push(...heldQuestionLines(this, slug));
     // AGT-506 §3.3: open question cards it may close when the user answered them in words.
-    extra.push(...openCardLines(this, slug, opts.root ?? undefined));
+    const choices = openCardLines(this, slug, opts.root ?? undefined);
+    extra.push(...choices);
     // Routines: the model turns "tomorrow at 18:30" into a time from this line.
     extra.push(`Now: ${nowLine(Date.now(), this.clockZone())}`);
     // The language the user mostly writes in here; rule 4 answers in it.
@@ -1621,7 +1627,7 @@ export class Runtime {
         (r) => (r.slug === slug && r.task?.ref === opts.wakeRef) || (!!x && r.item?.id === x.id),
       ),
     );
-    return buildFrontDeskInput({
+    const built = buildFrontDeskInput({
       extraLines: extra,
       otherAgents: this.otherAgentsLine(slug, askable),
       pickLabel: opts.pickLabel ?? null,
@@ -1641,6 +1647,10 @@ export class Runtime {
       agentOnly: this.agentOnly,
       resultCard: this.wakeCardLine(slug, opts.key),
     });
+    // AGT-636: the approval cards this input tells of, or null when it holds anything
+    // else a reply may be about. The history of a new session does, too.
+    const other = broughtBack || !!stuck || choices.length > 0 || built.historyFor !== null;
+    return { ...built, cards: other ? null : this.cardsOfInput(slug, opts.own ?? []) };
   }
 
   /** AGT-448: how the user sees the result card this wake is about, if one was posted. */
@@ -1866,6 +1876,7 @@ export class Runtime {
       entry = this.store.entry(slug, entry.id) as UserEntry;
     }
     const replied = entry.replyEntry ? this.store.entry(slug, entry.replyEntry) : undefined;
+    const run = [entry, ...extras];
     const built = this.buildInput(slug, {
       branchNotes: await this.branchNotes(
         slug,
@@ -1891,17 +1902,12 @@ export class Runtime {
       shownWork: entry.sender.kind === "user" ? lastShownWork(this, slug, entry) : null,
       pickLabel: entry.pick?.label ?? null,
       root: rootOfEntry(this, slug, entry) ?? null,
+      own: run.map((e) => e.id),
     });
     // AGT-636: another agent's desk told of cards of the work it asked for.
-    const run = [entry, ...extras];
     if (run.some((e) => e.sender.kind === "agent" && e.sender.returnOf?.card)) {
       const only = run.every((e) => e.sender.kind === "agent" && e.sender.returnOf?.card);
-      const cards = only
-        ? this.cardsOfInput(
-            slug,
-            run.map((e) => e.id),
-          )
-        : null;
+      const cards = only ? built.cards : null;
       const told = run.map((e) => (e.sender.kind === "agent" && e.sender.returnOf?.card) || "");
       fd.cardTurn = { turn: entry.id, cards: cards ? [...new Set([...told, ...cards])] : [] };
       await this.store.saveAgent(slug);
@@ -3194,16 +3200,6 @@ export class Runtime {
     if (fd.threadId) await this.resetIfDirty(slug);
     // Every open question of the work rides on this wake (plan step 3).
     this.claimQuestions(slug, key);
-    if (key.endsWith(":card")) {
-      // AGT-636: the cards this wake lists. Sent again after they were decided, it keeps them.
-      const cards = this.cardsOfInput(slug, []);
-      const before = fd.cardTurn?.turn === key ? fd.cardTurn.cards : [];
-      const waits = !!cards?.includes(task.needsYou?.interactionId ?? "");
-      fd.cardTurn = {
-        turn: key,
-        cards: cards && (waits || before.length) ? [...new Set([...before, ...cards])] : [],
-      };
-    }
     const built = this.buildInput(slug, {
       branchNotes: await this.branchNotes(slug, task.exchange?.id),
       sender: { kind: "user" },
@@ -3216,6 +3212,16 @@ export class Runtime {
       routine: task.routine ?? null,
       fromRoutine: !!task.fromRoutine,
     });
+    if (key.endsWith(":card")) {
+      // AGT-636: the cards this wake lists. Sent again after they were decided, it keeps them.
+      const { cards } = built;
+      const before = fd.cardTurn?.turn === key ? fd.cardTurn.cards : [];
+      const waits = !!cards?.includes(task.needsYou?.interactionId ?? "");
+      fd.cardTurn = {
+        turn: key,
+        cards: cards && (waits || before.length) ? [...new Set([...before, ...cards])] : [],
+      };
+    }
     const wd: WakeDelivery = {
       key,
       delivery: "pending",
@@ -9270,9 +9276,8 @@ export class Runtime {
             break;
           } catch (err) {
             if ([404, 410].includes(httpStatus(err) ?? 0)) continue;
-            // Any other failed read may be passing: try again at the next check, unless
-            // the work is gone, when the card cannot wait any more.
-            if (task && task.state !== "closed") outcome = null;
+            // Any other failed read may be passing: try again at the next check.
+            outcome = null;
             break;
           }
       }
@@ -9291,15 +9296,15 @@ export class Runtime {
   }
 
   /**
-   * AGT-636: the approval cards the desk's next input lists, or null when it carries
-   * anything else the desk speaks about: a question, how a work ended, a message. `own`:
-   * the chat entries that are the input itself.
+   * AGT-636 (buildInput): the approval cards the state block lists, or null when it also
+   * holds a question or a step that waits on the user, however old, how a work ended, or
+   * a message. `own`: the chat entries that are the input itself.
    */
   private cardsOfInput(slug: string, own: readonly string[]): string[] | null {
     const { agent, tasks } = this.store.require(slug);
     const held = heldCards(this, slug);
     const asks = (t: Task) =>
-      t.state === "needs_you" && t.needsYou?.viaAgent && !t.needsYou.askedAt;
+      t.state === "needs_you" && t.needsYou?.type !== "approval" && !t.needsYou?.dismissedAt;
     if (!held || tasks.tasks.some(asks)) return null;
     const cursor = chatNum(agent.stateCursor);
     const other = this.store
@@ -9313,7 +9318,7 @@ export class Runtime {
       );
     if (other) return null;
     // The input also lists the cards that wait on the user (waitingCards).
-    const waiting = this.waitingCards(slug).filter((t) => t.needsYou?.type === "approval");
+    const waiting = this.waitingCards(slug);
     return [...new Set([...held, ...waiting.map((t) => t.needsYou?.interactionId as string)])];
   }
 

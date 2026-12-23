@@ -3,7 +3,9 @@
 
 import { expect, test } from "bun:test";
 import { z } from "zod";
+import { setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick, userTurn, waitFor } from "./fakes.ts";
+import { summarize } from "./ops.ts";
 import { answerQuestion, heldQuestionLines } from "./questionRoute.ts";
 import { confirmedResult, saysNothing } from "./saysNothing.ts";
 import { buildFrontDeskInput } from "./stateblock.ts";
@@ -30,6 +32,8 @@ test("a word that only says «nothing» is no result; a sentence with it is one"
 });
 
 async function world() {
+  // Another file of the same process may have turned returns off.
+  setReturnScheduler((run) => void setTimeout(run, 0));
   const rows: Array<Record<string, unknown>> = [];
   const cards = new Map<string, Record<string, unknown>>();
   let sent = 0;
@@ -181,6 +185,17 @@ test("a reply in a wake that also carries something else is about no card", asyn
   const question = { type: "question", viaAgent: true, text: "Which date?", interactionId: null };
   const other: Array<(w: Awaited<ReturnType<typeof world>>) => unknown> = [
     (w) => w.work("t_bbbbbb", { state: "needs_you", needsYou: { ...question } }),
+    // A question card an earlier turn already told of: it still waits on the user.
+    async (w) => {
+      const needsYou = { ...question, type: "native-question", interactionId: "int_0" };
+      const t = w.work("t_bbbbbb", { state: "needs_you", needsYou });
+      const e = await w.rt.taskEntry("s", t, "needs_you", "b:asks", {
+        text: question.text,
+        needsType: "native-question",
+        cardId: "int_0",
+      });
+      w.store.require("s").agent.stateCursor = e?.id ?? null;
+    },
     ...(["result", "failed"] as const).map((event) => (w: Awaited<ReturnType<typeof world>>) => {
       const t = w.work("t_bbbbbb", { state: "done" });
       return w.rt.taskEntry("s", t, event, `b:${event}`, { text: "Two pages are missing." });
@@ -206,13 +221,15 @@ test("a reply in a wake that also carries something else is about no card", asyn
     expect(w.notes()).toHaveLength(1);
     expect(w.notes()[0]?.aboutCard).toBeUndefined();
     expect(w.notes()[0]?.cardOutcome).toBeUndefined();
+    expect(summarize(w.rt, "s").lastLine).toBe("Which date do you want?");
   }
-  // The question was asked in that turn: the next card alone is what its reply is about.
+  // Once the question is answered, the next card alone is what its reply is about.
   const w = await world();
-  w.work("t_bbbbbb", { state: "needs_you", needsYou: { ...question } });
+  const asking = w.work("t_bbbbbb", { state: "needs_you", needsYou: { ...question } });
   await w.ask(w.work("t_aaaaaa"), "int_1");
   await w.says("Which date do you want?");
   await w.ends("int_1", ALLOWED);
+  Object.assign(asking, { state: "running", needsYou: null });
   await w.ask(w.work("t_cccccc"), "int_2");
   await w.says("A card waits here.");
   expect(w.notes().map((e) => e.aboutCard)).toEqual([undefined, ["int_2"]]);
@@ -240,6 +257,24 @@ test("a card is read in the thread that raised it; only a card surely gone is cl
   w.cards.delete("int_2");
   await w.rt.settleCards("s");
   expect(w.notes()[1]).toMatchObject({ aboutCard: ["int_2"], cardOutcome: "closed" });
+  // Closed or forgotten work: one failed read settles nothing, the next good one does, once.
+  for (const forgotten of [false, true]) {
+    const c = await world();
+    const done = c.work("t_aaaaaa");
+    await c.ask(done, "int_3");
+    await c.says("A card waits here.");
+    Object.assign(done, { state: "closed", needsYou: null });
+    if (forgotten) c.store.require("s").tasks.tasks = [];
+    c.read.error = Object.assign(new Error("busy"), { status: 503 });
+    await c.ends("int_3", ALLOWED);
+    expect(c.notes()[0]?.cardOutcome).toBeUndefined();
+    c.read.error = null;
+    const lines = c.store.require("s").chat.length;
+    for (let i = 0; i < 2; i++) await c.rt.settleCards("s");
+    expect(c.notes()).toMatchObject([{ cardOutcome: "done" }]);
+    // One patch on the card's line and one on the notice.
+    expect(c.store.require("s").chat).toHaveLength(lines + 2);
+  }
 });
 
 test("a card the desk decides in its own turn: its line is settled as it is written", async () => {
@@ -289,6 +324,50 @@ test("a card of work another agent does: the asker's line is settled from that a
   await w.says("Two pages are missing.");
   expect(w.notes()[1]?.text).toBe("Two pages are missing.");
   expect(w.notes()[1]?.aboutCard).toBeUndefined();
+});
+
+test("a card that comes with another branch's result: the reply about the result stays", async () => {
+  const w = await world();
+  for (const slug of ["builder", "checker"])
+    await w.store.create(newAgentJson({ slug, name: slug }), "");
+  const root = await userTurn(w.store);
+  startTurn(w.store.require("s").agent.frontDesk, null);
+  w.store.require("s").agent.stateCursor = root;
+  const at = new Date().toISOString();
+  const item = (id: string, to: string, over: object) => ({
+    id,
+    asker: "s",
+    to,
+    text: "Check the pages.",
+    depth: 1,
+    chain: ["s", to],
+    origin: "user",
+    reportRoot: root,
+    askedAt: at,
+    due: Date.now() + 60_000,
+    state: "open",
+    ...over,
+  });
+  const reply = { kind: "result", from: "checker", title: "Pages", text: "Two pages are missing." };
+  w.store
+    .require("s")
+    .exchanges.items.push(
+      item("x_1", "builder", {}) as never,
+      item("x_2", "checker", { replies: [{ ...reply, key: "x_2:result:1", at }] }) as never,
+    );
+  const exchange = { id: "x_1", asker: "s", depth: 1, chain: ["s", "builder"], origin: "user" };
+  await w.ask(w.work("t_cccccc", { exchange }, "builder"), "int_1", "builder");
+  const asked = () =>
+    w.store.view("s").find((e) => e.kind === "user" && e.sender.kind === "agent")?.id;
+  await waitFor(() => !!asked());
+  await w.store.run("s", async () => undefined);
+  startTurn(w.store.require("s").agent.frontDesk, asked() as string);
+  await w.says("Two pages are missing.");
+  await w.ends("int_1", ALLOWED, "builder");
+  expect(w.notes()).toHaveLength(1);
+  expect(w.notes()[0]).not.toHaveProperty("aboutCard");
+  expect(w.notes()[0]).not.toHaveProperty("cardOutcome");
+  expect(summarize(w.rt, "s").lastLine).toBe("Two pages are missing.");
 });
 
 test("the desk's own history marks a settled line, and only that one", async () => {

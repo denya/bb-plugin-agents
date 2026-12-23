@@ -517,6 +517,7 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
     ["None of the files is signed.", "None of the files is signed."],
     ["null\n\nThe list is ready.", "The list is ready."],
     ["Total: 42.\n\nInventory · in progress", "Total: 42."],
+    ["Inventory · in progress\nLedger · in progress\n\nTotal: 42.", "Total: 42."],
   ] as const)
     expect(lastPublic([own, { ...agent(8), text } as PublicEntry]).line).toBe(line);
   const files = { ...own, text: "`null`", attachments: [{ name: "plan.png" }] } as PublicEntry;

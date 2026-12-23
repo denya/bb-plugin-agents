@@ -169,7 +169,11 @@ function messageLine(e: PublicEntry): string {
     e.compact
   )
     return "";
-  return spokenLine(shownText(splitResultDetails(e.text ?? "").text));
+  const text = shownText(splitResultDetails(e.text ?? "").text);
+  if (e.kind === "task") return spokenLine(text);
+  // The plugin's own progress lines beside a finding: the finding is the message.
+  const said = text.split("\n").filter((l) => !isProgress({ text: l }));
+  return spokenLine(said.join("\n"));
 }
 
 /** The newest message the user wrote or got in this chat, as one line. */

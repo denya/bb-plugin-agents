@@ -908,8 +908,7 @@ export function heldCards(rt: Runtime, holder: string): string[] | null {
   for (const h of openHeld(rt, holder)) {
     const q = rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou;
     if (!h.edit && q?.type === "approval" && q.interactionId) cards.push(q.interactionId);
-    // A question that waits on the user as a card is not the desk's to ask.
-    else if (!h.forUser) return null;
+    else return null;
   }
   return cards;
 }

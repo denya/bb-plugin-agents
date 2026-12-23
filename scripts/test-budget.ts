@@ -303,9 +303,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-636: eight: «null» as a dispatch result (the field, the publish and stored records),
 // the desk's line about an approval card (each ending, two cards, its own turn, another
 // agent's card, its history) and moves and deletes in the folder a request is about.
-// Two more from its review: a card's wake that also carries something else, and a card
-// read in the thread that raised it.
-const TEST_CEILING = 2500;
+// Three more from its review: a card's wake that also carries something else, a card that
+// comes with another branch's result, and a card read in the thread that raised it.
+const TEST_CEILING = 2501;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
