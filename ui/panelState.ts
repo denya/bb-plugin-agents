@@ -141,6 +141,41 @@ export function useBackgroundOpen(): boolean {
   );
 }
 
+// ----- the overview's list of work ----------------------------------------------
+// AGT-627: folded until the user opens it; the choice stays, on a phone too.
+
+const WORK_KEY = "agents:work-open";
+let workOpen = (() => {
+  try {
+    return localStorage.getItem(WORK_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
+const workListeners = new Set<() => void>();
+const workSubscribe = (l: () => void) => {
+  workListeners.add(l);
+  return () => workListeners.delete(l);
+};
+
+export function toggleWork(): void {
+  workOpen = !workOpen;
+  try {
+    localStorage.setItem(WORK_KEY, workOpen ? "1" : "0");
+  } catch {
+    // Storage off: the choice lasts for this window only.
+  }
+  for (const l of workListeners) l();
+}
+
+export function useWorkOpen(): boolean {
+  return useSyncExternalStore(
+    workSubscribe,
+    () => workOpen,
+    () => false,
+  );
+}
+
 /** A phone-width window, where the side panel covers the chat. */
 export function isNarrow(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;

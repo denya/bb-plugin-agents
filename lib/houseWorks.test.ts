@@ -175,6 +175,35 @@ test("failed work shows for seven days, unless closed or a later run of its rout
   expect(s.routineRunsDone).toBe(1);
 });
 
+test("a failed run is made good by any later run that ended well, and by no other", () => {
+  const routine = (extra = {}) => ({ id: "r_1", run: "run_x", ...extra });
+  const failed = t("t_1", "failed", { finishedAt: ago(30), routine: routine() });
+  const late = (state: string, extra: Record<string, unknown> = {}) =>
+    read(
+      agent("a", [failed, t("t_2", state, { finishedAt: ago(5), routine: routine(), ...extra })]),
+    )
+      .late.map((r) => r.ref)
+      .sort();
+  expect(late("done")).toEqual([]);
+  // The routine counts a run without a clear result as reported.
+  expect(late("review")).toEqual([]);
+  // A run with nothing to report ended well and was closed by the plugin at once.
+  expect(late("closed", { routine: routine({ quiet: true }) })).toEqual([]);
+  // Closed by the user, or replaced by a newer run: nothing says it did the work.
+  expect(late("closed")).toEqual(["t_1"]);
+  expect(late("closed", { routine: routine({ quiet: true }), supersededBy: "t_9" })).toEqual([
+    "t_1",
+  ]);
+  // The good run came first, belongs to another routine, or is no run at all.
+  expect(late("done", { finishedAt: ago(45) })).toEqual(["t_1"]);
+  expect(late("done", { routine: routine({ id: "r_2" }) })).toEqual(["t_1"]);
+  expect(late("done", { routine: undefined })).toEqual(["t_1"]);
+  expect(late("failed")).toEqual(["t_1", "t_2"]);
+  // Another agent's routine with the same id says nothing of this one.
+  const other = agent("b", [t("t_2", "done", { finishedAt: ago(5), routine: routine() })]);
+  expect(read(agent("a", [failed]), other).late.map((r) => r.ref)).toEqual(["t_1"]);
+});
+
 test("a run started by its own event stays until its work is done, whatever ran later", async () => {
   const routine = (run: string, probe = true) => ({ id: "r_1", run, ...(probe ? { probe } : {}) });
   const failed = (ref: string, r: object) => t(ref, "failed", { finishedAt: ago(30), routine: r });
@@ -367,9 +396,17 @@ test("the list: sections in order, done folded, the rule named, one tap per row,
       t("t_4", "done", { finishedAt: ago(5) }),
     ]),
   );
-  const h = renderToStaticMarkup(
-    React.createElement(WorkList, { data, now: NOW, onOpen: () => undefined }),
-  );
+  const html = (works: typeof data) =>
+    renderToStaticMarkup(
+      React.createElement(WorkList, {
+        data: works,
+        now: NOW,
+        onOpen: () => undefined,
+        run: async () => undefined,
+        reread: async () => undefined,
+      }),
+    );
+  const h = html(data);
   expect([...h.matchAll(/data-work-section="(\w+)"/g)].map((m) => m[1])).toEqual([
     "waits",
     "late",
@@ -381,11 +418,7 @@ test("the list: sections in order, done folded, the rule named, one tap per row,
   expect(h).not.toContain("Work t_4");
   expect(h.match(/data-work-row/g)).toHaveLength(3);
   expect(h.match(/aria-pressed/g)).toHaveLength(4);
-  expect(
-    renderToStaticMarkup(
-      React.createElement(WorkList, { data: read(), now: NOW, onOpen: () => undefined }),
-    ),
-  ).toBe("");
+  expect(html(read())).toContain("No work to show.");
 });
 
 test("the last activity is read from the thread, at most once in 30 s", async () => {

@@ -136,8 +136,6 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
   const [menu, setMenu] = useState(false);
   const agent = useCurrentAgent(subPath);
   const bgOpen = useBackgroundOpen();
-  const { data } = useAgents();
-  const rpc = useRpc<typeof rpcContract>();
   if (!agent)
     return (
       <div className="flex shrink-0 items-center" data-agents-panel="">
@@ -170,15 +168,6 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
       icon: icon(part),
       onSelect: () => open(part),
     })),
-    ...(data && !data.probesStopped
-      ? [
-          {
-            label: "Stop all probes",
-            icon: <Icon name="CircleStop" className="size-4" />,
-            onSelect: () => void rpc.call("probes.stop", { on: true }).catch(() => undefined),
-          },
-        ]
-      : []),
     ...MENU_PARTS.map((part) => ({
       label: PARTS[part].label,
       icon: icon(part),

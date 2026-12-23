@@ -1,16 +1,16 @@
-// AGT-611: the overview's one list of work across agents, in place of its line
-// of counts: what waits on the user, what failed or is overdue, what runs, and,
-// folded, what was done in 24 hours. The counts filter it. A tap leads to the
-// card in the chat or, where there is none, to the work's own tab. The rules
-// are lib/houseWorks.ts.
+// AGT-611: the overview's one list of work across agents: what waits on the
+// user, what failed or is overdue, what runs, and, folded, what was done in 24
+// hours. The counts filter it. A tap leads to the card in the chat or, where
+// there is none, to the work's own tab. The rules are lib/houseWorks.ts.
+// AGT-627: the bar above opens it (ui/HouseBar.tsx); failed work has Retry and
+// Close here, the owner's own buttons of the work's card.
 
-import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
-import { rpcContract } from "../contract.ts";
+import { canAct, closeAll, closeReport } from "../lib/houseView.ts";
 import { type HouseWorks, LATE_RULE, statusWords, type WorkRow } from "../lib/houseWorks.ts";
 import { elapsed } from "./format.ts";
-import { useDocumentVisible, useNow } from "./useNow.ts";
+import { errorText } from "./shared.ts";
 
 type SectionId = "waits" | "late" | "running" | "done";
 
@@ -24,19 +24,132 @@ const SECTIONS: ReadonlyArray<{ id: SectionId; title: string; tone: string }> = 
 /** Rows of a section before «Show all»: the agents stay in reach below the list. */
 const SHORT = 5;
 
-const focusRing =
+export const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+
+const smallButton = `rounded-md px-2 py-1 text-xs font-medium hover:bg-state-hover disabled:opacity-40 pointer-coarse:min-h-10 ${focusRing}`;
+const textButton = `${smallButton} text-muted-foreground hover:text-foreground`;
+
+/** The two calls of a failed row, by its agent and task. */
+export type RunWork = (
+  method: "tasks.retry" | "tasks.close",
+  slug: string,
+  task: string,
+) => Promise<unknown>;
+
+/** Under a failed row, beside its tap and not inside it. */
+function RowActions({
+  row,
+  off,
+  run,
+  reread,
+}: {
+  row: WorkRow;
+  /** «Close all» is at work. */
+  off: boolean;
+  run: RunWork;
+  reread: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const act = async (method: "tasks.retry" | "tasks.close") => {
+    if (row.ref === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      await run(method, row.slug, row.ref);
+      await reread();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex items-center justify-end gap-1 px-1 pb-1">
+      {error ? (
+        <p
+          role="alert"
+          title={error}
+          className="min-w-0 flex-1 truncate px-2 text-xs text-destructive-text"
+        >
+          {error}
+        </p>
+      ) : null}
+      {(["tasks.retry", "tasks.close"] as const).map((method) => {
+        const word = method === "tasks.retry" ? "Retry" : "Close";
+        return (
+          <button
+            key={method}
+            type="button"
+            aria-label={`${word}: ${row.title}`}
+            disabled={busy || off}
+            onClick={() => void act(method)}
+            className={`shrink-0 ${textButton}`}
+          >
+            {word}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** «Close all N»: the first tap asks in place, the second closes one after another. */
+function CloseAll({
+  count,
+  closing,
+  onClose,
+}: {
+  count: number;
+  closing: boolean;
+  onClose: () => void;
+}) {
+  const [asked, setAsked] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  // The button that asked is gone: the keyboard goes on from the safe one.
+  useEffect(() => {
+    if (asked) cancel.current?.focus();
+  }, [asked]);
+  if (closing) return <p className="px-3 py-1.5 text-xs text-muted-foreground">Closing…</p>;
+  if (!asked)
+    return (
+      <button type="button" onClick={() => setAsked(true)} className={`mx-1 ${textButton}`}>
+        Close all {count}
+      </button>
+    );
+  return (
+    <div className="flex flex-wrap items-center gap-1 px-3 text-xs text-muted-foreground">
+      <span className="mr-1">Close {count} failed works?</span>
+      <button
+        type="button"
+        onClick={() => {
+          setAsked(false);
+          onClose();
+        }}
+        className={`${smallButton} text-destructive-text`}
+      >
+        Close
+      </button>
+      <button type="button" ref={cancel} onClick={() => setAsked(false)} className={textButton}>
+        Cancel
+      </button>
+    </div>
+  );
+}
 
 function Row({
   row,
   tone,
   now,
   onOpen,
+  children,
 }: {
   row: WorkRow;
   tone: string;
   now: number;
   onOpen: (row: WorkRow) => void;
+  children?: ReactNode;
 }) {
   const age = elapsed(row.at, now);
   return (
@@ -67,6 +180,7 @@ function Row({
           <span className="block truncate text-xs leading-5 text-muted-foreground">{row.text}</span>
         ) : null}
       </button>
+      {children}
     </li>
   );
 }
@@ -75,16 +189,42 @@ export function WorkList({
   data,
   now,
   onOpen,
+  run,
+  reread,
 }: {
   data: HouseWorks;
   now: number;
   onOpen: (row: WorkRow) => void;
+  run: RunWork;
+  /** Reads the list again after a change; never rejects (the bar shows a failed read). */
+  reread: () => Promise<void>;
 }) {
   const [only, setOnly] = useState<SectionId | null>(null);
   const [doneOpen, setDoneOpen] = useState(false);
   const [all, setAll] = useState<ReadonlySet<SectionId>>(new Set());
+  const [closing, setClosing] = useState(false);
+  const [report, setReport] = useState("");
   const filled = SECTIONS.filter((s) => data[s.id].length > 0);
-  if (!filled.length) return null;
+  const failed = data.late.filter(canAct);
+  const closeFailed = async () => {
+    setClosing(true);
+    setReport("");
+    const result = await closeAll(failed, (r) => run("tasks.close", r.slug, r.ref ?? ""));
+    setReport(closeReport(result));
+    await reread();
+    setClosing(false);
+  };
+  const said = report ? (
+    <p role="status" className="px-3 py-1 text-xs text-muted-foreground">
+      {report}
+    </p>
+  ) : null;
+  if (!filled.length)
+    return (
+      <section aria-label="Work of all agents" className="px-2 pb-2">
+        {said ?? <p className="px-3 py-1 text-xs text-muted-foreground">No work to show.</p>}
+      </section>
+    );
   // The chosen section may have emptied since: then all of them show again.
   const chosen = filled.some((s) => s.id === only) ? only : null;
   return (
@@ -106,6 +246,7 @@ export function WorkList({
           </button>
         ))}
       </div>
+      {said}
       {filled.map((s) => {
         if (chosen && chosen !== s.id) return null;
         const rows = data[s.id];
@@ -125,15 +266,21 @@ export function WorkList({
                 {s.title}
               </button>
             ) : (
-              <h3 className={`py-1 ${head}`}>{s.title}</h3>
+              <h3 title={s.id === "late" ? LATE_RULE : undefined} className={`py-1 ${head}`}>
+                {s.title}
+              </h3>
             )}
-            {s.id === "late" ? (
+            {chosen === "late" ? (
               <p className="px-1 pb-0.5 text-xs text-muted-foreground">{LATE_RULE}</p>
             ) : null}
             {open ? (
               <ul>
                 {shown.map((r) => (
-                  <Row key={r.key} row={r} tone={s.tone} now={now} onOpen={onOpen} />
+                  <Row key={r.key} row={r} tone={s.tone} now={now} onOpen={onOpen}>
+                    {s.id === "late" && canAct(r) ? (
+                      <RowActions row={r} off={closing} run={run} reread={reread} />
+                    ) : null}
+                  </Row>
                 ))}
               </ul>
             ) : null}
@@ -146,6 +293,13 @@ export function WorkList({
                 Show all {rows.length}
               </button>
             ) : null}
+            {s.id === "late" && (failed.length > 1 || closing) ? (
+              <CloseAll
+                count={failed.length}
+                closing={closing}
+                onClose={() => void closeFailed()}
+              />
+            ) : null}
             {open && s.id === "done" && data.routineRunsDone ? (
               <p className="px-3 py-1 text-xs text-muted-foreground">
                 Plus {data.routineRunsDone} routine run{data.routineRunsDone === 1 ? "" : "s"}
@@ -155,31 +309,5 @@ export function WorkList({
         );
       })}
     </section>
-  );
-}
-
-/** Reads the list: on every change of an agent, and once a minute for what only time changes. */
-export function HouseWorkList({ onOpen }: { onOpen: (row: WorkRow) => void }) {
-  const visible = useDocumentVisible();
-  const now = useNow(20_000, visible);
-  const q = useRpcQuery({
-    contract: rpcContract,
-    method: "works.list",
-    input: { at: Math.floor(now / 60_000) },
-    enabled: visible,
-  });
-  // The next minute's read keeps the rows on screen until it comes.
-  const last = useRef<HouseWorks | undefined>(undefined);
-  if (q.data) last.current = q.data;
-  const data = q.data ?? last.current;
-  return (
-    <>
-      {q.error ? (
-        <p role="alert" className="px-3 pb-1 text-xs text-destructive-text">
-          The list of work could not be read{data ? ": it may be out of date" : ""}.
-        </p>
-      ) : null}
-      {data ? <WorkList data={data} now={now} onOpen={onOpen} /> : null}
-    </>
   );
 }

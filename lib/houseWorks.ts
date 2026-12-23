@@ -202,8 +202,13 @@ export function houseWorks(
     const ownEvent = (t: Task) =>
       !!t.routine && (!!t.routine.probe || !!a.eventRuns?.has(t.routine.run));
     const okRuns = new Map<string, string>();
+    // As the routine's own record: done or reported, or nothing to report (closed at once).
+    const endedWell = (t: Task) =>
+      t.state === "done" ||
+      t.state === "review" ||
+      (t.state === "closed" && !!t.routine?.quiet && !t.supersededBy);
     for (const t of a.tasks)
-      if (t.routine && !ownEvent(t) && t.state === "done" && t.finishedAt)
+      if (t.routine && !ownEvent(t) && endedWell(t) && t.finishedAt)
         if (t.finishedAt > (okRuns.get(t.routine.id) ?? "")) okRuns.set(t.routine.id, t.finishedAt);
 
     for (const t of a.tasks) {
@@ -274,7 +279,7 @@ export function houseWorks(
         }
         case "failed":
           if (!since(ended, FAILED_DAYS * DAY)) break;
-          // The next scheduled run of the routine did the work.
+          // A later run of the routine did the work.
           if (t.routine && !ownEvent(t) && (okRuns.get(t.routine.id) ?? "") > ended) break;
           put(
             "late",

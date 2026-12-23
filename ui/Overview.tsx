@@ -4,7 +4,8 @@
 // unread, the last line and its time. A tap opens the agent; the tab opens
 // this list again. A long press on a phone (a right-click on a wide screen)
 // opens the agent's menu, as in the sidebar (B-093), without «New section…».
-// Above the agents: one list of their work (AGT-611, ui/WorkList.tsx).
+// Above the agents: one row that opens the list of their work and the small
+// settings (AGT-627, ui/HouseBar.tsx). Nothing on the first screen stops anything.
 // AGT-16: in manual order a row drags to a new place (a finger holds first)
 // or moves with Alt+ArrowUp/Down, as in the sidebar (ui/listDrag.ts).
 
@@ -31,12 +32,14 @@ import {
   DropdownMenuTrigger,
 } from "./AgentMenu.tsx";
 import { RoutinesWaitLine } from "./AllRoutines.tsx";
+import { AllStarred } from "./AllStarred.tsx";
+import { AllThreads } from "./AllThreads.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { DeletedBanner } from "./DeletedBanner.tsx";
+import { HouseBar } from "./HouseBar.tsx";
 import { useListDrag } from "./listDrag.ts";
 import { ThreadsByAgent } from "./ThreadsByAgent.tsx";
 import { UnreadMark } from "./UnreadMark.tsx";
-import { HouseWorkList } from "./WorkList.tsx";
 
 interface SectionView {
   id: string;
@@ -197,17 +200,36 @@ function OverviewRow({
   );
 }
 
-export function AgentsOverview({
+/** AGT-627: the agents, or in their place one of the two lists across them. */
+type View = "home" | "threads" | "saved";
+
+export function AgentsOverview(props: Omit<Parameters<typeof AgentsHome>[0], "onView">) {
+  const [view, setView] = useState<View>("home");
+  if (view === "home") return <AgentsHome {...props} onView={setView} />;
+  // The list takes Escape itself: what is open in it (an image, a search) goes first.
+  const List = view === "threads" ? AllThreads : AllStarred;
+  return (
+    <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+      <div className="mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2">
+        <List onBack={() => setView("home")} />
+      </div>
+    </div>
+  );
+}
+
+function AgentsHome({
   agents,
   sections,
   order,
   onOpen,
   onOpenWork,
+  onView,
   actions,
   housePaused,
   probesStopped = false,
   activeProbes = 0,
 }: {
+  onView: (view: View) => void;
   housePaused: string | null;
   probesStopped?: boolean;
   activeProbes?: number;
@@ -321,24 +343,31 @@ export function AgentsOverview({
             </button>
           </div>
         ) : null}
-        <div
-          className={`mx-2 mb-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${probesStopped ? "border-destructive text-destructive-text" : "border-border"}`}
-        >
-          <span className="min-w-0">
-            {probesStopped
-              ? "Probes stopped. Scheduled routines and outside archivers keep running."
-              : `Probes · ${activeProbes} active`}
-          </span>
-          <button
-            type="button"
-            className={`shrink-0 rounded-md px-2 py-1 text-sm font-medium hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:pointer-coarse:min-h-10 ${probesStopped ? "" : "border border-destructive/50 text-destructive-text"}`}
-            onClick={() => actions.stopProbes(!probesStopped)}
-          >
-            {probesStopped ? "Start probes" : "Stop all probes"}
-          </button>
-        </div>
+        {probesStopped ? (
+          <div className="mx-2 mb-2 flex items-center justify-between gap-2 rounded-lg border border-destructive px-3 py-2 text-sm text-destructive-text">
+            <span className="min-w-0">
+              Probes stopped. Scheduled routines and outside archivers keep running.
+            </span>
+            <button
+              type="button"
+              className="shrink-0 rounded-md px-2 py-1 text-sm font-medium hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:pointer-coarse:min-h-10"
+              onClick={() => actions.stopProbes(false)}
+            >
+              Start probes
+            </button>
+          </div>
+        ) : null}
         <DeletedBanner />
-        <HouseWorkList onOpen={onOpenWork} />
+        <HouseBar
+          onOpenWork={onOpenWork}
+          onThreads={() => onView("threads")}
+          onSaved={() => onView("saved")}
+          probesStopped={probesStopped}
+          activeProbes={activeProbes}
+          housePaused={housePaused}
+          stopProbes={actions.stopProbes}
+          pauseAll={actions.pauseAll}
+        />
         <div className="px-2">
           <RoutinesWaitLine />
         </div>
@@ -388,16 +417,6 @@ export function AgentsOverview({
         >
           New agent
         </button>
-        {housePaused ? null : (
-          // AGT-133: one switch for all agents; the banner above turns it off.
-          <button
-            type="button"
-            className="mx-3 mt-2 px-0 py-2 text-xs text-muted-foreground hover:text-destructive-text"
-            onClick={() => actions.pauseAll(true)}
-          >
-            Pause all routines and work
-          </button>
-        )}
         {archived.length > 0 ? (
           <section className="pt-3">
             <button
