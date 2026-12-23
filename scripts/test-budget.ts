@@ -258,7 +258,11 @@ import { testPlan } from "./test-area.ts";
 // AGT-622 (D-198): +5 for a held delivery in a run's report (lib/routineCaseSteps.test.ts): evidence
 // that does not match its input is not remembered, the plugin's own line starts no language retry,
 // a corrected report keeps the line, a wait that ran out keeps it, a run with nothing new stays quiet.
-const TEST_CEILING = 2394;
+// AGT-606 (D-200): +2 for the routine's send rules in the panel (lib/routines-view.test.ts): the lists
+// and the approval carry them past the contract; a row, the approval block and an archived agent's row show them.
+// AGT-622 (D-205): +2 for an unconfirmed hold that an old-form handover no longer overwrites
+// (lib/caseBinding.test.ts): six variants keep the hold and send once; other holds behave as before.
+const TEST_CEILING = 2398;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
