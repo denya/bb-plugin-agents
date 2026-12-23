@@ -8,6 +8,7 @@ import {
   experimental_useAppPanel as useAppPanel,
   useRpc,
   experimental_useRpcQuery as useRpcQuery,
+  experimental_useSidebarThreads as useSidebarThreads,
 } from "@get-bb/plugin-sdk/app";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
@@ -343,6 +344,7 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
             <p className="break-words text-xs text-muted-foreground">{r.probe}</p>
           ) : null}
           {r.caseThreads ? <CaseThreadsLine /> : null}
+          <SendRules r={r} />
         </div>
         <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-xs ${look.text}`}>
           <span className={`size-2 rounded-full ${look.dot}`} aria-hidden />
@@ -985,6 +987,7 @@ export function PendingRoutines({ slug }: { slug?: string } = {}) {
                   · {i.label}
                   {i.frequent ? " · more often than hourly" : ""}
                 </span>
+                <SendRules r={i} />
               </span>
             </label>
             <button
@@ -1017,6 +1020,43 @@ export function PendingRoutines({ slug }: { slug?: string } = {}) {
         </ul>
       ) : null}
     </section>
+  );
+}
+
+type Rules = Pick<View, "sendSections" | "requireEventOutcomes">;
+
+/**
+ * AGT-606: where a routine's runs may send and what they must record, read-only: the
+ * owner changes them in the agent's chat. Shown wherever a routine is turned on or moved.
+ */
+export function SendRules({ r }: { r: Rules }) {
+  return r.sendSections?.length || r.requireEventOutcomes ? <SendRuleLines r={r} /> : null;
+}
+
+/** Apart from SendRules, so that only a routine with rules reads BB's section names. */
+function SendRuleLines({ r }: { r: Rules }) {
+  const known = useSidebarThreads().sections;
+  const name = (id: string) => known.find((s) => s.id === id)?.name || id;
+  const sections = r.sendSections ?? [];
+  const line = "block break-words text-xs text-warning-text";
+  return (
+    <>
+      {sections.length ? (
+        <span className={line}>
+          {`May write into threads of: ${sections.map((s) => name(s.section)).join(", ")}`}
+        </span>
+      ) : null}
+      {sections.map((s) =>
+        s.mayOpen ? (
+          <span key={s.section} className={line}>
+            {`May open new threads in: ${name(s.section)}`}
+          </span>
+        ) : null,
+      )}
+      {r.requireEventOutcomes ? (
+        <span className={line}>Every message of a batch needs a recorded outcome</span>
+      ) : null}
+    </>
   );
 }
 

@@ -1,7 +1,9 @@
 // Step 3 of routines: the agent's Routines screen —
 // trigger words, the view behind routines.list, and the buttons behind routines.do.
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { rpcContract } from "../contract.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
@@ -9,15 +11,17 @@ import { MINUTE } from "./routine-time.ts";
 import { saveRoutine, settleRun, sweepRoutines } from "./routines.ts";
 import { parseRoutinesFile } from "./routines-file.ts";
 import {
+  allRoutines,
   cronWords,
   everyWords,
   panelRoutineDo,
+  pendingApprovals,
   routinesView,
   triggerWords,
   whenWords,
 } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
-import type { UserEntry } from "./types.ts";
+import type { Routine, UserEntry } from "./types.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z"); // Sunday 13:00 in Madrid
 const TZ = "Europe/Madrid";
@@ -172,6 +176,106 @@ describe("routines.list", () => {
     expect(thread?.trigger).toBe("when the thread «Сборка релиза» fails");
     expect(thread?.next).toBeNull();
     expect(thread?.kind).toBe("thread");
+  });
+});
+
+// AGT-606: the owner's send rules, as every place that turns a routine on shows them.
+describe("send rules", () => {
+  const host = globalThis as { __bbPluginRuntime?: unknown };
+  const before = host.__bbPluginRuntime;
+  // What the page's queries answer, by method; the host's own section list.
+  let answers: Record<string, unknown> = {};
+  beforeAll(() => {
+    host.__bbPluginRuntime = {
+      react: React,
+      pluginSdkApp: {
+        experimental_Icon: () => React.createElement("svg"),
+        useRpc: () => ({ call: async () => ({}) }),
+        experimental_useAppPanel: () => ({}),
+        experimental_useRpcQuery: ({ method }: { method: string }) => ({ data: answers[method] }),
+        experimental_useSidebarThreads: () => ({ sections: [{ id: "sec_a", name: "Alpha" }] }),
+      },
+    };
+  });
+  afterAll(() => {
+    host.__bbPluginRuntime = before;
+  });
+
+  /** Three routines never turned on: all rules, only the outcome rule, none. */
+  async function rules() {
+    const { rt } = await setup();
+    await seed(rt);
+    const routines = rt.store.require("s").routines.routines;
+    for (const r of routines) Object.assign(r, { paused: "user", approvedAt: null });
+    const [all, outcomes] = routines as [Routine, Routine, Routine];
+    all.sendSections = [{ section: "sec_a", mayOpen: true }, { section: "sec_b" }];
+    all.requireEventOutcomes = true;
+    outcomes.requireEventOutcomes = true;
+    return rt;
+  }
+
+  test("the list, every agent's list and the approval list carry them past the contract; other rows gain no field", async () => {
+    const rt = await rules();
+    const list = rpcContract["routines.list"].output.parse(await routinesView(rt, "s", NOW));
+    const every = rpcContract["routines.all"].output.parse(await allRoutines(rt, NOW));
+    const pending = rpcContract["routines.pending"].output.parse({ items: pendingApprovals(rt) });
+    for (const rows of [list.routines, every.groups[0]?.routines ?? [], pending.items]) {
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toMatchObject({
+        sendSections: [{ section: "sec_a", mayOpen: true }, { section: "sec_b" }],
+        requireEventOutcomes: true,
+      });
+      expect(rows[1]).toMatchObject({ requireEventOutcomes: true });
+      expect(rows[1]).not.toHaveProperty("sendSections");
+      expect(rows[2]).not.toHaveProperty("sendSections");
+      expect(rows[2]).not.toHaveProperty("requireEventOutcomes");
+    }
+    expect(Object.keys(pending.items[2] ?? {}).sort()).toEqual(
+      ["agent", "frequent", "id", "label", "slug", "title"].sort(),
+    );
+  });
+
+  test("a row, the approval block and an archived agent's row show each rule in words; a routine without rules shows none", async () => {
+    const { PendingRoutines, RoutineRow } = await import("../ui/RoutinesPart.tsx");
+    const { AllRoutines } = await import("../ui/AllRoutines.tsx");
+    const rt = await rules();
+    const every = await allRoutines(rt, NOW);
+    const group = every.groups[0];
+    if (!group) throw new Error("expected a group");
+    const WRITE = "May write into threads of: Alpha, sec_b";
+    const OPEN = "May open new threads in: Alpha";
+    const OUTCOME = "Every message of a batch needs a recorded outcome";
+    const shown = (html: string) => [WRITE, OPEN, OUTCOME].map((x) => html.split(x).length - 1);
+    const opens = (html: string) => html.split("May open new threads in").length - 1;
+
+    const row = (i: number) =>
+      renderToStaticMarkup(
+        React.createElement(RoutineRow, {
+          slug: "s",
+          r: group.routines[i] as (typeof group.routines)[number],
+          zone: TZ,
+        }),
+      );
+    expect(shown(row(0))).toEqual([1, 1, 1]);
+    expect(opens(row(0))).toBe(1);
+    expect(shown(row(1))).toEqual([0, 0, 1]);
+    expect(shown(row(2))).toEqual([0, 0, 0]);
+    // The rules are the only difference they make to a row.
+    const { sendSections: _s, requireEventOutcomes: _o, ...bare } = group.routines[0] ?? {};
+    const without = renderToStaticMarkup(
+      React.createElement(RoutineRow, { slug: "s", r: bare as never, zone: TZ }),
+    );
+    expect(row(0).replace(/<span class="block[^"]*">[^<]*<\/span>/g, "")).toBe(without);
+
+    answers = { "routines.pending": { items: pendingApprovals(rt) } };
+    const block = renderToStaticMarkup(React.createElement(PendingRoutines));
+    expect(block).toContain("Turn on selected (3)");
+    expect(shown(block)).toEqual([1, 1, 2]);
+
+    for (const archived of [false, true]) {
+      answers = { "routines.all": { ...every, groups: [{ ...group, archived }] } };
+      expect(shown(renderToStaticMarkup(React.createElement(AllRoutines)))).toEqual([1, 1, 2]);
+    }
   });
 });
 

@@ -7,7 +7,7 @@ import { useState } from "react";
 import { rpcContract } from "../contract.ts";
 import type { RoutineView as View } from "../lib/routines-view.ts";
 import { Avatar } from "./Avatar.tsx";
-import { CaseThreadsLine, RoutineRow, RoutinesInSettings } from "./RoutinesPart.tsx";
+import { CaseThreadsLine, RoutineRow, RoutinesInSettings, SendRules } from "./RoutinesPart.tsx";
 import { errorText } from "./shared.ts";
 
 type Filter = "all" | "waiting" | "active" | "paused" | "orphan";
@@ -188,6 +188,7 @@ export function AllRoutines({
                       <p className="break-words text-sm font-medium">{r.title}</p>
                       <p className="break-words text-xs text-muted-foreground">{r.trigger}</p>
                       {r.caseThreads ? <CaseThreadsLine /> : null}
+                      <SendRules r={r} />
                       <div className="mt-2 flex flex-wrap gap-2">
                         <select
                           className={`${action} max-w-full bg-transparent`}

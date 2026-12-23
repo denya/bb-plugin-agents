@@ -256,6 +256,14 @@ export function scheduleOf(
   }
 }
 
+/** AGT-606: the routine's send rules, only those that are set. */
+function sendRulesOf(r: Routine): Pick<RoutineView, "sendSections" | "requireEventOutcomes"> {
+  return {
+    ...(r.sendSections?.length ? { sendSections: r.sendSections } : {}),
+    ...(r.requireEventOutcomes ? { requireEventOutcomes: true } : {}),
+  };
+}
+
 /** routines.list: everything the Routines screen shows. */
 export async function routinesView(
   rt: Runtime,
@@ -320,8 +328,7 @@ export async function routinesView(
         brief: r.action.brief.slice(0, 4000),
         probe: probeLine(rt, slug, r.id, now),
         caseThreads: !!r.action.caseThreads,
-        ...(r.sendSections?.length ? { sendSections: r.sendSections } : {}),
-        ...(r.requireEventOutcomes ? { requireEventOutcomes: true as const } : {}),
+        ...sendRulesOf(r),
         probeInfo: probeView(rt, slug, r.id, now),
         schedule: scheduleOf(r.trigger, zone, title),
       };
@@ -510,6 +517,9 @@ export interface PendingRoutine {
   label: string;
   /** Runs more often than once an hour. */
   frequent: boolean;
+  /** AGT-606: as in RoutineView; the click approves them, so the block shows them. */
+  sendSections?: NonNullable<Routine["sendSections"]>;
+  requireEventOutcomes?: true;
 }
 
 /**
@@ -531,6 +541,7 @@ export function pendingApprovals(rt: Runtime, only?: string): PendingRoutine[] {
           title: r.title,
           label: r.label,
           frequent: minGapMinutes(r.trigger, Date.now()) < 60,
+          ...sendRulesOf(r),
         });
   }
   return out;
@@ -633,7 +644,7 @@ export async function moveRoutine(
     const list = rt.store.require(from).routines.routines;
     const i = list.findIndex((x) => x.id === id);
     if (i < 0) return null;
-    // AGT-606: Turn on would approve sections that neither the list nor the approval shows.
+    // AGT-606: the right to send into sections stays with the agent whose chat the owner gave it in.
     const found = list[i];
     if (found && usesThreadSend(found)) return "sends" as const;
     const [taken] = list.splice(i, 1);

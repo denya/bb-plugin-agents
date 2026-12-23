@@ -60,7 +60,15 @@ const routineRun = z.object({
   outcome: z.string(),
   anchor: z.string().nullable(),
 });
+/** AGT-606: what the owner lets a routine's runs send, and the outcome rule; absent when not set. */
+const sendRules = {
+  sendSections: z
+    .array(z.object({ section: z.string(), mayOpen: z.literal(true).optional() }))
+    .optional(),
+  requireEventOutcomes: z.literal(true).optional(),
+};
 const routineView = z.object({
+  ...sendRules,
   id: z.string(),
   title: z.string(),
   label: z.string(),
@@ -527,6 +535,7 @@ export const rpcContract = defineRpcContract({
           title: z.string(),
           label: z.string(),
           frequent: z.boolean(),
+          ...sendRules,
         }),
       ),
     }),
