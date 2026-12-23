@@ -14,7 +14,9 @@ import { boundAgent } from "./bindings.ts";
 import { readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { outsideThreadCircle } from "./circles.ts";
 import { sha256 } from "./ids.ts";
+import { workerModelOf } from "./ops.ts";
 import { pauseReason } from "./pause.ts";
+import { spawnModeFor } from "./permission.ts";
 import { classifierModeOf } from "./probeClassify.ts";
 import {
   approvedRunEvents,
@@ -47,13 +49,28 @@ import {
   type Expected,
   hasSends,
   look,
+  markLine,
   SEND_WAIT_MAX,
   type SendProof,
   type SendRow,
   type SendState,
 } from "./sendStore.ts";
+import type { TextItem } from "./stateblock.ts";
 import { StoreClosedError } from "./store.ts";
+import { askLine } from "./threadMessage.ts";
 import type { Routine, Task } from "./types.ts";
+import {
+  closeUnbegun,
+  holdsRevision,
+  openRevision,
+  restoreWork,
+  revisionInput,
+  sendToWorkThread,
+  syncWorkMode,
+  type WorkRef,
+  workAt,
+  workBusy,
+} from "./workSend.ts";
 
 type Thread = Awaited<ReturnType<Sdk["threads"]["get"]>>;
 
@@ -78,8 +95,10 @@ export const SEND_LIMITS = {
   notice: 7 * DAY,
 };
 const TURN = "Another message to this thread goes first.";
+const OPEN_TITLE_MAX = 200;
+/** What BB keeps on a thread that a send opened. */
+const OPEN_ROLE = "send-open";
 
-const markLine = (mark: string) => `<send-attempt>${mark}</send-attempt>`;
 const MARK = /<send-attempt>([^<]*)<\/send-attempt>/g;
 const textOf = (content: unknown): string =>
   Array.isArray(content)
@@ -95,19 +114,53 @@ const payloadOf = (text: string) =>
 
 // ----- who may send where ---------------------------------------------------------
 
-function targetProblem(rt: Runtime, slug: string, r: Routine, t: Thread): string | null {
-  const why = whyNotSendable(t, internalThreadIds(rt));
+/** Where a send goes: a thread as BB shows it, one it opens in a section, or a work's thread. */
+interface Aim {
+  /** Null: BB has none. */
+  thread: Thread | null;
+  /** The section to open in, while the thread is not known. */
+  opening?: string | undefined;
+  /** The work it was addressed to. */
+  work?: WorkRef | null;
+}
+const aimOf = (s: SendRow, thread: Thread | null): Aim => ({
+  thread,
+  ...(s.thread ? {} : { opening: s.section ?? "" }),
+  work: s.work_slug && s.work_ref ? { slug: s.work_slug, ref: s.work_ref } : null,
+});
+
+/** The work a send was addressed to, as it is now. */
+const workTask = (rt: Runtime, s: SendRow): Task | undefined =>
+  s.work_slug && s.work_ref && rt.store.get(s.work_slug)
+    ? rt.store.task(s.work_slug, s.work_ref)
+    : undefined;
+
+function targetProblem(
+  rt: Runtime,
+  slug: string,
+  r: Routine,
+  t: Thread,
+  opened: boolean,
+  meant: WorkRef | null,
+): string | null {
+  const work = workAt(rt, t.id);
+  if (meant && (work?.slug !== meant.slug || work.ref !== meant.ref))
+    return "That thread is no longer the thread of that work, or the work is over.";
+  const why = whyNotSendable(t, work ? new Set() : internalThreadIds(rt));
   if (why) return why;
-  if (t.parentThreadId) return "That thread is a child of another thread.";
-  if (t.originPluginId && t.originPluginId !== "session-history")
-    return "That thread belongs to a plugin, not to the user.";
-  for (const s of rt.store.slugs())
-    for (const task of rt.store.get(s)?.tasks.tasks ?? [])
-      if (task.matter?.prev?.includes(t.id) || task.attempts?.some((a) => a.threadId === t.id))
-        return "That thread is an earlier thread of an agent's work.";
+  if (!work) {
+    if (t.parentThreadId) return "That thread is a child of another thread.";
+    if (!opened && t.originPluginId && t.originPluginId !== "session-history")
+      return "That thread belongs to a plugin, not to the user.";
+    for (const s of rt.store.slugs())
+      for (const task of rt.store.get(s)?.tasks.tasks ?? [])
+        if (task.matter?.prev?.includes(t.id) || task.attempts?.some((a) => a.threadId === t.id))
+          return "That thread is an earlier thread of an agent's work.";
+  }
   if (outsideThreadCircle(rt, slug, t.id)) return "That thread is outside this agent's circle.";
   const owner = boundAgent(rt, t.id);
-  if (owner && owner !== slug) return "That thread belongs to another agent.";
+  if (owner && owner !== slug && owner !== work?.slug)
+    return "That thread belongs to another agent.";
   return outsideSendRules(r, t);
 }
 
@@ -118,9 +171,10 @@ function targetProblem(rt: Runtime, slug: string, r: Routine, t: Thread): string
  */
 function rightsProblem(
   rt: Runtime,
+  db: DeliveryDb,
   slug: string,
   proof: SendProof,
-  t: Thread | null | "none",
+  aim: Aim | "none",
 ): string | null {
   const rec = rt.store.get(slug);
   if (!rec || rec.agent.archivedAt) return "the agent is gone";
@@ -142,8 +196,17 @@ function rightsProblem(
     if (probeScopeHash(p) !== proof.probe.scope || p.trigger.rev !== proof.probe.triggerRev)
       return "the routine's probe was edited";
   }
-  if (t === "none") return null;
-  return t ? targetProblem(rt, slug, r, t) : "That thread does not exist.";
+  if (aim === "none") return null;
+  const t = aim.thread;
+  if (aim.opening !== undefined) {
+    if (r.threadSendTargets?.length) return "a routine with a list of threads opens none";
+    if (!r.sendSections?.some((x) => x.section === aim.opening && x.mayOpen))
+      return "the routine may not open threads in that section";
+    if (!t) return null;
+  }
+  if (!t) return "That thread does not exist.";
+  const opened = aim.opening !== undefined || db.isOpened(t.id);
+  return targetProblem(rt, slug, r, t, opened, aim.work ?? null);
 }
 
 /** The thread now; null when it is gone, undefined when BB did not say. */
@@ -157,7 +220,8 @@ const threadNow = (rt: Runtime, threadId: string): Promise<Thread | null | undef
 export interface SendView {
   id: string;
   key: string;
-  thread: string;
+  /** Null until the thread it opens is known. */
+  thread: string | null;
   attempts: number;
   state: SendState;
   reason?: string;
@@ -187,8 +251,30 @@ function runOf(rt: Runtime, threadId: string | undefined) {
 export async function submitSend(
   rt: Runtime,
   threadId: string | undefined,
-  a: { key: string; file: string; to: string; events: readonly string[] },
+  a: {
+    key: string;
+    file: string;
+    events: readonly string[];
+    /** One of the two: a thread, or the key, section and title of one to open. */
+    to?: string | undefined;
+    open?: string | undefined;
+    section?: string | undefined;
+    title?: string | undefined;
+  },
 ): Promise<SendView> {
+  const openKey = a.open?.trim() || null;
+  const title = a.title?.trim() ?? "";
+  const section = a.section?.trim() ?? "";
+  if (
+    a.open === undefined
+      ? !a.to?.trim() || a.section !== undefined || a.title !== undefined
+      : !openKey || !section || !title || a.to !== undefined
+  )
+    throw refuse("Give either --to, or --open with --section and --title.", "usage");
+  if (openKey && !/^\S{1,200}$/.test(openKey))
+    throw refuse("Give an open key of 1 to 200 characters without spaces.", "usage");
+  if (title.length > OPEN_TITLE_MAX)
+    throw refuse(`Give a title of at most ${OPEN_TITLE_MAX} characters.`, "usage");
   const who = runOf(rt, threadId);
   const routine = who
     ? rt.store.require(who.slug).routines.routines.find((x) => x.id === who.run.id)
@@ -207,7 +293,12 @@ export async function submitSend(
     throw refuse("The text holds a delivery mark of the plugin: take it out.", "usage");
   await loadProbes(rt, slug);
   const events = [...new Set(a.events.map((e) => e.trim()).filter(Boolean))].sort();
-  const target = await threadNow(rt, a.to);
+  const known = openKey
+    ? hasSends(rt.store.root)
+      ? (look(rt.store.root, (db) => db.opening(slug, openKey))?.thread ?? null)
+      : null
+    : (a.to ?? null);
+  const target = known ? await threadNow(rt, known) : null;
   if (target === undefined) throw refuse("BB did not show that thread. Try again.", "unavailable");
 
   const id = `snd_${randomBytes(6).toString("hex")}`;
@@ -235,18 +326,37 @@ export async function submitSend(
             },
           }
         : {}),
+      ...(openKey
+        ? { open: { project: task.projectId ?? "", environment: task.environmentId ?? "" } }
+        : { to: a.to }),
     };
+    const work = !openKey && target ? workAt(rt, target.id) : null;
+    const opens = openKey && !known;
     const problem =
       task.state === "running"
-        ? rightsProblem(rt, slug, proof, target)
+        ? (rightsProblem(rt, db, slug, proof, {
+            thread: target,
+            work,
+            ...(opens ? { opening: section } : {}),
+          }) ??
+          (opens && !(task.projectId && task.environmentId)
+            ? "the run has no environment to reuse"
+            : null))
         : "the run is no longer running";
     const now = Date.now();
     const hash = sha256(text);
+    const o = openKey ? db.opening(slug, openKey) : null;
+    if (o && (o.section !== section || db.send(o.first_send)?.title !== title))
+      throw refuse(
+        "That open key already names a thread with another section or title.",
+        "open_conflict",
+      );
     const same = db.byKey(slug, key);
     if (
       same &&
       (same.text_hash !== hash ||
-        same.thread !== a.to ||
+        same.open_key !== openKey ||
+        (!openKey && a.to !== same.proof.to && a.to !== same.thread) ||
         JSON.stringify(same.events) !== JSON.stringify(events))
     )
       throw refuse(
@@ -264,8 +374,25 @@ export async function submitSend(
           "event_claimed",
         );
     }
-    if (!same) db.add({ id, slug, key, hash, text, target, events, proof, now });
-    else if (!same.runs.includes(run.run)) db.addRun(same, run.run);
+    if (!same) {
+      db.add({
+        id,
+        slug,
+        key,
+        hash,
+        text,
+        target: openKey
+          ? { id: o?.thread ?? null, sectionId: section, title }
+          : { id: a.to as string, sectionId: target?.sectionId, title: target?.title },
+        openKey,
+        work,
+        events,
+        proof,
+        now,
+      });
+      if (openKey && !o)
+        db.addOpen({ slug, open_key: openKey, section, first_send: id, ticket: randomUUID() }, now);
+    } else if (!same.runs.includes(run.run)) db.addRun(same, run.run);
     for (const event of events)
       db.claimEvent({
         slug,
@@ -335,7 +462,7 @@ export async function recordNone(
       sender: threadId,
       scope: routine.scopeHash,
     };
-    const problem = rightsProblem(rt, slug, proof, "none");
+    const problem = rightsProblem(rt, db, slug, proof, "none");
     if (problem) throw forbidden(`Not recorded: ${problem}`);
     const had = events.map((event) => ({ event, was: db.disposition(slug, routine.id, event) }));
     const taken = had.filter((x) => x.was && (x.was.kind !== "none" || x.was.reason !== reason));
@@ -383,6 +510,18 @@ export async function eventOutcomesProblem(
 }
 
 // ----- one line per thread -----------------------------------------------------------
+
+/** The name of the line a send stands in: its thread, or the opening of one. */
+const lineOf = (s: SendRow) => s.thread ?? `open ${s.slug} ${s.open_key}`;
+interface Opening {
+  slug: string;
+  key: string;
+}
+/** Neither a slug nor a key holds a space, and no thread id does. */
+function openingOf(line: string): Opening | null {
+  const [word, slug, key] = line.split(" ");
+  return word === "open" && slug && key ? { slug, key } : null;
+}
 
 interface Lines {
   tail: Map<string, Promise<unknown>>;
@@ -517,9 +656,12 @@ async function settle(rt: Runtime, thread: string): Promise<void> {
       .filter((a) => !a.result || (a.result === "uncertain" && (a.ended_at ?? 0) > since)),
   );
   if (!of.length) return;
-  const seen = await evidence(rt, thread, of);
+  applyAll(rt, whileMoving(rt, await evidence(rt, thread, of)));
+}
+
+function applyAll(rt: Runtime, seen: readonly Seen[]): void {
   change(rt.store, (db) => {
-    for (const id of new Set(of.map((a) => a.send_id)))
+    for (const id of new Set(seen.map((x) => x.a.send_id)))
       applySeen(
         db,
         id,
@@ -527,6 +669,66 @@ async function settle(rt: Runtime, thread: string): Promise<void> {
         Date.now(),
       );
   });
+}
+
+/**
+ * A piece of work goes on by itself after a limit or an error, maybe in a new thread: that its
+ * old thread lacks the message then proves nothing.
+ */
+const whileMoving = (rt: Runtime, seen: Seen[]): Seen[] =>
+  look(rt.store.root, (db) =>
+    seen.map((x) => {
+      const s = x.e.kind === "absent" ? db.send(x.a.send_id) : null;
+      const task = s ? workTask(rt, s) : undefined;
+      return s && holdsRevision(task, s.id, s.work_rev) && (task.recovery || !task.threadId)
+        ? { a: x.a, e: { kind: "unreadable" } }
+        : x;
+    }),
+  );
+
+/** Threads that carry the ticket of an opening; undefined when BB could not be read. */
+async function threadsOfTicket(rt: Runtime, ticket: string): Promise<string[] | undefined> {
+  try {
+    return (await rt.ownThreadMetadata())
+      .filter((m) => m.metadata.ticket === ticket)
+      .map((m) => m.threadId);
+  } catch (err) {
+    rt.bb.log.warn(`send ticket search failed: ${errMessage(err)}`);
+    return undefined;
+  }
+}
+
+/**
+ * Looks for the thread of an opening by its ticket and binds it. True only when none can
+ * exist: nothing was tried yet, or BB was read and shows none. In its line.
+ */
+async function settleOpening(rt: Runtime, { slug, key }: Opening): Promise<boolean> {
+  const { o, of } = look(rt.store.root, (db) => ({
+    o: db.opening(slug, key),
+    of: db.openTries(slug, key),
+  }));
+  if (!o || o.thread || !of.length) return !o?.thread;
+  const found = await threadsOfTicket(rt, o.ticket);
+  if (!found?.length) {
+    const kind = found ? "absent" : "unreadable";
+    applyAll(
+      rt,
+      of.map((a) => ({ a, e: { kind } })),
+    );
+    return !!found;
+  }
+  let thread = found[0] as string;
+  // Two carry it only after the owner had it sent again: the one with the message counts.
+  if (found.length > 1)
+    for (const id of found)
+      if ((await evidence(rt, id, of)).some((x) => x.e.kind !== "absent")) {
+        thread = id;
+        break;
+      }
+  change(rt.store, (db) => db.bindOpen(o, thread, Date.now()));
+  // Its sends stand in the thread's own line from here.
+  rt.wakeSends();
+  return false;
 }
 
 // ----- the next message to a thread ------------------------------------------------------
@@ -544,51 +746,64 @@ function nextUp(rt: Runtime, db: DeliveryDb, thread: string): { desk?: string; s
   return send ? { send } : {};
 }
 
+/** Who opens the thread: the send that reserved it, or the next one when that one is over. */
+function nextToOpen(db: DeliveryDb, { slug, key }: Opening, none: boolean): { send?: SendRow } {
+  const o = db.opening(slug, key);
+  const first = o && !o.thread && none ? db.send(o.first_send) : null;
+  if (first?.state === "queued") return { send: first };
+  const next = db.waitingToOpen(slug, key)[0];
+  // One in doubt keeps the place: a second thread must not appear beside its own.
+  return next && (first?.state === "failed" || first?.state === "dropped") ? { send: next } : {};
+}
+
+type Input = TextItem[];
 interface Flight {
   send: SendRow;
   n: number;
-  text: string;
+  input: Input;
   sender: string | null;
+  /** It opens a thread: the call that does. */
+  spawn?: Parameters<Sdk["threads"]["spawn"]>[0];
+  /** It opened a revision of this work: what the work was before, and right after. */
+  work?: WorkRef & { task: Pick<Task, "model" | "reasoning">; before: Task; after: string };
 }
 type Step = { desk: string } | { flight: Flight };
 
-/** Takes the thread for this send and writes the intent down; "again" when things moved. */
-async function claim(rt: Runtime, s: SendRow): Promise<Flight | "again" | null> {
-  const { slug, thread } = s;
-  /** Nothing went out and no attempt is spent. */
-  const wait = (reason: string, ms: number, quotaLooks: number) => {
-    change(rt.store, (db) => {
-      const cur = db.send(s.id);
-      if (cur?.state !== "queued" || cur.queued_at !== s.queued_at) return;
-      db.setState(s.id, "queued", Date.now(), { reason, nextTry: Date.now() + ms });
-      db.setLooks(s.id, quotaLooks);
-    });
-    return null;
-  };
-  const fail = (db: DeliveryDb, reason: string) => {
-    if (db.send(s.id)?.state === "queued") db.setState(s.id, "failed", Date.now(), { reason });
-    return "again" as const;
-  };
-  const changed = (why: string) => `authority changed: ${why}`;
+const changed = (why: string) => `authority changed: ${why}`;
+const NO_ANSWER = "BB did not show the thread.";
 
-  if (rt.store.get(slug)) await loadProbes(rt, slug);
-  const before = await threadNow(rt, thread);
-  if (before === undefined)
-    return wait("BB did not show the thread.", SEND_LIMITS.retry, s.quota_looks);
-  const lost = rightsProblem(rt, slug, s.proof, before);
-  if (lost || !before) return change(rt.store, (db) => fail(db, changed(lost ?? "")));
+/** Two ways a try ends before it began. */
+function outs(rt: Runtime, s: SendRow) {
+  return {
+    /** Nothing went out and no attempt is spent. */
+    wait: (reason: string, ms: number, quotaLooks: number): null => {
+      change(rt.store, (db) => {
+        const cur = db.send(s.id);
+        if (cur?.state !== "queued" || cur.queued_at !== s.queued_at) return;
+        db.setState(s.id, "queued", Date.now(), { reason, nextTry: Date.now() + ms });
+        db.setLooks(s.id, quotaLooks);
+      });
+      return null;
+    },
+    fail: (db: DeliveryDb, reason: string) => {
+      if (db.send(s.id)?.state === "queued") db.setState(s.id, "failed", Date.now(), { reason });
+      return "again" as const;
+    },
+  };
+}
 
-  const options = await rt.sdk.threads
-    .defaultExecutionOptions({ threadId: thread })
-    .catch(() => null);
-  const env = before.environmentId
-    ? await rt.sdk.environments.get({ environmentId: before.environmentId }).catch(() => null)
-    : null;
+/** The limit of the provider: undefined when the message may go, else how the try ended. */
+async function quotaStop(
+  rt: Runtime,
+  s: SendRow,
+  host: string | null,
+  provider: string,
+  model: string | undefined,
+): Promise<"again" | null | undefined> {
+  const { wait, fail } = outs(rt, s);
   // One look at a time: two at once read each other's lock as "unknown".
-  const quota = options?.model
-    ? await inLine(rt, "quota", () =>
-        rt.targetQuota(env?.hostId ?? null, before.providerId, options.model),
-      )
+  const quota = model
+    ? await inLine(rt, "quota", () => rt.targetQuota(host, provider, model))
     : ({ state: "unknown" } as const);
   if (quota.state === "limit") {
     const ms = (quota.until ?? 0) - Date.now();
@@ -606,61 +821,226 @@ async function claim(rt: Runtime, s: SendRow): Promise<Flight | "again" | null> 
       );
     return wait("The provider's quota could not be read.", SEND_LIMITS.quotaRetry, looks);
   }
+  return undefined;
+}
 
-  const sender = await threadNow(rt, s.proof.sender);
-  const intentSeq = await rt.newestSeq(thread);
-  const target = await threadNow(rt, thread);
-  if (intentSeq === null || target === undefined || sender === undefined)
-    return wait("BB did not show the thread.", SEND_LIMITS.retry, 0);
-  const from = sender && !sender.deletedAt ? sender.id : null;
+/** The run's own thread, while BB still has it; undefined when BB did not say. */
+async function senderNow(rt: Runtime, s: SendRow): Promise<string | null | undefined> {
+  const t = await threadNow(rt, s.proof.sender);
+  return t === undefined ? undefined : t && !t.deletedAt ? t.id : null;
+}
 
+/**
+ * Writes the intent down, or says why not. Nothing is awaited from here to the commit: a pause
+ * or an edit is seen now or by the hook.
+ */
+function commitAttempt(
+  rt: Runtime,
+  s: SendRow,
+  a: {
+    aim: Aim;
+    next: (db: DeliveryDb) => SendRow | undefined;
+    intentSeq: number;
+    expect: Omit<Expected, "payload">;
+    input: (text: string, mark: string) => Input;
+    also?: (db: DeliveryDb) => void;
+  },
+): Flight | "again" {
+  const { fail } = outs(rt, s);
   return change(rt.store, (db) => {
     const cur = db.send(s.id);
-    if (cur?.state !== "queued" || cur.queued_at !== s.queued_at) return "again";
-    // Nothing is awaited from here to the commit: a pause or an edit is seen now or by the hook.
-    const why = rightsProblem(rt, slug, cur.proof, target);
+    if (cur?.state !== "queued" || cur.queued_at !== s.queued_at || cur.thread !== s.thread)
+      return "again";
+    const why = rightsProblem(rt, db, cur.slug, cur.proof, a.aim);
     if (why) return fail(db, changed(why));
-    if (nextUp(rt, db, thread).send?.id !== s.id) return "again";
+    if (a.next(db)?.id !== s.id) return "again";
     const n = db.attempts(s.id).length + 1;
     if (n > SEND_LIMITS.attempts) return fail(db, `${SEND_LIMITS.attempts} tries were used up.`);
     const mark = randomUUID();
-    const missing = db.missing(thread, s.id);
+    const missing = cur.thread ? db.missing(cur.thread, s.id) : [];
     const text = [
       ...(missing.length
         ? [`An earlier message to this thread may be missing (send ${missing.join(", ")}).`]
         : []),
       cur.text,
-      "",
-      markLine(mark),
     ].join("\n");
-    const expect: Expected = {
-      sender: from,
-      payload: payloadOf(text),
-      environment: target?.environmentId ?? null,
-      provider: target?.providerId ?? null,
-      model: options?.model ?? null,
-      mode: options?.permissionMode ?? null,
-    };
+    const input = a.input(text, mark);
+    const expect: Expected = { ...a.expect, payload: payloadOf(textOf(input)) };
     const now = Date.now();
-    db.addAttempt({ send: s.id, thread, n, mark, intentSeq, expect, now });
+    a.also?.(db);
+    const { intentSeq } = a;
+    db.addAttempt({ send: s.id, thread: cur.thread, n, mark, intentSeq, expect, now });
     db.setState(s.id, "sending", now);
     db.setLooks(s.id, 0);
-    return { send: cur, n, text, sender: from };
+    return { send: cur, n, input, sender: expect.sender };
   });
+}
+const plainInput = (text: string, mark: string): Input => [
+  { type: "text", text: `${text}\n\n${markLine(mark)}`, mentions: [] },
+];
+
+/** Takes the thread for this send and writes the intent down; "again" when things moved. */
+async function claim(rt: Runtime, s: SendRow, thread: string): Promise<Flight | "again" | null> {
+  const { slug } = s;
+  const { wait, fail } = outs(rt, s);
+  if (rt.store.get(slug)) await loadProbes(rt, slug);
+  if (workTask(rt, s)?.threadId === null)
+    return wait("The work is moving to a new thread.", SEND_LIMITS.retry, s.quota_looks);
+  const before = await threadNow(rt, thread);
+  if (before === undefined) return wait(NO_ANSWER, SEND_LIMITS.retry, s.quota_looks);
+  const lost = look(rt.store.root, (db) => rightsProblem(rt, db, slug, s.proof, aimOf(s, before)));
+  if (lost || !before) return change(rt.store, (db) => fail(db, changed(lost ?? "")));
+
+  const work = workAt(rt, thread);
+  const taskNow = () => (work ? rt.store.task(work.slug, work.ref) : undefined);
+  const early = taskNow();
+  const busy = work && early ? workBusy(rt, work.slug, early, before) : null;
+  if (busy) return wait(busy, SEND_LIMITS.retry, s.quota_looks);
+
+  const options = await rt.sdk.threads
+    .defaultExecutionOptions({ threadId: thread })
+    .catch(() => null);
+  const env = before.environmentId
+    ? await rt.sdk.environments.get({ environmentId: before.environmentId }).catch(() => null)
+    : null;
+  const model = early?.model ?? options?.model;
+  const stop = await quotaStop(rt, s, env?.hostId ?? null, before.providerId, model);
+  if (stop !== undefined) return stop;
+  const sender = await senderNow(rt, s);
+
+  const take = async (task?: Task): Promise<Flight | "again" | null> => {
+    const intentSeq = await rt.newestSeq(thread);
+    const target = await threadNow(rt, thread);
+    if (intentSeq === null || target === undefined || sender === undefined)
+      return wait(NO_ANSWER, SEND_LIMITS.retry, 0);
+    const reason = work && task && target ? workBusy(rt, work.slug, task, target) : null;
+    if (reason) return wait(reason, SEND_LIMITS.retry, 0);
+    return commitAttempt(rt, s, {
+      aim: { ...aimOf(s, target), ...(work ? { work } : {}) },
+      next: (db) => nextUp(rt, db, thread).send,
+      intentSeq,
+      expect: {
+        sender,
+        environment: target?.environmentId ?? null,
+        provider: target?.providerId ?? null,
+        model: model ?? null,
+        mode: options?.permissionMode ?? null,
+      },
+      input:
+        work && task
+          ? (text, mark) => {
+              const name = rt.store.get(slug)?.agent.name ?? slug;
+              return revisionInput(rt, task, text, markLine(mark), askLine(name, s.text));
+            }
+          : plainInput,
+      ...(work && task ? { also: (db) => db.setWork(s.id, work, task.revision + 1) } : {}),
+    });
+  };
+  if (!work) return take();
+  // The owner's queue: the free slot, the attempt and the saved revision are one step for that
+  // agent. The message itself goes out after it, so a slow BB holds nobody's queue.
+  return rt.store.run(work.slug, async () => {
+    const task = taskNow();
+    if (!task || rt.disposed) return null;
+    await syncWorkMode(rt, thread, task);
+    const flight = await take(task);
+    if (!flight || flight === "again") return flight;
+    const old = structuredClone(task);
+    const was = openRevision(task, s.text);
+    task.sentUpdate = { revision: task.revision, send: s.id, was };
+    await rt.store.saveTasks(work.slug);
+    const { model, reasoning } = task;
+    return {
+      ...flight,
+      work: { ...work, task: { model, reasoning }, before: old, after: JSON.stringify(task) },
+    };
+  });
+}
+
+/** The same for a send that opens its thread: everything about it is written before BB hears. */
+async function claimOpening(
+  rt: Runtime,
+  s: SendRow,
+  at: Opening,
+): Promise<Flight | "again" | null> {
+  const { slug } = s;
+  const { wait, fail } = outs(rt, s);
+  const failed = (reason: string) => change(rt.store, (db) => fail(db, reason));
+  const rec = rt.store.get(slug);
+  if (rec) await loadProbes(rt, slug);
+  const lost = look(rt.store.root, (db) => rightsProblem(rt, db, slug, s.proof, aimOf(s, null)));
+  if (lost || !rec) return failed(changed(lost ?? "the agent is gone"));
+  const place = s.proof.open;
+  if (!place?.environment) return failed("The run left no environment to open the thread in.");
+  const env = await rt.sdk.environments
+    .get({ environmentId: place.environment })
+    .catch((err: unknown) => (httpStatus(err) === 404 ? null : undefined));
+  if (env === undefined)
+    return wait("BB did not show the run's environment.", SEND_LIMITS.retry, s.quota_looks);
+  if (env?.status !== "ready") return failed("The run's environment is no longer there.");
+
+  const { providerId, model, reasoningLevel } = workerModelOf(rt, rec.agent);
+  const mode = await spawnModeFor(rt, providerId, model, rt.settings.workerPermissionMode);
+  if ("error" in mode) return failed(mode.error);
+  const stop = await quotaStop(rt, s, env.hostId, providerId, model);
+  if (stop !== undefined) return stop;
+  const sender = await senderNow(rt, s);
+  if (sender === undefined) return wait(NO_ANSWER, SEND_LIMITS.retry, 0);
+
+  const flight = commitAttempt(rt, s, {
+    aim: aimOf(s, null),
+    next: (db) => nextToOpen(db, at, true).send,
+    intentSeq: 0,
+    expect: {
+      sender,
+      environment: place.environment,
+      provider: providerId,
+      model,
+      mode: mode.permissionMode,
+    },
+    input: plainInput,
+    also: (db) => db.takeOpen(at.slug, at.key, s.id),
+  });
+  if (flight === "again") return flight;
+  const o = look(rt.store.root, (db) => db.opening(at.slug, at.key));
+  return {
+    ...flight,
+    spawn: {
+      projectId: place.project,
+      environment: { type: "reuse", environmentId: place.environment },
+      sectionId: s.section,
+      visibility: "visible",
+      title: s.title,
+      providerId,
+      model,
+      ...(reasoningLevel ? { reasoningLevel } : {}),
+      permissionMode: mode.permissionMode,
+      ...(mode.sessionOptions ? { sessionOptions: mode.sessionOptions } : {}),
+      ...(sender ? { senderThreadId: sender } : {}),
+      pluginMetadata: { role: OPEN_ROLE, agent: slug, ticket: o?.ticket ?? "" },
+      input: flight.input,
+    },
+  };
 }
 
 /** The one call that sends. Outside the thread's line: it may take as long as it takes. */
 async function transport(rt: Runtime, f: Flight): Promise<void> {
-  const { id, thread } = f.send;
+  const { id, open_key } = f.send;
+  const to = { threadId: f.send.thread ?? "", sender: f.sender, input: f.input };
   let queueId: string | null = null;
   let refusal: unknown = null;
   try {
-    const res = await sendOnce(rt, {
-      threadId: thread,
-      sender: f.sender,
-      input: [{ type: "text", text: f.text, mentions: [] }],
-    });
-    if (res.delivery === "queued") queueId = res.queuedMessage.id;
+    if (f.spawn) {
+      const { id: thread } = await rt.sdk.threads.spawn(f.spawn);
+      change(rt.store, (db) => {
+        const o = db.opening(f.send.slug, open_key ?? "");
+        if (o) db.bindOpen(o, thread, Date.now());
+      });
+      rt.wakeSends();
+    } else {
+      const res = await (f.work ? sendToWorkThread(rt, f.work.task, to) : sendOnce(rt, to));
+      if (res.delivery === "queued") queueId = res.queuedMessage.id;
+    }
   } catch (err) {
     // Anything but a clear no may have gone out: only the thread's own events tell.
     if (!definiteRefusal(err)) {
@@ -669,6 +1049,28 @@ async function transport(rt: Runtime, f: Flight): Promise<void> {
     }
     refusal = err;
   }
+  if (!f.work) return settleTransport(rt, f, queueId, refusal);
+  const w = f.work;
+  // In the owner's queue: what the refusal says about the send and about the work is one step.
+  await rt.store.run(w.slug, async () => {
+    settleTransport(rt, f, queueId, refusal);
+    const task = rt.store.task(w.slug, w.ref);
+    if (!task || !holdsRevision(task, id, w.before.revision + 1)) return;
+    if (!refusal)
+      await rt.taskEntry(w.slug, task, "started", `${task.ref}:${task.revision}:started`);
+    else {
+      // Nothing went in: the work is as it was, with its earlier permissions, unless something
+      // else has touched it since.
+      if (JSON.stringify(task) === w.after) restoreWork(task, w.before);
+      else if (task.state === "running") closeUnbegun(task, task.sentUpdate.was);
+      await rt.store.saveTasks(w.slug);
+    }
+    rt.signal(w.slug, "task");
+  });
+}
+
+function settleTransport(rt: Runtime, f: Flight, queueId: string | null, refusal: unknown): void {
+  const { id } = f.send;
   change(rt.store, (db) => {
     const a = db.attempts(id).find((x) => x.n === f.n);
     if (!a || a.result !== null) return;
@@ -694,16 +1096,19 @@ async function transport(rt: Runtime, f: Flight): Promise<void> {
 }
 
 /** What to do next in this thread, with everything that is due written down. In its line. */
-async function prepare(rt: Runtime, thread: string, released: Set<string>): Promise<Step | null> {
-  await settle(rt, thread);
+async function prepare(rt: Runtime, line: string, released: Set<string>): Promise<Step | null> {
+  const at = openingOf(line);
+  const none = at ? await settleOpening(rt, at) : false;
+  if (!at) await settle(rt, line);
   while (!rt.disposed) {
     const now = Date.now();
-    const next = change(rt.store, (db) => {
-      for (const s of db.waiting(thread))
+    const next = change(rt.store, (db): ReturnType<typeof nextUp> => {
+      const waiting = () => (at ? db.waitingToOpen(at.slug, at.key) : db.waiting(line));
+      for (const s of waiting())
         if (now - s.queued_at >= SEND_LIMITS.waiting)
           db.setState(s.id, "failed", now, { reason: `waited 24 h: ${s.reason}` });
-      const up = nextUp(rt, db, thread);
-      for (const s of db.waiting(thread))
+      const up = at ? nextToOpen(db, at, none) : nextUp(rt, db, line);
+      for (const s of waiting())
         if (s.id !== up.send?.id && (s.next_try ?? 0) <= now)
           db.setState(s.id, "queued", now, { reason: TURN, nextTry: now + SEND_LIMITS.retry });
       return up;
@@ -716,7 +1121,7 @@ async function prepare(rt: Runtime, thread: string, released: Set<string>): Prom
     const s = next.send;
     // One that only waited for its turn goes as soon as the turn comes.
     if (!s || (s.reason !== TURN && (s.next_try ?? 0) > now)) return null;
-    const flight = await claim(rt, s);
+    const flight = await (at ? claimOpening(rt, s, at) : claim(rt, s, line));
     if (flight !== "again") return flight && { flight };
   }
   return null;
@@ -773,8 +1178,37 @@ async function tell(rt: Runtime): Promise<void> {
       kind: "notice",
       level: "error",
       text: `A routine's message to «${title}» ${what}. ${scrub(s.reason ?? "")} To settle it, in a terminal: \`bb agents thread-send-resolve ${s.slug} ${s.id}\` with ${ways}, and \`--reason\`.`,
-      link: { threadId: s.thread, title },
+      ...(s.thread ? { link: { threadId: s.thread, title } } : {}),
       eventKey: `send:${s.id}:${s.queued_at}:${s.state}`,
+    });
+  }
+}
+
+/**
+ * A send that opened a revision of some work and then ended without a turn, or waits again:
+ * the work goes back to how it had ended and its slot is free. A later revision, and one whose
+ * thread works, is left alone.
+ */
+async function releaseWorks(rt: Runtime): Promise<void> {
+  for (const s of look(rt.store.root, (db) => db.leftWork())) {
+    const slug = s.work_slug;
+    const left = () => {
+      const task = workTask(rt, s);
+      return holdsRevision(task, s.id, s.work_rev) && task.state === "running" ? task : null;
+    };
+    if (!slug || !left()) continue;
+    await rt.store.run(slug, async () => {
+      const id = left()?.threadId;
+      const t = id ? await threadNow(rt, id) : undefined;
+      // Read again: the send may have been taken up once more meanwhile.
+      const state = look(rt.store.root, (db) => db.send(s.id))?.state;
+      const task = left();
+      if (!task || t === undefined || state !== s.state) return;
+      if (t && !["idle", "error"].includes(t.status)) return;
+      closeUnbegun(task, task.sentUpdate.was);
+      await rt.store.saveTasks(slug);
+      rt.signal(slug, "task");
+      await rt.drain(slug);
     });
   }
 }
@@ -813,7 +1247,7 @@ export async function sweepSends(rt: Runtime, only?: string): Promise<void> {
       rt.store.root,
       (db) =>
         new Set([
-          ...db.live(Date.now() - SEND_LIMITS.watch).map((s) => s.thread),
+          ...db.live(Date.now() - SEND_LIMITS.watch).map(lineOf),
           // A desk's message that waited behind a send when the plugin stopped.
           ...db
             .threads()
@@ -832,6 +1266,7 @@ export async function sweepSends(rt: Runtime, only?: string): Promise<void> {
         }),
       ),
     );
+    await logged(() => releaseWorks(rt));
     await logged(() => tell(rt));
   });
 }
@@ -852,14 +1287,25 @@ export async function resolveSend(
   if (threadId) throw forbidden("Only the owner settles a send, from a terminal.");
   const why = maskSecrets(reason.trim());
   if (!why) throw refuse("Give the reason.", "usage");
-  const known = hasSends(rt.store.root) ? look(rt.store.root, (db) => db.send(id)) : null;
-  if (known?.slug !== slug) throw refuse(NOT_FOUND, "not_found");
-  const view = await inLine(rt, known.thread, async () => {
-    const { was, of } = look(rt.store.root, (db) => ({
-      was: db.send(id)?.state,
+  const first = hasSends(rt.store.root) ? look(rt.store.root, (db) => db.send(id)) : null;
+  if (first?.slug !== slug) throw refuse(NOT_FOUND, "not_found");
+  // The thread it opened may be there by now: then that thread is asked.
+  const at = openingOf(lineOf(first));
+  if (at) await inLine(rt, lineOf(first), () => settleOpening(rt, at));
+  const known = at ? (look(rt.store.root, (db) => db.send(id)) ?? first) : first;
+  const view = await inLine(rt, lineOf(known), async () => {
+    const { was, o, of } = look(rt.store.root, (db) => ({
+      was: at ? first.state : db.send(id)?.state,
+      o: known.thread ? null : db.opening(slug, known.open_key ?? ""),
       of: db.attempts(id),
     }));
-    const seen = of.length ? await evidence(rt, known.thread, of) : [];
+    const show = async (): Promise<Seen[]> => {
+      if (known.thread) return whileMoving(rt, await evidence(rt, known.thread, of));
+      const found = o ? await threadsOfTicket(rt, o.ticket) : undefined;
+      const kind = found && !found.length ? "absent" : "unreadable";
+      return of.map((a) => ({ a, e: { kind } }));
+    };
+    const seen = of.length ? await show() : [];
     change(rt.store, (db) => applySeen(db, id, seen, Date.now()));
     return change(rt.store, (db) => {
       const s = db.send(id) as SendRow;
@@ -907,6 +1353,8 @@ export async function resolveSend(
       return viewOf(db, db.send(id) as SendRow);
     });
   });
+  // Given up, or about to go once more: the revision it had opened ends here.
+  await releaseWorks(rt);
   rt.wakeSends();
   return view;
 }
@@ -932,7 +1380,17 @@ function marksOf(rt: Runtime, row: HookRow): string[] {
     found
       .filter((m) => {
         const a = db.attemptOfMark(m[1] as string);
-        return !!a && (text.endsWith(m[0]) || a.expect.sender === row.sender);
+        if (!a) return false;
+        // The work's own recovery carries the mark so that its start counts; it is no copy of
+        // the send, and goes by the rules of any message to that work.
+        if (
+          row.sender === null &&
+          row.origin === rt.bb.pluginId &&
+          db.send(a.send_id)?.work_rev &&
+          payloadOf(row.text) !== a.expect.payload
+        )
+          return false;
+        return text.endsWith(m[0]) || a.expect.sender === row.sender;
       })
       .map((m) => m[1] as string),
   );
@@ -941,9 +1399,19 @@ function marksOf(rt: Runtime, row: HookRow): string[] {
 const LAST_MARK =
   /(?:^|\n)<send-attempt>([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})<\/send-attempt>$/;
 /** The plugin's own message closes with a mark the store does not know: its row is lost. */
-function lostMark(rt: Runtime, row: HookRow & { marks: string[] }): boolean {
+function lostMark(rt: Runtime, row: HookRow): boolean {
   const last = LAST_MARK.exec(row.text.trimEnd())?.[1];
-  return row.origin === rt.bb.pluginId && last !== undefined && !row.marks.includes(last);
+  if (row.origin !== rt.bb.pluginId || last === undefined) return false;
+  return !hasSends(rt.store.root) || !look(rt.store.root, (db) => db.attemptOfMark(last));
+}
+
+/** For a send into work: only the revision it opened, still under way, may take it. */
+function revisionProblem(rt: Runtime, s: SendRow): string | null {
+  if (s.work_rev === null) return null;
+  const task = workTask(rt, s);
+  return holdsRevision(task, s.id, s.work_rev) && ["running", "starting"].includes(task.state)
+    ? null
+    : "the work has moved on";
 }
 
 /** The owner's own words, or BB's notice about another thread. An unknown author is neither. */
@@ -1028,23 +1496,47 @@ async function judge(
     });
     const x = at?.a.expect;
     const run = ctx.requestedExecution;
+    const intent = ctx.environmentIntent?.kind === "environment" ? ctx.environmentIntent : null;
+    const environment =
+      ctx.environment?.id ?? ctx.thread.environmentId ?? intent?.environmentId ?? null;
     const differs = (want: string | null, got: string | null) => want !== null && want !== got;
     if (
       !at ||
       !x ||
       ctx.attempt !== "start-turn" ||
-      ctx.thread.id !== at.s.thread ||
+      (at.s.thread !== null && ctx.thread.id !== at.s.thread) ||
       row.origin !== rt.bb.pluginId ||
       row.sender !== x.sender ||
       payloadOf(row.text) !== x.payload ||
-      differs(x.environment, ctx.environment?.id ?? ctx.thread.environmentId ?? null) ||
+      differs(x.environment, environment) ||
       differs(x.provider, run.providerId) ||
       differs(x.model, run.model) ||
       differs(x.mode, run.permissionMode)
     )
       return stale;
-    if (rt.store.get(at.s.slug)) await loadProbes(rt, at.s.slug);
-    const lost = rightsProblem(rt, at.s.slug, at.s.proof, ctx.thread);
+    const { s } = at;
+    if (rt.store.get(s.slug)) await loadProbes(rt, s.slug);
+    // The thread is new and nobody told us its id yet: BB's own note on it says whose it is.
+    // A read that fails throws, and the message waits.
+    const note = s.thread
+      ? null
+      : await rt.sdk.threads.getPluginMetadata({ threadId: ctx.thread.id });
+    const lost =
+      look(rt.store.root, (db) => rightsProblem(rt, db, s.slug, s.proof, aimOf(s, ctx.thread))) ??
+      revisionProblem(rt, s);
+    if (note) {
+      const mine = change(rt.store, (db) => {
+        const o = db.opening(s.slug, s.open_key ?? "");
+        const now = db.send(s.id);
+        if (!o || !now || !db.holds(now, at.a.n) || now.thread)
+          return now?.thread === ctx.thread.id;
+        if (note.role !== OPEN_ROLE || note.ticket !== o.ticket) return false;
+        // Bound here, before the turn: no other thread can take the place any more.
+        if (!lost) db.bindOpen(o, ctx.thread.id, Date.now());
+        return true;
+      });
+      if (!mine) return stale;
+    }
     if (!lost) continue;
     // This very attempt is stopped here, so it is known not to have started a turn.
     change(rt.store, (db) => {

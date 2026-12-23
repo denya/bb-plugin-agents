@@ -687,6 +687,8 @@ export interface Task {
    * the state before. It holds none of the earlier permissions; its result is internal.
    */
   caseUpdate?: { revision: number; flight: string; was?: "done" | "review" | "failed" };
+  /** AGT-606: the same for a revision that a routine's own send (lib/send.ts) opened. */
+  sentUpdate?: { revision: number; send: string; was?: "done" | "review" | "failed" };
   creditRevision?: number;
   priorWork?: string;
   instructions?: string[];

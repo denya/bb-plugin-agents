@@ -17,68 +17,20 @@ import {
   update,
 } from "./caseJournal.ts";
 import { openProblem } from "./caseSteps.ts";
-import { pauseReason } from "./pause.ts";
-import { syncSessionMode } from "./permission.ts";
 import { denial } from "./quota.ts";
-import { bindRoute } from "./route.ts";
-import { browserHolder, httpStatus, isLive, type Runtime } from "./runtime.ts";
-import { newRevision } from "./taskLife.ts";
-import { askLine, workerText } from "./threadMessage.ts";
+import { bindRoute, definiteRefusal } from "./route.ts";
+import { httpStatus, isLive, type Runtime } from "./runtime.ts";
+import { askLine } from "./threadMessage.ts";
 import { type EventRowLike, reduceTurns } from "./turns.ts";
-import type { Task } from "./types.ts";
-
-/** Why the work cannot take an update now; null when it can. */
-function busy(rt: Runtime, slug: string, task: Task): string | null {
-  if (pauseReason(rt, slug)) return "The agent that does the work is paused.";
-  if (task.state === "needs_you") return "The work waits for the user's answer.";
-  if (!["done", "review", "failed"].includes(task.state)) return "The work is running.";
-  if (task.recovery || task.pendingTell || task.reviewQueue?.length)
-    return "The work has an earlier message to finish.";
-  if (task.chain && !task.chain.pausedAt) return "The work is on a standing order.";
-  if (task.computer && browserHolder(rt.store.require(slug).tasks.tasks, task))
-    return "The agent's browser is busy.";
-  return rt.liveCount(slug) >= rt.maxWorkersFor(slug)
-    ? "All of the agent's worker slots are taken."
-    : null;
-}
-
-/**
- * A new revision for a client's words: nothing the earlier assignment was allowed, asked
- * for or owed carries over, and what it starts counts as begun by someone else's text.
- */
-export function openCaseRevision(task: Task, flight: string, text: string) {
-  const was = task.state === "review" || task.state === "failed" ? task.state : "done";
-  newRevision(task);
-  task.caseUpdate = { revision: task.revision, flight, was };
-  task.authorised = [];
-  task.questionsRouted = 0;
-  task.wake = false;
-  task.handoff = null;
-  task.turn = null;
-  task.tellTurn = null;
-  task.startTainted = true;
-  for (const k of [
-    "authorisedBans",
-    "approvedStep",
-    "blockedAnswered",
-    "exchange",
-    "exchangeReturned",
-    "boardCard",
-    "answer",
-    "reviewInput",
-    "lastTellHash",
-    "lastTellEarlierHashes",
-  ] as const)
-    delete task[k];
-  if (task.lastInstruction && task.lastInstruction !== text)
-    task.instructions = [...(task.instructions ?? []), task.lastInstruction];
-  task.lastInstruction = text;
-  task.lastInstructionAt = new Date().toISOString();
-}
-function restore(task: Task, before: Task) {
-  for (const k of Object.keys(task)) Reflect.deleteProperty(task, k);
-  Object.assign(task, before);
-}
+import {
+  closeUnbegun,
+  openRevision,
+  restoreWork,
+  revisionInput,
+  sendToWorkThread,
+  syncWorkMode,
+  workBusy,
+} from "./workSend.ts";
 
 export async function sendToWork(
   rt: Runtime,
@@ -99,14 +51,10 @@ export async function sendToWork(
   await rt.store.run(slug, async () => {
     const task = rt.store.task(slug, ref);
     if (rt.disposed || !task || task.threadId !== c.root) return;
-    const reason =
-      busy(rt, slug, task) ??
-      (!["idle", "error"].includes(at.t.status) || at.t.queuedMessageCount > 0
-        ? "The work's thread is busy."
-        : null);
+    const reason = workBusy(rt, slug, task, at.t);
     if (reason) return void waits(reason);
     if (!caseAllowed(rt, c, fact, c.root)) return;
-    await syncSessionMode(rt, c.root, task.provider, task.model, rt.settings.workerPermissionMode);
+    await syncWorkMode(rt, c.root, task);
     const cursor = await rt.newestSeq(c.root);
     if (cursor === null) return;
     const flight = update(root, key, token, (s) => {
@@ -136,17 +84,17 @@ export async function sendToWork(
       fact.begun === "elsewhere" ? await rt.store.handoffText(fact.slug, c.history.join("\n")) : "";
     const text = [guidance, proof, fact.text, stepsText(rt, fact)].filter(Boolean).join("\n\n");
     const before = structuredClone(task);
-    openCaseRevision(task, flight.key, text);
+    const was = openRevision(task, text);
+    task.caseUpdate = { revision: task.revision, flight: flight.key, was };
     await rt.store.saveTasks(slug);
     try {
-      const sent = await rt.sdk.threads.send({
+      const sent = await sendToWorkThread(rt, task, {
         threadId: c.root,
-        mode: "queue-if-active",
-        model: task.model,
-        ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-        input: workerText(
+        input: revisionInput(
           rt,
-          `${text}${task.language ? `\n\nResult language: ${task.language}` : ""}\n\n${markOf(flight.key)}`,
+          task,
+          text,
+          markOf(flight.key),
           askLine(rt.store.get(fact.slug)?.agent.name ?? fact.slug, fact.original ?? fact.text),
         ),
       });
@@ -156,11 +104,10 @@ export async function sendToWork(
         if (sent.delivery === "queued") s.flight.queueId = sent.queuedMessage.id;
       });
     } catch (err) {
-      const status = httpStatus(err);
       // Refused outright: nothing went out, the work is as it was. Otherwise it may have
       // gone: the flight stays and its mark in the thread decides.
-      if (status === null || status < 400 || status >= 500 || status === 408) throw err;
-      restore(task, before);
+      if (!definiteRefusal(err)) throw err;
+      restoreWork(task, before);
       await rt.store.saveTasks(slug);
       update(root, key, token, (s) => {
         if (s.flight?.key !== flight.key) return;
@@ -243,8 +190,7 @@ export async function reconcileWork(
     });
   if (last === "rejected") {
     if (own && task.state === "running" && c.work) {
-      task.state = task.caseUpdate.was ?? "done";
-      task.finishedAt = new Date(now).toISOString();
+      closeUnbegun(task, task.caseUpdate.was, now);
       await rt.store.saveTasks(c.work.slug);
     }
     return void update(root, key, token, (s) => {

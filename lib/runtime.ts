@@ -314,6 +314,7 @@ import { agentSnapshot, verifyWorkHandoffs, workerPlanHost } from "./workBrief.t
 import { flushInbox, workerBusy } from "./workerInbox.ts";
 import { resolveDeskModel } from "./workerModel.ts";
 import { rememberRevealed } from "./workerVisibility.ts";
+import { followSends, sendMark } from "./workSend.ts";
 
 /**
  * AGT-P0 (02.12, owner): the user's own words quoted by the plugin in another
@@ -6745,7 +6746,7 @@ export class Runtime {
       task.brief,
       ...(task.instructions ?? []).map((line) => `Earlier clarification (in order): ${line}`),
       ...(task.lastInstruction ? [`The latest instruction there: ${task.lastInstruction}`] : []),
-      `${task.priorWork}${caseMark(this, task)}`,
+      `${task.priorWork}${caseMark(this, task)}${sendMark(this, task)}`,
     ].join("\n");
   }
 
@@ -8373,6 +8374,12 @@ export class Runtime {
     await attachCase(this, slug, task).catch((err) =>
       this.bb.log.warn(`case thread ${threadId}: ${errMessage(err)}`),
     );
+    // AGT-606: so do routines' own sends to it.
+    try {
+      followSends(this, slug, task);
+    } catch (err) {
+      this.bb.log.warn(`sends to ${task.ref}: ${errMessage(err)}`);
+    }
     await this.store.saveTasks(slug);
     if (task.state === "running") await this.confirmReplacement(slug, task);
     // AGT-577: its start was in doubt when the request it was for was taken back.
@@ -8456,6 +8463,8 @@ export class Runtime {
       this.onRoutedThread(thread.id, "events");
       return;
     }
+    // AGT-606: its start may be the receipt of a routine's own send into this work.
+    if (info.role === "worker") void sweepSends(this, thread.id);
     this.queue(info.slug, async () => {
       if (info.role === "front-desk") {
         if (this.store.require(info.slug).agent.frontDesk.threadId !== thread.id) return;

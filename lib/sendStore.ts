@@ -22,6 +22,10 @@ export interface SendProof {
   sender: string;
   scope: string;
   probe?: { scope: string; triggerRev: number; approvalKey: string; events: string[] };
+  /** The thread the run named; the work's own may be another one by now. */
+  to?: string;
+  /** Where a thread is opened: the run's own project and environment. */
+  open?: { project: string; environment: string };
 }
 
 export interface SendRow {
@@ -30,7 +34,10 @@ export interface SendRow {
   key: string;
   text_hash: string;
   text: string;
-  thread: string;
+  /** Null until the thread this send opens is known. */
+  thread: string | null;
+  open_key: string | null;
+  section: string | null;
   title: string;
   events: string[];
   proof: SendProof;
@@ -44,7 +51,23 @@ export interface SendRow {
   /** When it last joined the line of its thread: at admission, or when the owner resent it. */
   queued_at: number;
   updated_at: number;
+  /** The agent's work whose thread this is, and the revision the last attempt opened in it. */
+  work_slug: string | null;
+  work_ref: string | null;
+  work_rev: number | null;
 }
+
+/** One thread to open per agent and key: its first send opens it, later ones go into it. */
+export interface OpenRow {
+  slug: string;
+  open_key: string;
+  section: string;
+  first_send: string;
+  ticket: string;
+  thread: string | null;
+}
+
+export const markLine = (mark: string) => `<send-attempt>${mark}</send-attempt>`;
 
 /** What the dispatch hook must see again; null values were unknown when it was sent. */
 export interface Expected {
@@ -220,8 +243,115 @@ export class DeliveryDb {
   }
   /** The attempt is open, and its thread is held for it. */
   holds(send: SendRow, n: number): boolean {
+    if (send.state !== "sending") return false;
+    // Not known yet: the reservation of its opening is what it holds.
+    if (!send.thread) return this.opening(send.slug, send.open_key ?? "")?.first_send === send.id;
     const at = this.holder(send.thread);
-    return send.state === "sending" && at?.send_id === send.id && at.attempt === n;
+    return at?.send_id === send.id && at.attempt === n;
+  }
+
+  // ----- threads that sends open -----
+
+  opening(slug: string, key: string): OpenRow | null {
+    const r = this.all("SELECT * FROM opens WHERE slug=? AND open_key=?", slug, key)[0];
+    return r ? (r as unknown as OpenRow) : null;
+  }
+  isOpened(thread: string): boolean {
+    return this.all("SELECT 1 FROM opens WHERE thread=?", thread).length > 0;
+  }
+  addOpen(o: Omit<OpenRow, "thread">, now: number): void {
+    this.run(
+      `INSERT INTO opens (slug, open_key, section, first_send, ticket, thread, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      o.slug,
+      o.open_key,
+      o.section,
+      o.first_send,
+      o.ticket,
+      now,
+    );
+  }
+  /** Another send opens the thread: the one before it ended and left none. */
+  takeOpen(slug: string, key: string, send: string): void {
+    this.run("UPDATE opens SET first_send=? WHERE slug=? AND open_key=?", send, slug, key);
+  }
+  waitingToOpen(slug: string, key: string): SendRow[] {
+    return this.sends(
+      "slug=? AND open_key=? AND thread IS NULL AND state='queued' ORDER BY queued_at, rowid",
+      slug,
+      key,
+    );
+  }
+  /** Every try to open this thread, whichever send made it. */
+  openTries(slug: string, key: string): AttemptRow[] {
+    return this.all(
+      `SELECT a.* FROM attempts a JOIN sends s ON s.id=a.send_id
+       WHERE s.slug=? AND s.open_key=? AND a.kind='spawn' ORDER BY a.started_at, a.n`,
+      slug,
+      key,
+    ).map(attemptOf);
+  }
+  /** The thread is known: once, for good. Its first send, if it is still open, holds it. */
+  bindOpen(o: OpenRow, thread: string, now: number): void {
+    if (this.opening(o.slug, o.open_key)?.thread !== null) return;
+    this.run("UPDATE opens SET thread=? WHERE slug=? AND open_key=?", thread, o.slug, o.open_key);
+    this.run(
+      "UPDATE sends SET thread=? WHERE slug=? AND open_key=? AND thread IS NULL",
+      thread,
+      o.slug,
+      o.open_key,
+    );
+    this.run(
+      `INSERT OR IGNORE INTO dest (thread, send_id, attempt, at)
+       SELECT ?, a.send_id, a.n, ? FROM attempts a JOIN sends s ON s.id=a.send_id
+       WHERE s.slug=? AND s.open_key=? AND a.result IS NULL`,
+      thread,
+      now,
+      o.slug,
+      o.open_key,
+    );
+  }
+
+  // ----- threads of agents' work -----
+
+  /** The attempt that is about to go opens this revision. */
+  setWork(id: string, w: { slug: string; ref: string }, rev: number): void {
+    this.run(
+      "UPDATE sends SET work_slug=?, work_ref=?, work_rev=? WHERE id=?",
+      w.slug,
+      w.ref,
+      rev,
+      id,
+    );
+  }
+  /** Sends that opened a revision and then ended, or wait again, without an open attempt. */
+  leftWork(): SendRow[] {
+    return this.sends("work_rev IS NOT NULL AND state IN ('queued','failed','dropped')");
+  }
+  openMark(send: string): string | null {
+    const r = this.all("SELECT mark FROM attempts WHERE send_id=? AND result IS NULL", send)[0];
+    return r ? String(r.mark) : null;
+  }
+  /** The work's thread was replaced: waiting sends, and the one that opened `rev`, go along. */
+  moveWork(slug: string, ref: string, rev: number, thread: string): void {
+    const rows = this.sends(
+      `work_slug=? AND work_ref=? AND thread<>?
+       AND (state='queued' OR (state IN ('sending','uncertain') AND work_rev=?))`,
+      slug,
+      ref,
+      thread,
+      rev,
+    );
+    for (const s of rows) {
+      this.run("UPDATE sends SET thread=? WHERE id=?", thread, s.id);
+      this.run("UPDATE OR IGNORE dest SET thread=? WHERE send_id=?", thread, s.id);
+      // The new thread's events are counted from its own start.
+      this.run(
+        "UPDATE attempts SET intent_seq=0 WHERE send_id=? AND n=(SELECT max(n) FROM attempts WHERE send_id=?)",
+        s.id,
+        s.id,
+      );
+    }
   }
 
   /** A new send, first in state `queued`; `target` is the thread as BB showed it. */
@@ -231,23 +361,30 @@ export class DeliveryDb {
     key: string;
     hash: string;
     text: string;
-    target: { id: string; title?: string | null; sectionId?: string | null } | null;
+    target: { id: string | null; title?: string | null; sectionId?: string | null };
+    openKey: string | null;
+    work: { slug: string; ref: string } | null;
     events: string[];
     proof: SendProof;
     now: number;
   }): void {
     this.run(
-      `INSERT INTO sends (id, slug, key, text_hash, text, target_kind, thread, section, title,
+      `INSERT INTO sends (id, slug, key, text_hash, text, target_kind, thread, open_key,
+         work_slug, work_ref, section, title,
          events, proof, runs, state, reason, next_try, created_at, queued_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'thread', ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
       s.id,
       s.slug,
       s.key,
       s.hash,
       s.text,
-      s.target?.id ?? null,
-      s.target?.sectionId ?? null,
-      s.target?.title ?? "",
+      s.openKey ? "open" : "thread",
+      s.target.id,
+      s.openKey,
+      s.work?.slug ?? null,
+      s.work?.ref ?? null,
+      s.target.sectionId ?? null,
+      s.target.title ?? "",
       JSON.stringify(s.events),
       JSON.stringify(s.proof),
       JSON.stringify([s.proof.run]),
@@ -281,10 +418,10 @@ export class DeliveryDb {
       o.now,
     );
   }
-  /** The intent of one attempt, and its hold on the thread. */
+  /** The intent of one attempt, and its hold on the thread; null when it opens one. */
   addAttempt(a: {
     send: string;
-    thread: string;
+    thread: string | null;
     n: number;
     mark: string;
     intentSeq: number;
@@ -293,14 +430,16 @@ export class DeliveryDb {
   }): void {
     this.run(
       `INSERT INTO attempts (send_id, n, mark, kind, intent_seq, started_at, expect)
-       VALUES (?, ?, ?, 'thread', ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       a.send,
       a.n,
       a.mark,
+      a.thread ? "thread" : "spawn",
       a.intentSeq,
       a.now,
       JSON.stringify(a.expect),
     );
+    if (!a.thread) return;
     this.run(
       "INSERT INTO dest (thread, send_id, attempt, at) VALUES (?, ?, ?, ?)",
       a.thread,

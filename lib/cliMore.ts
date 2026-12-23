@@ -2833,7 +2833,17 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: {
         key: { type: "string", required: true, description: "Your name for this message" },
         file: { type: "string", required: true, description: "Absolute path of the text" },
-        to: { type: "string", required: true, description: "Thread id" },
+        to: {
+          type: "string",
+          description: "Thread id: the user's own, or that of an agent's work",
+        },
+        open: {
+          type: "string",
+          description:
+            "Instead of --to: your name for a thread to open; the same name later goes into the same thread",
+        },
+        section: { type: "string", description: "With --open: the section id" },
+        title: { type: "string", description: "With --open: the title of the thread" },
         event: {
           type: "string",
           repeatable: true,
@@ -2848,6 +2858,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             key: options.key,
             file: options.file,
             to: options.to,
+            open: options.open,
+            section: options.section,
+            title: options.title,
             events: options.event ?? [],
           }),
         ),

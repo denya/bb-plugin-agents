@@ -33,6 +33,7 @@ export function internalWork(task: Task, record?: AgentRecord): boolean {
   if (!record) return false;
   // AGT-563: a client's update another agent's routine handed over, not the user's request.
   if (task.caseUpdate && task.caseUpdate.revision === task.revision) return true;
+  if (task.sentUpdate?.revision === task.revision) return true;
   const root = taskRoot(record, task);
   return record.exchanges.items.some((i) => reportId(i) === root && !i.forTask && i.wake);
 }
