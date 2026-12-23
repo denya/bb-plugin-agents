@@ -1,4 +1,4 @@
-import type { MetricLine } from "./metrics.ts";
+import { type MetricLine, turnRepeats } from "./metrics.ts";
 import type { TurnUsage } from "./tokenUsage.ts";
 
 const origins = ["user", "agent", "routine", "other"] as const;
@@ -11,6 +11,8 @@ interface TokenGroup extends TurnUsage {
   id: string | null;
   runs: number;
   measured: number;
+  /** Lines known to miss a part of their turn's tokens. */
+  partial: number;
   byOrigin: Record<Origin, number>;
   cost: Record<string, number>;
 }
@@ -25,6 +27,7 @@ export function tokenStats(
   const groups = new Map<string | null, TokenGroup>();
   const since = now - days * 86_400_000;
   let broken = 0;
+  const repeats = turnRepeats(lines);
   for (const raw of lines.split("\n")) {
     if (!raw.trim()) continue;
     let line: MetricLine | null;
@@ -40,7 +43,7 @@ export function tokenStats(
     )
       continue;
     const at = Date.parse(line.at);
-    if (!Number.isFinite(at) || at < since || at > now) continue;
+    if (!Number.isFinite(at) || at < since || at > now || repeats(line)) continue;
     const id =
       by === "model"
         ? line.provider && line.model && `${line.provider}/${line.model}`
@@ -54,6 +57,7 @@ export function tokenStats(
       id: key,
       runs: 0,
       measured: 0,
+      partial: 0,
       cacheRead: 0,
       cacheWrite: 0,
       input: 0,
@@ -62,9 +66,11 @@ export function tokenStats(
       cost: {},
     };
     groups.set(key, group);
-    group.runs += 1;
+    const turns = line.turns ?? 1;
+    group.runs += turns;
     if ("input" in line && Number.isFinite(line.input)) {
-      group.measured += 1;
+      group.measured += turns;
+      if (line.partial) group.partial += 1;
       const origin = line.kind === "check-turn" ? null : line.origin;
       const bucket =
         origin === "user" || origin === "agent" || origin === "routine" ? origin : "other";
@@ -117,7 +123,7 @@ export function tokenStatsText(stats: ReturnType<typeof tokenStats>): string {
   for (const row of stats.rows) {
     const shares = row.shares;
     lines.push(
-      `${row.name}: ${row.total} tokens (input ${row.input}, output ${row.output}, cache write ${row.cacheWrite}); cache read ${row.cacheRead}; measured ${row.measured} of ${row.runs} runs`,
+      `${row.name}: ${row.total} tokens (input ${row.input}, output ${row.output}, cache write ${row.cacheWrite}); cache read ${row.cacheRead}; measured ${row.measured} of ${row.runs} runs${row.partial ? `; ${row.partial} lines partial` : ""}`,
       shares
         ? origins.map((origin) => `${origin} ${shares[origin]}%`).join(" · ")
         : "Insufficient data.",

@@ -67,8 +67,8 @@ export interface FrontDesk {
   baselineTokens: number | null;
   turnsSinceReset: number;
   eventCursor: number;
-  /** AGT-631: its token counter at the cursor and after each turn read past it. */
-  tokenMarks?: TokenMark[];
+  /** AGT-631: how far its tokens are counted; apart from the cursor. */
+  tokenMark?: TokenMark;
   pendingReset: PendingReset | null;
   historySentForGeneration: number;
   lastOpenTasksHash: string | null;
@@ -645,8 +645,8 @@ export interface Task {
   /** AGT-467: the thread this one replaces; its new thread takes the place the user gave the old. */
   placeFrom?: string | null;
   eventCursor: number;
-  /** AGT-631: its thread's token counter at the cursor and after each turn read past it. */
-  tokenMarks?: TokenMark[];
+  /** AGT-631: how far its thread's tokens are counted; apart from the cursor. */
+  tokenMark?: TokenMark;
   needsYou: NeedsYou | null;
   /** AGT-557: what its thread shows of the brief: the person's words, or who asks for what. */
   words?: string;

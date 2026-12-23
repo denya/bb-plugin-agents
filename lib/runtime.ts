@@ -140,7 +140,7 @@ import {
 import { isOpenMatter, showMatterThread } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
-import { type MetricEvent, metric, WorkerTurnMetrics } from "./metrics.ts";
+import { type MetricEvent, metric, TurnMetrics, tokenFields } from "./metrics.ts";
 import { loadPushState, quietThread, savePushState } from "./notifyLevel.ts";
 import { answerLink, deskLink } from "./oneAnswer.ts";
 import { ownerContinuationText, recordOwnerContinuation } from "./ownerContinuation.ts";
@@ -243,7 +243,7 @@ import {
 } from "./taskLife.ts";
 import { taskWords, workerText } from "./threadMessage.ts";
 import { Timers } from "./timers.ts";
-import { NO_TOKENS } from "./tokenUsage.ts";
+import { countTurns, retainedMark, unstarted } from "./tokenUsage.ts";
 import { runOf, runText } from "./turnRun.ts";
 import {
   BACKGROUND_EVENT_TYPES,
@@ -3438,7 +3438,110 @@ export class Runtime {
     return rows;
   }
 
-  private workerTurnMetrics: WorkerTurnMetrics | null = null;
+  private turnMetrics: TurnMetrics | null = null;
+
+  /** AGT-631: the journal line of a turn, written once. */
+  async turnMetric(slug: string | null, ev: Parameters<TurnMetrics["write"]>[1]): Promise<void> {
+    this.turnMetrics ??= new TurnMetrics(this.store.root, (message) => this.bb.log.warn(message));
+    await this.turnMetrics.write(slug, ev);
+  }
+
+  /**
+   * AGT-631: writes the tokens of the turns that ended, whatever comes of their results:
+   * a turn held or read again is not counted again (the mark is not the cursor).
+   */
+  private async countTokens(
+    slug: string,
+    threadId: string,
+    task: Task | null,
+    cursor: number,
+    rows: readonly EventRowLike[],
+    outcomes: readonly TurnOutcome[],
+  ): Promise<void> {
+    const agent = this.store.require(slug).agent;
+    const fd = agent.frontDesk;
+    const holder = task ?? fd;
+    const own = holder.threadId === threadId;
+    if (!outcomes.length || (!task && !own)) return;
+    let from = own && holder.tokenMark?.threadId === threadId ? holder.tokenMark : null;
+    if (!from && own && cursor === 0) from = unstarted(threadId);
+    from ??= retainedMark(
+      await this.listEvents(
+        threadId,
+        0,
+        ["turn/started", "thread/tokenUsage/updated"],
+        Number.POSITIVE_INFINITY,
+      ).catch(() => []),
+      threadId,
+      cursor,
+    );
+    const { turns, mark } = countTurns(rows, from);
+    const circle = agent.sectionId ?? null;
+    for (const turn of turns) {
+      const tokens = tokenFields(threadId, turn);
+      const model = turnModel(rows, turn.turnId);
+      if (task) {
+        await this.turnMetric(slug, {
+          kind: "worker-turn",
+          task: task.ref,
+          origin: workMetricOrigin(this.store, slug, task.turn, task),
+          circle,
+          provider: own ? task.provider : null,
+          model: model ?? (own ? task.model : null),
+          ...tokens,
+          turnId: turn.turnId,
+        });
+        continue;
+      }
+      const o = outcomes.find((x) => x.turnId === turn.turnId && x.seq === turn.seq);
+      const end = o && answeredEnd(o);
+      // B-034: what each desk turn cost, wake or not, silent or not (counts only).
+      const solicited = solicitedTurn(rows, turn.turnId);
+      if (!solicited && !turn.covers.length) continue;
+      if (!turn.usage && end?.status !== "completed" && end?.status !== "empty") continue;
+      const entryId = solicited ? this.deskTurnEntry(slug, rows, turn.turnId, outcomes) : null;
+      await this.turnMetric(slug, {
+        kind: "desk-turn",
+        wake: !!wakeRefOf(entryId),
+        origin: workMetricOrigin(this.store, slug, entryId),
+        circle,
+        silent: end?.text.trim() === "[[silent]]",
+        provider: fd.provider ?? null,
+        model: model ?? (fd.route?.key === entryId ? fd.route?.current.model : null) ?? null,
+        ...tokens,
+      });
+    }
+    if (!own || mark === from) return;
+    holder.tokenMark = mark;
+    if (task) await this.store.saveTasks(slug);
+    else await this.store.saveAgent(slug);
+  }
+
+  /**
+   * What a front-desk turn answered, from its own requests: the running turn's entry
+   * only when this is the one live outcome (not a replayed batch).
+   */
+  private deskTurnEntry(
+    slug: string,
+    rows: readonly EventRowLike[],
+    turnId: string,
+    outcomes: readonly TurnOutcome[],
+  ): string | null {
+    const fd = this.store.require(slug).agent.frontDesk;
+    return (
+      turnRequests(rows, turnId)
+        .filter((r) => requestOrigin(r) === this.bb.pluginId)
+        .reverse()
+        .map((r) =>
+          turnOfKeys(
+            correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
+            this.store.view(slug),
+          ),
+        )
+        .find((id) => id !== null) ??
+      (outcomes.length === 1 ? (fd.turnEntryId ?? fd.unread?.entry ?? null) : null)
+    );
+  }
 
   /**
    * Processes finished turns of a thread of this plugin. Call inside the queue.
@@ -3467,34 +3570,9 @@ export class Runtime {
     const late =
       !failure && unread?.failure && !startedAfter(rows, unread.failure.at) ? unread.failure : null;
     const ended = failure ?? late;
-    // AGT-631: the marks are saved with the cursor, so a turn read twice counts the same.
-    const holder = info.role === "front-desk" ? record.agent.frontDesk : task;
-    const counted =
-      cursor === 0 ? NO_TOKENS : holder?.tokenMarks?.filter((m) => m.seq <= cursor).at(-1);
-    const outcomes = reduceTurns(rows, counted);
-    if (holder?.threadId === threadId && outcomes.length)
-      holder.tokenMarks = [
-        ...new Set([counted, ...outcomes.map((o) => o.tokenMark)].filter((m) => m !== undefined)),
-      ];
-    if (task && info.role === "worker" && outcomes.length) {
-      this.workerTurnMetrics ??= new WorkerTurnMetrics(this.store.root, (message) =>
-        this.bb.log.warn(message),
-      );
-      const circle = record.agent.sectionId ?? null;
-      const origin = workMetricOrigin(this.store, slug, task.turn, task);
-      for (const outcome of outcomes)
-        await this.workerTurnMetrics.write(slug, {
-          kind: "worker-turn",
-          task: task.ref,
-          turnId: outcome.turnId,
-          origin,
-          circle,
-          provider: task.threadId === threadId ? task.provider : null,
-          model:
-            turnModel(rows, outcome.turnId) ?? (task.threadId === threadId ? task.model : null),
-          ...(outcome.usage ?? { usage: "none" }),
-        });
-    }
+    const outcomes = reduceTurns(rows);
+    if (info.role === "front-desk" || task)
+      await this.countTokens(slug, threadId, task ?? null, cursor, rows, outcomes);
     // B-140/B-146: a system/error (provisioning failed, the provider process
     // died) carries the cause the thread.failed message drops.
     const sys = newestSystemError(rows);
@@ -3554,25 +3632,11 @@ export class Runtime {
         continue;
       if (info.role === "front-desk") {
         const who = {
-          model: turnModel(rows, outcome.turnId),
           // Only a turn the plugin dispatched speaks to the user. The
           // synthetic "start" outcome (spawn failed) is the plugin's own.
           solicited: outcome.turnId === "start" || solicitedTurn(rows, outcome.turnId),
           mixed: mixedTurn(rows, outcome.turnId),
-          // What this turn answered, from its own requests: the running turn's
-          // entry only when this is the one live outcome (not a replayed batch).
-          turnEntryId:
-            turnRequests(rows, outcome.turnId)
-              .filter((r) => requestOrigin(r) === this.bb.pluginId)
-              .reverse()
-              .map((r) =>
-                turnOfKeys(
-                  correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
-                  this.store.view(slug),
-                ),
-              )
-              .find((id) => id !== null) ??
-            (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
+          turnEntryId: this.deskTurnEntry(slug, rows, outcome.turnId, outcomes),
         };
         try {
           await this.onFrontDeskOutcome(slug, threadId, outcome, who);
@@ -3963,12 +4027,7 @@ export class Runtime {
     slug: string,
     threadId: string,
     ended: TurnOutcome,
-    who: {
-      solicited: boolean;
-      mixed: boolean;
-      turnEntryId?: string | null;
-      model?: string | null;
-    } = {
+    who: { solicited: boolean; mixed: boolean; turnEntryId?: string | null } = {
       solicited: true,
       mixed: false,
     },
@@ -4009,20 +4068,6 @@ export class Runtime {
       return;
     }
     let said: string | null = null;
-    // B-034: what each desk turn cost, wake or not, silent or not (counts only).
-    if (o.turnId !== "start" && (o.usage || o.status === "completed" || o.status === "empty")) {
-      const entryId = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-      this.metric(slug, {
-        kind: "desk-turn",
-        wake: !!wakeRefOf(entryId),
-        origin: workMetricOrigin(this.store, slug, entryId),
-        circle: this.store.require(slug).agent.sectionId ?? null,
-        silent: o.text.trim() === "[[silent]]",
-        provider: fd.provider ?? null,
-        model: who.model ?? (fd.route?.key === entryId ? fd.route?.current.model : null) ?? null,
-        ...(o.usage ?? { usage: "none" }),
-      });
-    }
     const wakeKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
     // AGT-448: how this turn leaves a result card it woke on (null: untouched).
     let card: "on" | "full" | null = o.status === "failed" ? null : "full";

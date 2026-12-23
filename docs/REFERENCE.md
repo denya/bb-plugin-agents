@@ -480,8 +480,15 @@ results and time to resolve; the 10-minute reconcile logs live requests past
 their deadline.
 
 `bb agents stats --by agent|circle|model` sums the tokens of whole turns. `input` is input
-outside the provider's cache. Checks have a row of their own. Lines written before turns
-were counted whole have no provider or model and may hold only a part of the turn.
+outside the provider's cache. Checks have a row of their own. One line may hold several
+turns, when BB had only the last one's report (`turns`, `covers`). A line known to miss a part
+of its turn is `partial`, and the stats say how many there are. Lines written before turns were
+counted whole have no provider or model and may hold only a part of the turn too.
+
+Known limits: when a provider's process starts again and its counter passes every old value
+within one turn, it looks like a counter that went on, and that turn is short by the old values.
+When it comes to exactly the old values over several reports, the turn counts nothing.
+Only the model BB asked for is recorded, not a switch the provider makes itself.
 
 ## Probe event streams and decisions
 

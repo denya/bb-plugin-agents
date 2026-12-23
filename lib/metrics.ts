@@ -7,7 +7,7 @@ import { constants } from "node:fs";
 import { link, lstat, open, readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { sha256 } from "./ids.ts";
-import type { TurnUsage } from "./tokenUsage.ts";
+import type { CountedTurn, TurnUsage } from "./tokenUsage.ts";
 import type { RefusalCode } from "./toolGate.ts";
 
 export type MetricOrigin = "user" | "agent" | "routine" | "thread" | "cli" | "unknown";
@@ -16,13 +16,30 @@ export type MetricOrigin = "user" | "agent" | "routine" | "thread" | "cli" | "un
 export const pairCode = (from: string, to: string): string =>
   `p_${sha256(`${from}>${to}`).slice(0, 8)}`;
 
-type TokenCounts = TurnUsage | { usage: "none" };
+type TokenCounts = (TurnUsage & { partial?: true }) | { usage: "none" };
 type TokenMetric = {
   cost?: { currency: string; amount: number };
   /** AGT-631: what the turn ran on; null when unknown, absent on older lines. */
   provider?: string | null;
   model?: string | null;
+  /** The turn it is, in BB: a line that repeats one is dropped (turnRepeats). */
+  threadId?: string;
+  turnId?: string | null;
+  /** This many turns in one line, when BB kept only the last one's report. */
+  turns?: number;
+  covers?: string[];
 };
+
+/** The token fields of a counted turn's line. */
+export function tokenFields(threadId: string, t: CountedTurn): TokenCounts & TokenMetric {
+  return {
+    threadId,
+    turnId: t.turnId,
+    ...(t.covers.length ? { turns: t.covers.length + 1, covers: t.covers } : {}),
+    ...(t.usage ?? { usage: "none" as const }),
+    ...(t.usage && t.partial ? { partial: true as const } : {}),
+  };
+}
 
 export type MetricEvent =
   | {
@@ -236,7 +253,37 @@ export function metric(
   return appendMetric(root, line, warn).catch((e) => warn(`metrics: ${String(e)}`));
 }
 
-export class WorkerTurnMetrics {
+type TurnEvent = Extract<MetricEvent, { kind: "desk-turn" | "worker-turn" | "check-turn" }>;
+
+const turnKey = (threadId: unknown, turnId: unknown) => `${threadId ?? ""}/${turnId ?? ""}`;
+
+/**
+ * AGT-631: whether a turn's tokens are in the journal already: its line came twice
+ * (a stop between the append and the state's save), or a later line covers it.
+ */
+export function turnRepeats(text: string): (line: MetricLine) => boolean {
+  const known = new Set<string>();
+  for (const raw of text.split("\n")) {
+    if (!raw.includes('"covers"')) continue;
+    try {
+      const line = JSON.parse(raw) as { threadId?: unknown; covers?: unknown } | null;
+      if (typeof line?.threadId === "string" && Array.isArray(line.covers))
+        for (const id of line.covers) known.add(turnKey(line.threadId, id));
+    } catch {
+      // Counted as broken by the reader.
+    }
+  }
+  return (line) => {
+    if (!("threadId" in line) || typeof line.threadId !== "string") return false;
+    const id = turnKey(line.threadId, line.turnId);
+    if (known.has(id)) return true;
+    known.add(id);
+    return false;
+  };
+}
+
+/** Writes the line of a turn once. */
+export class TurnMetrics {
   private seen: Promise<Set<string>> | null = null;
 
   constructor(
@@ -244,24 +291,26 @@ export class WorkerTurnMetrics {
     private readonly warn: (message: string) => void,
   ) {}
 
-  async write(slug: string, ev: Extract<MetricEvent, { kind: "worker-turn" }>): Promise<void> {
+  async write(slug: string | null, ev: TurnEvent): Promise<void> {
     try {
       this.seen ??= this.load().catch((error) => {
         this.seen = null;
         throw error;
       });
       const seen = await this.seen;
-      if (seen.has(ev.turnId)) return;
-      seen.add(ev.turnId);
+      const id = ev.turnId ? turnKey(ev.threadId, ev.turnId) : null;
+      // An older line names its turn only.
+      if (id && (seen.has(id) || seen.has(turnKey("", ev.turnId)))) return;
+      if (id) seen.add(id);
       try {
         const line: MetricLine = { at: new Date().toISOString(), slug, ...ev };
         await appendMetric(this.root, line, this.warn);
       } catch (error) {
-        seen.delete(ev.turnId);
+        if (id) seen.delete(id);
         throw error;
       }
     } catch (error) {
-      this.warn(`worker turn metrics: ${String(error)}`);
+      this.warn(`turn metrics: ${String(error)}`);
     }
   }
 
@@ -272,7 +321,8 @@ export class WorkerTurnMetrics {
       if (!raw.trim()) continue;
       try {
         const line = JSON.parse(raw) as MetricLine | null;
-        if (line?.kind === "worker-turn" && typeof line.turnId === "string") ids.add(line.turnId);
+        if (line && "turnId" in line && typeof line.turnId === "string")
+          ids.add(turnKey(line.threadId, line.turnId));
       } catch {
         // A broken JSONL line carries no usable id.
       }
@@ -283,9 +333,9 @@ export class WorkerTurnMetrics {
 
 type TurnSums = TurnUsage & { turns: number };
 
-function addTurn(to: Record<string, TurnSums>, key: string, l: TokenCounts): void {
+function addTurn(to: Record<string, TurnSums>, key: string, l: TokenCounts & TokenMetric): void {
   const d = to[key] ?? { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, output: 0 };
-  d.turns += 1;
+  d.turns += l.turns ?? 1;
   if ("input" in l) {
     d.cacheRead += Number(l.cacheRead) || 0;
     d.cacheWrite += Number(l.cacheWrite) || 0;
@@ -318,6 +368,8 @@ export interface Stats {
   desk: Record<string, TurnSums>;
   /** AGT-631: turns of check threads by the check's name. */
   checks: Record<string, TurnSums>;
+  /** AGT-631: turn lines known to miss a part of the turn's tokens. */
+  partial: number;
   /** B-183: per routine id. */
   probes: Record<string, ProbeStats>;
   /** B-220: requests between agents. */
@@ -436,6 +488,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     refusals: {},
     desk: {},
     checks: {},
+    partial: 0,
     probes: {},
     requests: {
       opened: 0,
@@ -455,6 +508,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
   let ctxSum = 0;
   const led = new Map<string, number>();
   const seenWorks = new Set<string>();
+  const repeats = turnRepeats(text);
   const countRoot = (root: unknown) => {
     if (typeof root !== "string" || root.startsWith("x_")) s.perMessage.rootless += 1;
     else led.set(root, (led.get(root) ?? 0) + 1);
@@ -477,7 +531,9 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       continue;
     }
     if (!l || typeof l.at !== "string" || Date.parse(l.at) < since) continue;
+    if (repeats(l)) continue;
     s.lines += 1;
+    if ("partial" in l && l.partial) s.partial += 1;
     switch (l.kind) {
       case "start":
         if (l.role === "worker") {
@@ -621,6 +677,7 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
     ...(Object.keys(s.checks).length
       ? ["Check turns (tokens in the same order):", ...turnLines(s.checks)]
       : []),
+    ...(s.partial ? [`Turn lines measured only in part: ${s.partial}.`] : []),
     ...perMessageLine(s.perMessage),
     ...overlapLine(s),
     ...requestLines(s.requests, names),

@@ -4,10 +4,12 @@ import {
   type MetricEvent,
   type MetricLine,
   readMetricsText,
-  WorkerTurnMetrics,
+  TurnMetrics,
+  tokenFields,
 } from "./metrics.ts";
 import { tokenStats } from "./tokenStats.ts";
-import { type EventRowLike, reduceTurns } from "./turns.ts";
+import { countTurns, unstarted } from "./tokenUsage.ts";
+import type { EventRowLike } from "./turns.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 test("desk-turn records sender or work origin and the circle at the time of the turn", async () => {
@@ -19,7 +21,7 @@ test("desk-turn records sender or work origin and the circle at the time of the 
     },
   });
   const lines: MetricEvent[] = [];
-  rt.metric = (_slug, line) => lines.push(line);
+  rt.turnMetric = async (_slug, line) => void lines.push(line);
   const agent = store.require("s").agent;
   agent.sectionId = "section-one";
   const send = async (entryId: string) => {
@@ -117,17 +119,17 @@ test("worker turns record last usage just once, including a turn with no usage",
     });
   }
   for (let replay = 0; replay < 2; replay++) {
-    const ledger = new WorkerTurnMetrics(root, (message) => {
+    const ledger = new TurnMetrics(root, (message) => {
       throw new Error(message);
     });
-    for (const outcome of reduceTurns(events))
+    for (const turn of countTurns(events, unstarted("thr_w")).turns)
       await ledger.write("s", {
         kind: "worker-turn",
         task: "t_aaaaaa",
-        turnId: outcome.turnId,
         circle: null,
         origin: "user",
-        ...(outcome.usage ?? { usage: "none" }),
+        ...tokenFields("thr_w", turn),
+        turnId: turn.turnId,
       });
   }
   const lines = await readMetricsText(root);

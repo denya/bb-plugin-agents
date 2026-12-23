@@ -3,6 +3,7 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { DESK_STALL_MS, DESK_START_MS } from "./deskWatch.ts";
 import { fakeRuntime, startTurn, tick, userTurn, waitFor } from "./fakes.ts";
+import { readMetricsText } from "./metrics.ts";
 import { trackRoute } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { correlationKeysOf } from "./stateblock.ts";
@@ -210,6 +211,26 @@ async function world(role: "worker" | "front-desk" = "worker") {
     message,
   });
 }
+
+const spare = (r: Row) => (r.data as { item?: { type?: string } }).item?.type === "imageGeneration";
+/** Makes a tool row of the newest turn BB's report of the thread's running total. */
+function usage(w: { rows: Row[] }, input: number): Row {
+  const row = w.rows.filter(spare).at(-1);
+  if (!row) throw new Error("The turn has no tool row to replace");
+  const counts = { totalTokens: input, inputTokens: input, cachedInputTokens: 0, outputTokens: 0 };
+  return Object.assign(row, {
+    type: "thread/tokenUsage/updated",
+    data: {
+      providerThreadId: "p",
+      tokenUsage: { total: counts, last: { ...counts, inputTokens: 1 } },
+    },
+  });
+}
+const journal = async (root: string) =>
+  (await readMetricsText(root))
+    .split("\n")
+    .filter((l) => l.includes('"turnId"'))
+    .map((l) => JSON.parse(l));
 
 test("1 a page over the limit is read in smaller parts: the result comes at once", async () => {
   const w = await world();
@@ -761,6 +782,7 @@ test("a desk at its limit whose steps cannot be read moves on only after they ar
   const end = w.rows.at(-1);
   if (end)
     end.data = { status: "failed", error: { message: "You've hit your m limit · resets 3pm" } };
+  usage(w, 40);
   w.down = { status: 503, type: "item/started" };
   // The turn's own rows are read; only the later read of its steps fails.
   const mark = w.rt.listEvents.bind(w.rt);
@@ -771,11 +793,38 @@ test("a desk at its limit whose steps cannot be read moves on only after they ar
   await w.idle();
   const fd = w.store.require("s").agent.frontDesk;
   expect([fd.eventCursor, !!fd.unread, fd.route?.pending ?? false]).toEqual([0, true, false]);
+  await w.pass(20);
+  expect(fd.eventCursor).toBe(0);
   w.down = null;
   await w.pass(10);
   expect(fd.route).toMatchObject({ key: first, current: { model: "m2" } });
   await waitFor(() => w.sends === 1);
   expect(w.notices(":failover")).toHaveLength(1);
+  // AGT-631: read again and again, the turn has one line.
+  expect(await journal(w.root)).toMatchObject([{ threadId: "thr_fd", turnId: "u1", input: 40 }]);
+});
+
+test("AGT-631: a held worker's turn, read again after BB dropped its report, is counted once", async () => {
+  const w = await world();
+  w.turn(2, 10, "Still going.");
+  const report = usage(w, 40);
+  // A background task runs on: the turn is held and the cursor stays before it.
+  Object.assign(w.rows.filter(spare).at(-1) ?? {}, {
+    type: "item/started",
+    data: { item: { type: "backgroundTask", id: "bg" } },
+  });
+  await w.idle();
+  expect([w.task.eventCursor, w.task.state]).toEqual([0, "running"]);
+  expect(await journal(w.root)).toMatchObject([{ turnId: "u1", input: 40 }]);
+  report.type = "turn/plan/updated";
+  w.turn(1, 10, "All done.\nSTATUS: done", "u2");
+  usage(w, 70);
+  await w.idle();
+  expect(await journal(w.root)).toMatchObject([
+    { turnId: "u1", input: 40 },
+    { turnId: "u2", input: 30 },
+  ]);
+  expect(w.cards("result")).toBe(1);
 });
 
 for (const held of ["get", "events"] as const)

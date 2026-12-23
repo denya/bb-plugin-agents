@@ -2,7 +2,6 @@
 // root-turn outcomes. Pure; the SDK paging lives in the runtime.
 
 import { authFailure, creditLimit } from "./credits.ts";
-import { addUsage, type TokenMark, type TurnUsage, usageStep } from "./tokenUsage.ts";
 
 export interface EventRowLike {
   seq: number;
@@ -27,10 +26,6 @@ export interface TurnOutcome {
   errorCategory?: string | null;
   /** A failed turn: the thread's newest rate-limit report said `blocked` (B-147). */
   blocked?: { resetsAtMs: number | null } | null;
-  /** B-034, AGT-631: the whole turn's tokens (lib/tokenUsage.ts); absent when BB has no report. */
-  usage?: TurnUsage | null;
-  /** AGT-631: the thread's running token counter after this turn, when known. */
-  tokenMark?: TokenMark;
   /** A failed turn: the last agent message it wrote (a limit text may be only there). */
   lastText?: string | null;
   /** A failed turn: nothing ran after that message, so it can be the final report (AGT-576). */
@@ -62,7 +57,7 @@ export const TURN_EVENT_TYPES = [
   // B-146/B-147: read for classifyFailure and the watchdog, ignored by the reducer.
   "provider/rateLimits/updated",
   "system/error",
-  // B-034: per-turn token use for metrics (counts only).
+  // B-034: read for the token journal (lib/tokenUsage.ts), ignored by the reducer.
   "thread/tokenUsage/updated",
 ] as const;
 
@@ -87,11 +82,9 @@ function errorText(data: Record<string, unknown>): string | null {
 /**
  * Reduces rows (ascending, all after the saved cursor) to the outcomes of
  * root turns whose turn/completed is present. A turn still open at the end is
- * not reported; the caller keeps the cursor before it. `tokens`: the thread's
- * token counter before the rows (NO_TOKENS when they start with its first turn).
+ * not reported; the caller keeps the cursor before it.
  */
-export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): TurnOutcome[] {
-  let counter = tokens;
+export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
   const open = new Map<
     string,
     {
@@ -102,7 +95,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
       endedOnText?: boolean;
       lastItem?: string | undefined;
       start: number | null;
-      usage?: TurnUsage | null;
     }
   >();
   const outcomes: TurnOutcome[] = [];
@@ -137,13 +129,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
         turn.category = "insufficient-credits";
       continue;
     }
-    if (row.type === "thread/tokenUsage/updated") {
-      const step = usageStep(data, row.seq, counter);
-      if (!step) continue;
-      turn.usage = step.mark && turn.usage ? addUsage(turn.usage, step.used) : step.used;
-      counter = step.mark ?? counter;
-      continue;
-    }
     if (row.type === "item/completed") {
       const item = rec(data.item);
       if (item.parentToolCallId !== undefined && item.parentToolCallId !== null) continue;
@@ -161,10 +146,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
     if (row.type === "turn/completed") {
       open.delete(turnId);
       const end = msOf(row.createdAt);
-      const usage = {
-        ...(turn.usage ? { usage: turn.usage } : {}),
-        ...(counter ? { tokenMark: counter } : {}),
-      };
       const ran =
         turn.start !== null && end !== null && end >= turn.start ? { ranMs: end - turn.start } : {};
       const status = typeof data.status === "string" ? data.status : "completed";
@@ -206,7 +187,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
           ...(turn.lastItem ? { lastItem: turn.lastItem } : {}),
           seq: row.seq,
           ...ran,
-          ...usage,
           ...(typeof source === "string" ? { retrySource: source } : {}),
         });
       } else if (status === "completed") {
@@ -218,7 +198,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
           error: null,
           seq: row.seq,
           ...ran,
-          ...usage,
         });
       } else if (status === "interrupted" || status === "cancelled" || status === "stopped") {
         outcomes.push({
@@ -228,7 +207,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
           error: null,
           seq: row.seq,
           ...ran,
-          ...usage,
         });
       } else {
         outcomes.push({
@@ -238,7 +216,6 @@ export function reduceTurns(rows: readonly EventRowLike[], tokens?: TokenMark): 
           error: errorText(data) ?? turn.error,
           seq: row.seq,
           ...ran,
-          ...usage,
           errorCategory: category,
           lastText: turn.text,
           ...(turn.endedOnText ? { endedOnText: true } : {}),

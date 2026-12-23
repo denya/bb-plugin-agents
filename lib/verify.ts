@@ -12,10 +12,11 @@ import { randomBytes } from "node:crypto";
 import { attachedPages, dropCopies, opensPage, type Page, pagesOpened } from "./checkPages.ts";
 import { newTaskRef } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
+import { tokenFields } from "./metrics.ts";
 import { spawnModeFor } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
-import { NO_TOKENS } from "./tokenUsage.ts";
+import { countTurns, unstarted } from "./tokenUsage.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type { BlockedSend, Task } from "./types.ts";
 
@@ -204,18 +205,30 @@ export async function runPrompt(
   const timeoutSec = pick?.timeoutSec ?? s.verifierTimeoutSec;
   const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
-  // AGT-631: a check's turn is counted too, however it ended.
-  const count = (rows: readonly EventRowLike[]) =>
-    rt.metric(null, {
+  let ended: readonly EventRowLike[] | null = null;
+  /**
+   * AGT-631: the check's one line, however it ended. A stopped turn's report may come
+   * a moment after the stop; the newest one BB has counts, with the turn's end or not.
+   */
+  const count = async (id: string) => {
+    let rows = ended;
+    for (let read = 0; !ended && read < 3; read++) {
+      if (read) await sleep(300);
+      rows = await rt.listEvents(id, 0, [...TURN_EVENT_TYPES], 2_000).catch(() => rows);
+      if (rows?.some((r) => r.type === "turn/completed")) break;
+    }
+    const { turns, open } = countTurns(rows ?? [], unstarted(id));
+    await rt.turnMetric(null, {
       kind: "check-turn",
       check: title.replace(/^Agents · /, ""),
       provider: s.verifierProvider,
       model: s.verifierModel,
-      ...(reduceTurns(rows, NO_TOKENS)[0]?.usage ?? { usage: "none" }),
+      ...tokenFields(
+        id,
+        turns[0] ?? open ?? { turnId: "", seq: 0, usage: null, covers: [], partial: false },
+      ),
     });
-  /** A check stopped in its turn: what BB reports of it once the stop went through. */
-  const countStopped = (id: string) =>
-    void rt.listEvents(id, 0, [...TURN_EVENT_TYPES], 2_000).then(count, () => count([]));
+  };
   // Over the cap the check waits for a free slot; that is not an outage.
   while (checksInUse >= s.verifierConcurrency) {
     if (Date.now() > deadline)
@@ -301,12 +314,11 @@ export async function runPrompt(
       const tool = usedTool(rows, pages);
       if (tool) {
         await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
-        countStopped(thread.id);
         return { tool, model, ms: ms() };
       }
       const done = reduceTurns(rows)[0];
       if (!done) continue;
-      count(rows);
+      ended = rows;
       if (done.status === "completed")
         return {
           text: done.text,
@@ -322,8 +334,7 @@ export async function runPrompt(
         ms: ms(),
       };
     }
-    if (pick) await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
-    countStopped(thread.id);
+    await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
     return {
       outage: `no answer in ${timeoutSec} s`,
       model,
@@ -337,7 +348,7 @@ export async function runPrompt(
       !threadId &&
       (!requested || (!!status && status >= 400 && status < 500 && ![408, 409].includes(status)));
     unsure = !threadId && !rejected;
-    if (threadId) countStopped(threadId);
+
     return {
       outage: cut(scrub(msg), 120) || "it could not start",
       model,
@@ -348,6 +359,8 @@ export async function runPrompt(
     checksInUse -= 1;
     if (threadId) {
       const id = threadId;
+      // Before the thread is archived, and never for long: the check's answer waits for it.
+      await Promise.race([count(id).catch(() => undefined), sleep(5_000)]);
       void rt.sdk.threads
         .archive({ threadId: id })
         .catch(() => undefined)

@@ -1,10 +1,10 @@
 // AGT-631: a turn's tokens are the growth of its thread's running counter.
 import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn, userTurn, waitFor } from "./fakes.ts";
-import { type MetricEvent, type MetricLine, readMetricsText } from "./metrics.ts";
+import { type MetricLine, readMetricsText, readStats, statsText } from "./metrics.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
-import { NO_TOKENS, type TokenMark } from "./tokenUsage.ts";
-import { type EventRowLike, reduceTurns } from "./turns.ts";
+import { countTurns, type TokenMark, unstarted } from "./tokenUsage.ts";
+import type { EventRowLike } from "./turns.ts";
 import type { Task } from "./types.ts";
 import { runCheck, runPrompt } from "./verify.ts";
 
@@ -45,8 +45,45 @@ function turn(seq: number, id: string, reports: unknown[]): EventRowLike[] {
     { type: "turn/completed", scope, data: { status: "completed" } },
   ].map((row, i) => ({ seq: seq + i + 1, ...row }));
 }
-const usages = (rows: EventRowLike[], from?: TokenMark) =>
-  reduceTurns(rows, from).map((o) => o.usage);
+const START = unstarted("thr");
+const at = (total: Counts | null, turn = "z"): TokenMark => ({
+  ...START,
+  turn,
+  seq: 5,
+  session: "p1",
+  total: total && used(total),
+});
+const usages = (rows: EventRowLike[], from: TokenMark) =>
+  countTurns(rows, from).turns.map((t) => t.usage);
+/** As BB leaves them: only the thread's newest report. */
+const pruned = (rows: EventRowLike[]) => {
+  const newest = rows.filter((r) => r.type === "thread/tokenUsage/updated").at(-1);
+  return rows.filter((r) => r.type !== "thread/tokenUsage/updated" || r === newest);
+};
+const listing = (events: EventRowLike[] | (() => EventRowLike[])) => ({
+  events: {
+    list: async ({ afterSeq, types }: { afterSeq?: string; types?: string[] }) =>
+      (typeof events === "function" ? events() : events).filter(
+        (e) => e.seq > Number(afterSeq ?? 0) && (!types || types.includes(e.type)),
+      ),
+  },
+});
+type World = Awaited<ReturnType<typeof fakeRuntime>>;
+/** A closed routine run: its turns are counted and publish nothing. */
+function addWorker(rt: World["rt"], store: World["store"], more: object) {
+  const task = { ref: "t_aaaaaa", title: "T", state: "closed", routine: {}, threadId: "thr_w" };
+  store.require("s").tasks.tasks.push({
+    ...{ ...task, eventCursor: 0, provider: "p", model: "m" },
+    ...more,
+  } as unknown as Task);
+  rt.roles.set("thr_w", { slug: "s", role: "worker", ref: "t_aaaaaa" });
+}
+const journal = async (root: string) =>
+  (await readMetricsText(root))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
 
 test("many requests, cache inside input: the whole turn, also when only its newest row is left", () => {
   const first = [
@@ -58,16 +95,21 @@ test("many requests, cache inside input: the whole turn, also when only its newe
     report(inside, [250, 10_000, 0, 80], [80, 4000, 0, 45]),
   ];
   const want = [used([150, 3000, 0, 30]), used([100, 7000, 0, 50])];
-  expect(usages([...turn(0, "a", first), ...turn(10, "b", second)], NO_TOKENS)).toEqual(want);
-  const pruned = [...turn(0, "a", first.slice(1)), ...turn(10, "b", second.slice(1))];
-  expect(usages(pruned, NO_TOKENS)).toEqual(want);
+  expect(usages([...turn(0, "a", first), ...turn(10, "b", second)], START)).toEqual(want);
   // Read turn by turn, the saved mark carries the counter over.
-  const mark = reduceTurns(turn(0, "a", first), NO_TOKENS)[0]?.tokenMark;
-  expect(usages(turn(10, "b", second.slice(1)), mark)).toEqual([want[1]]);
+  const { mark } = countTurns(turn(0, "a", first), START);
+  expect(usages(pruned(turn(10, "b", second)), mark)).toMatchObject([{ ...want[1] }]);
+  // First read together: one line for both, and it says so.
+  const both = pruned([...turn(0, "a", first), ...turn(10, "b", second)]);
+  expect(countTurns(both, START).turns).toEqual([
+    { turnId: "b", seq: 15, usage: used([250, 10_000, 0, 80]), covers: ["a"], partial: false },
+  ]);
+  // Read again behind the mark: nothing twice.
+  expect(countTurns(both, mark).turns).toMatchObject([{ usage: want[1], covers: [] }]);
 });
 
 test("many requests, cache beside input: `last` is only a part of the turn", () => {
-  const before = { ...NO_TOKENS, seq: 5, thread: "p1", ...used([400_000, 12_000_000, 0, 50_000]) };
+  const before = at([400_000, 12_000_000, 0, 50_000]);
   const row = report(beside, [401_851, 12_838_873, 0, 53_694], [900, 400_000, 0, 1500]);
   expect(usages(turn(10, "a", [row]), before)).toEqual([used([1851, 838_873, 0, 3694])]);
   // Reasoning tokens counted in the sum do not change where the cache is.
@@ -79,7 +121,7 @@ test("many requests, cache beside input: `last` is only a part of the turn", () 
   for (const shape of [inside, beside]) {
     const c: Counts = [40, 900, 0, 10];
     const data = { tokenUsage: { total: plus(c, shape), last: plus(c, shape) } };
-    expect(usages(turn(0, "a", [data]), NO_TOKENS)).toEqual([used(c)]);
+    expect(usages(turn(0, "a", [data]), START)).toEqual([used(c)]);
   }
 });
 
@@ -99,39 +141,84 @@ test("`last` is the whole turn: the same numbers, over a restart of the process 
     ...turn(40, "e", [report(beside, [0, 0, 0, 0], [0, 0, 0, 0])]),
     ...turn(50, "f", [report(beside, a, a)]),
   ];
-  expect(usages(rows, NO_TOKENS)).toEqual(
+  expect(usages(rows, START)).toEqual(
     ([a, b, small, large, [0, 0, 0, 0], a] as Counts[]).map(used),
   );
 });
 
-test("a new provider thread counts from zero; a report repeated adds nothing", () => {
-  const old = { ...NO_TOKENS, seq: 5, thread: "p1", ...used([10, 100, 0, 5]) };
-  const now = report(inside, [500, 9000, 0, 70], [200, 5000, 0, 30], "p2");
-  expect(usages(turn(10, "a", [now, now]), old)).toEqual([used([500, 9000, 0, 70])]);
+test("a new provider thread and a restart count from zero; a repeated report adds nothing", () => {
+  const c: Counts = [500, 9000, 0, 70];
+  const now = report(inside, c, [200, 5000, 0, 30], "p2");
+  expect(usages(turn(10, "a", [now, now]), at([10, 100, 0, 5]))).toEqual([used(c)]);
+  // The same counters after another turn: the process started again.
+  const same = report(inside, c, c);
+  expect(usages([...turn(10, "a", [same]), ...turn(20, "b", [same])], START)).toEqual(
+    [c, c].map(used),
+  );
+  // A turn that only repeats a counter of many reports used nothing.
+  const many = report(inside, c, [200, 5000, 0, 30]);
+  expect(usages([...turn(10, "a", [many]), ...turn(20, "b", [many])], START)).toEqual(
+    [c, [0, 0, 0, 0] as Counts].map(used),
+  );
+  // A turn that opens with the old report and goes on is no restart.
+  const on = report(inside, [600, 9900, 0, 90], [100, 900, 0, 20]);
+  expect(usages(turn(10, "b", [same, on]), at(c))).toEqual([used([100, 900, 0, 20])]);
+  // A turn that ran again under its id has its line: the next one holds what it added.
+  const again = countTurns([...turn(10, "z", [on]), ...turn(20, "c", [on])], at(c)).turns;
+  expect(again).toMatchObject([{ turnId: "c", usage: used([100, 900, 0, 20]), covers: [] }]);
 });
 
-test("earlier turns nobody counted are not this turn's; a turn with no report has no usage", () => {
-  const row = report(inside, [9000, 800_000, 0, 700], [100, 2000, 0, 40]);
-  const [a, b, c] = reduceTurns([
-    ...turn(10, "a", []),
-    ...turn(20, "b", [row]),
-    ...turn(30, "c", [report(inside, [9300, 806_000, 0, 790], [100, 3000, 0, 30])]),
+test("a thread nobody counted: the retained report is the baseline, else the line is partial", async () => {
+  const old = turn(0, "a", [report(inside, [9000, 800_000, 0, 700], [100, 2000, 0, 40])]);
+  const next = turn(10, "b", [report(inside, [9300, 806_000, 0, 790], [100, 3000, 0, 30])]);
+  for (const kept of [true, false]) {
+    const events = kept ? [...old, ...next] : pruned([...old, ...next]);
+    const { rt, store, root } = await fakeRuntime(listing(events));
+    addWorker(rt, store, { eventCursor: 4 });
+    await rt.processThread("s", "thr_w");
+    const lines = await journal(root);
+    expect(lines).toMatchObject([used(kept ? [300, 6000, 0, 90] : [100, 3000, 0, 30])]);
+    expect(lines[0].partial).toBe(kept ? undefined : true);
+    const text = tokenStatsText(
+      tokenStats(await readMetricsText(root), "agent", new Map(), Date.now(), 1),
+    );
+    expect(text.includes("1 lines partial")).toBe(!kept);
+    expect(statsText(await readStats(root, 1)).includes("only in part: 1.")).toBe(!kept);
+  }
+});
+
+test("a stop between the journal and the state's save doubles nothing", async () => {
+  const a = turn(0, "a", [report(inside, [40, 0, 0, 0], [40, 0, 0, 0])]);
+  const b = turn(10, "b", [report(inside, [70, 0, 0, 0], [30, 0, 0, 0])]);
+  let events = a;
+  const { root } = await (async () => {
+    const w = await fakeRuntime(listing(() => events));
+    addWorker(w.rt, w.store, {});
+    await w.rt.processThread("s", "thr_w");
+    return w;
+  })();
+  // The state of before turn A, with its line written: read alone, then with B.
+  for (const rows of [a, pruned([...a, ...b])]) {
+    events = rows;
+    const w = await fakeRuntime(listing(() => events));
+    Object.assign(w.store, { root });
+    addWorker(w.rt, w.store, {});
+    await w.rt.processThread("s", "thr_w");
+  }
+  expect(await journal(root)).toMatchObject([
+    { turnId: "a", input: 40 },
+    { turnId: "b", input: 70, turns: 2, covers: ["a"] },
   ]);
-  expect(a?.usage).toBeUndefined();
-  expect(b?.usage).toEqual(used([100, 2000, 0, 40]));
-  expect(c?.usage).toEqual(used([300, 6000, 0, 90]));
+  const text = await readMetricsText(root);
+  const twice = `${text}\n${text}`;
+  expect(tokenStats(twice, "agent", new Map(), Date.now(), 1).rows).toMatchObject([
+    { input: 70, runs: 2, measured: 2 },
+  ]);
 });
 
 test("the desk keeps the counter between reads and names the provider and model", async () => {
   const events: EventRowLike[] = [];
-  const { rt, store } = await fakeRuntime({
-    events: {
-      list: async ({ afterSeq }: { afterSeq?: string }) =>
-        events.filter((e) => e.seq > Number(afterSeq ?? 0)),
-    },
-  });
-  const lines: MetricEvent[] = [];
-  rt.metric = (_slug, line) => lines.push(line);
+  const { rt, store, root } = await fakeRuntime(listing(events));
   const fd = store.require("s").agent.frontDesk;
   fd.provider = "codex";
   const say = async (model: string, total: Counts, last: Counts, origin = "agents") => {
@@ -157,28 +244,16 @@ test("the desk keeps the counter between reads and names the provider and model"
   // Not published and not counted as the desk's, yet the counter moves past it.
   await say("m1", [200, 5000, 0, 50], [40, 2000, 0, 10], "another");
   await say("m2", [260, 9000, 0, 90], [30, 3000, 0, 20]);
-  expect(lines.filter((l) => l.kind === "desk-turn")).toMatchObject([
-    { provider: "codex", model: "m1", ...used([100, 3000, 0, 30]) },
-    { provider: "codex", model: "m2", ...used([60, 4000, 0, 40]) },
+  expect(await journal(root)).toMatchObject([
+    { kind: "desk-turn", provider: "codex", model: "m1", ...used([100, 3000, 0, 30]) },
+    { kind: "desk-turn", provider: "codex", model: "m2", ...used([60, 4000, 0, 40]) },
   ]);
-  // The marks do not pile up.
-  expect(fd.tokenMarks?.length).toBeLessThanOrEqual(2);
 });
 
 test("a worker's line names its provider and the model of the turn", async () => {
   const events: EventRowLike[] = [];
-  const { rt, store, root } = await fakeRuntime({
-    events: {
-      list: async ({ afterSeq }: { afterSeq?: string }) =>
-        events.filter((e) => e.seq > Number(afterSeq ?? 0)),
-    },
-  });
-  // A closed routine run: its turns are counted and publish nothing.
-  const task = { ref: "t_aaaaaa", title: "T", state: "closed", routine: {}, threadId: "thr_w" };
-  store
-    .require("s")
-    .tasks.tasks.push({ ...task, eventCursor: 0, provider: "p", model: "m" } as unknown as Task);
-  rt.roles.set("thr_w", { slug: "s", role: "worker", ref: "t_aaaaaa" });
+  const { rt, store, root } = await fakeRuntime(listing(events));
+  addWorker(rt, store, {});
   events.push(...turn(0, "a", [report(inside, [100, 3000, 0, 30], [40, 2000, 0, 10])]));
   await rt.processThread("s", "thr_w");
   events.push(
@@ -191,44 +266,58 @@ test("a worker's line names its provider and the model of the turn", async () =>
     ...turn(11, "b", [report(inside, [160, 9000, 0, 90], [10, 2000, 0, 20])]),
   );
   await rt.processThread("s", "thr_w");
-  const lines = (await readMetricsText(root)).trim().split("\n");
-  expect(lines.map((l) => JSON.parse(l))).toMatchObject([
+  expect(await journal(root)).toMatchObject([
     { kind: "worker-turn", provider: "p", model: "m", ...used([100, 3000, 0, 30]) },
     { kind: "worker-turn", provider: "p", model: "m2", ...used([60, 6000, 0, 60]) },
   ]);
 });
 
-test("a check's turn writes its line; a stopped one is counted as well", async () => {
-  let rows = turn(0, "a", [
-    report(inside, [10, 100, 0, 1], [10, 100, 0, 1]),
-    report(inside, [30, 300, 0, 9], [20, 200, 0, 8]),
-  ]);
-  const { rt } = await fakeRuntime({
-    spawn: async () => ({ id: "thr_c" }),
-    stop: async () => ({}),
-    archive: async () => ({}),
-    events: { list: async () => rows },
+test("a check's turn writes its line before the archive: ended, stopped on a tool, timed out", async () => {
+  const row = report(inside, [30, 300, 0, 9], [20, 200, 0, 8]);
+  const whole = turn(0, "a", [row]);
+  const scope = { kind: "turn", turnId: "a" };
+  const tool = { type: "item/started", scope, data: { item: { type: "commandExecution" } } };
+  let rows = whole;
+  let stopped = false;
+  let spawns = 0;
+  const atArchive: number[] = [];
+  const { rt, root } = await fakeRuntime({
+    spawn: async () => ({ id: `thr_c${spawns++}` }),
+    stop: async () => {
+      stopped = true;
+      return {};
+    },
+    archive: async () => {
+      atArchive.push((await journal(root)).length);
+      return {};
+    },
+    // The report of a stopped turn comes with the stop; its end never does.
+    events: {
+      list: async () =>
+        rows.filter((r) => stopped || rows === whole || r.type !== "thread/tokenUsage/updated"),
+    },
   });
   Object.assign(rt.settings, { verifierProvider: "codex", verifierModel: "check-model" });
-  const lines: [string | null, MetricEvent][] = [];
-  rt.metric = (slug, line) => lines.push([slug, line]);
-  const line = { kind: "check-turn" as const, provider: "codex", model: "check-model" };
   await runCheck(rt, "Is it fine?", "Agents · result check");
-  expect(lines).toEqual([[null, { ...line, check: "result check", ...used([30, 300, 0, 9]) }]]);
-  rows = [
-    ...rows.slice(0, 1),
-    {
-      seq: 2,
-      type: "item/started",
-      scope: { kind: "turn", turnId: "a" },
-      data: { item: { type: "commandExecution" } },
-    },
-  ];
+  rows = [...whole.slice(0, 2), { seq: 3, ...tool }];
   expect(await runPrompt(rt, "Is it fine?", "Agents · ban check")).toMatchObject({
     tool: "commandExecution",
   });
-  await waitFor(() => lines.length === 2);
-  expect(lines[1]).toEqual([null, { ...line, check: "ban check", usage: "none" }]);
+  stopped = false;
+  rows = whole.slice(0, 2);
+  rt.settings.verifierTimeoutSec = 1;
+  expect(await runPrompt(rt, "Is it fine?", "Agents · ban check")).toMatchObject({
+    outage: "no answer in 1 s",
+  });
+  await waitFor(() => atArchive.length === 3);
+  expect(atArchive).toEqual([1, 2, 3]);
+  const line = { slug: null, kind: "check-turn", provider: "codex", model: "check-model" };
+  expect(await journal(root)).toMatchObject(
+    ["result check", "ban check", "ban check"].map((check, i) => ({
+      ...{ ...line, check, threadId: `thr_c${i}`, turnId: "a" },
+      ...used([30, 300, 0, 9]),
+    })),
+  );
 });
 
 test("token stats read old and new lines together", () => {
