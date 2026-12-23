@@ -277,7 +277,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-605 (R24, R25): +6 for the checks of an unread desk outside the agent's queue: a lookup and a
 // read that get no answer (2), a late answer that changes nothing, a missed idle event; the
 // message after the one that followed a stopped turn; one Retry for a desk gone in mid-turn.
-const TEST_CEILING = 2429;
+// AGT-605 (R3, R24, last pass): +3 for the rows of the minute reread, applied without a second
+// read that hangs or fails (2), and dropped when a newer read failed and they hold no end.
+const TEST_CEILING = 2432;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

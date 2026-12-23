@@ -3430,11 +3430,15 @@ export class Runtime {
 
   private workerTurnMetrics: WorkerTurnMetrics | null = null;
 
-  /** Processes finished turns of a thread of this plugin. Call inside the queue. */
+  /**
+   * Processes finished turns of a thread of this plugin. Call inside the queue.
+   * `read`: the rows after the thread's cursor, already read outside the queue.
+   */
   async processThread(
     slug: string,
     threadId: string,
     failure?: { error: string | null },
+    read?: EventRowLike[],
   ): Promise<void> {
     const info = this.roles.get(threadId);
     if (!info || info.slug !== slug) return;
@@ -3444,7 +3448,7 @@ export class Runtime {
       info.role === "front-desk" ? record.agent.frontDesk.eventCursor : (task?.eventCursor ?? 0);
     let rows: EventRowLike[];
     try {
-      rows = await this.readRows(threadId, cursor);
+      rows = read ?? (await this.readRows(threadId, cursor));
     } catch (err) {
       return this.noteUnread(slug, threadId, err, failure);
     }
@@ -3738,6 +3742,7 @@ export class Runtime {
       else this.rereadDesk(slug, threadId);
     }
     if (failure) u.failure = { error: failure.error, at: nowIso() };
+    this.unreadNotes.set(u, (this.unreadNotes.get(u) ?? 0) + 1);
     // The desk's line waits for the lookup: a thread that is gone gets another one.
     if (h.task) await this.tellUnread(slug, u, h.task);
     else this.checkUnread(slug, threadId, u.since);
@@ -3787,22 +3792,37 @@ export class Runtime {
     );
   }
 
-  /** Outside the queue: the queue gets the turn only once BB serves its events again. */
+  /** How many failed reads each unread episode has had. */
+  private unreadNotes = new WeakMap<Unread, number>();
+
+  /**
+   * Reads outside the queue; the queue gets the rows themselves and does not ask
+   * BB for them again, because the next read may hang or fail.
+   */
   private async probeUnread(slug: string, threadId: string): Promise<void> {
     const fd = this.store.get(slug)?.agent.frontDesk;
     const since = fd?.unread?.since;
     if (!fd || !since || !this.unreadSince(slug, threadId, since)) return;
-    const failed = await this.inTime(this.readRows(threadId, fd.eventCursor)).then(
-      () => null,
+    const cursor = fd.eventCursor;
+    const notes = this.unreadNotes.get(fd.unread as Unread);
+    const read = await this.inTime(this.readRows(threadId, cursor)).then(
+      (rows) => ({ rows }),
       (err: unknown) => ({ err }),
     );
     this.queue(slug, async () => {
-      if (!this.unreadSince(slug, threadId, since)) return;
-      if (failed) {
+      const u = this.unreadSince(slug, threadId, since);
+      if (!u) return;
+      if ("err" in read) {
         if (this.nextHeld(slug)) this.rereadDesk(slug, threadId);
-        return this.noteUnread(slug, threadId, failed.err);
+        return this.noteUnread(slug, threadId, read.err);
       }
-      await this.processThread(slug, threadId);
+      // A read that failed meanwhile may have been for the end these rows do not hold.
+      const older =
+        this.unreadNotes.get(u) !== notes &&
+        (runningTurn(read.rows) !== null || !read.rows.some((r) => r.type === "turn/completed"));
+      if (this.store.require(slug).agent.frontDesk.eventCursor !== cursor || older)
+        return this.rereadDesk(slug, threadId);
+      await this.processThread(slug, threadId, undefined, read.rows);
       if (!this.store.require(slug).agent.archivedAt) await this.drainOutbox(slug, false);
     });
   }

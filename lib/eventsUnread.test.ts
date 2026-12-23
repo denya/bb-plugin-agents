@@ -806,6 +806,69 @@ for (const held of ["get", "events"] as const)
     expect(w.answers("First answer.")).toBe(1);
   });
 
+for (const later of ["hang", "fail"] as const)
+  test(`the minute reread shows the answer it read, though later reads ${later}`, async () => {
+    const w = await world("front-desk");
+    w.rt.unreadRetryMs = 5;
+    await userTurn(w.store, "s", "First question");
+    w.turn(1, 10, "First answer.");
+    w.down = { status: 503 };
+    await w.idle();
+    await w.say("Second question", "codex");
+    const events = w.rt.sdk.threads.events;
+    const list = events.list;
+    let reads = 0;
+    events.list = (async (a: Args) => {
+      if (a.threadId !== "thr_fd" || ++reads === 1) return list(a as never);
+      if (later === "hang") return new Promise(() => {});
+      throw fail(503, "down");
+    }) as never;
+    w.down = null;
+    await waitFor(() => reads > 0);
+    await tick(20);
+    let ran = false;
+    void w.store.run("s", async () => {
+      ran = true;
+    });
+    await waitFor(() => ran, 300);
+    expect(w.answers("First answer.")).toBe(1);
+    await waitFor(() => w.spawns === 1);
+    if (later === "fail") await w.pass(120);
+    expect(w.answers("First answer.")).toBe(1);
+    expect(w.notices("unread-end:")).toHaveLength(0);
+  });
+
+test("rows of the minute reread without the turn's end are dropped when a newer read failed", async () => {
+  const w = await world("front-desk");
+  w.rt.unreadRetryMs = 40;
+  await userTurn(w.store, "s", "First question");
+  w.turn(1, 10, "First answer.");
+  w.down = { status: 503 };
+  await w.idle();
+  const events = w.rt.sdk.threads.events;
+  const list = events.list;
+  let answer: ((rows: unknown) => void) | undefined;
+  events.list = ((a: Args) => {
+    if (answer) return list(a as never);
+    return new Promise((r) => {
+      answer = r;
+    });
+  }) as never;
+  await waitFor(() => !!answer);
+  // The turn ends while the rows before its end are on their way; that end is not read.
+  await w.idle({ error: "The provider process exited" });
+  answer?.(w.rows.slice(0, -1));
+  await tick(5);
+  await w.store.run("s", async () => {});
+  const fd = w.store.require("s").agent.frontDesk;
+  expect(fd.unread?.failure?.error).toBe("The provider process exited");
+  expect(w.notices(":failed:")).toHaveLength(0);
+  w.down = null;
+  await waitFor(() => w.answers("First answer.") === 1);
+  await w.store.run("s", async () => {});
+  expect(fd.unread).toBeUndefined();
+});
+
 test("after a stopped stale turn the next one's answer holds the message after it again", async () => {
   const w = await unreadDesk("active");
   w.rt.sdk.threads.stop = (async () => {
