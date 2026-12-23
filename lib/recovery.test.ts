@@ -1885,6 +1885,80 @@ describe("AGT-610: concurrent quota reads", () => {
     }
   });
 
+  test("a limit a start saw while it looked up the account beats an older shared read", async () => {
+    const { transaction } = await import("./caseJournal.ts");
+    const OTHER = "claude-fable-5-2";
+    for (const [limit, model] of [
+      ["account", MODEL],
+      ["model", MODEL],
+      // On another model there is no read to join, but the account's limit is known all the same.
+      ["account", OTHER],
+      // The model's own window is full and the account's is missing: not a reading to go on.
+      ["partial", MODEL],
+    ] as const) {
+      const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
+      rt.settings.fallbackChain = `claude-code/${model}`;
+      const gate = Promise.withResolvers<void>();
+      let listed = false;
+      let full = false;
+      let reads = 0;
+      let lookups = 0;
+      Object.assign(rt.sdk, {
+        plugins: {
+          experimental_discoverRpc: async () => [{ pluginId: "provider-claude-code" }],
+          callRpc: async ({ method, input }: { method: string; input: { refresh?: boolean } }) => {
+            if (method.endsWith("listResources")) {
+              lookups++;
+              const scope = { hostId: "host_1", kind: "host" };
+              const accountKey = listed ? "acct" : null;
+              return { resources: [{ id: "r", providerId: "claude-code", accountKey, scope }] };
+            }
+            const observedAt = Date.now();
+            const used = full ? 100 : 4;
+            const part = full && limit === "partial";
+            if (!input.refresh) {
+              reads++;
+              await gate.promise;
+            }
+            const resetsAt = new Date(observedAt + 3_600_000).toISOString();
+            const week = { id: "week", usedPercent: limit === "account" ? used : 4, resetsAt };
+            const own = { id: "own", model: "opus", usedPercent: used, resetsAt };
+            const windows = limit === "account" ? [week] : part ? [own] : [week, own];
+            return { accountKey: "acct", observedAt, usage: { status: "ok", windows } };
+          },
+        },
+      });
+      const start = (m: string = MODEL) => rt.avoidBookedModel({ ...task, model: m });
+      const asked = async (n: number) => {
+        while (!reads || lookups < n) await Bun.sleep(1);
+        await Bun.sleep(5);
+      };
+      const first = start();
+      await asked(1);
+      full = true;
+      const second = start(model);
+      await asked(2);
+      if (limit === "partial") {
+        gate.resolve();
+        expect(await second).toContain("has no confirmed available account");
+        expect(await first).toBeNull();
+        rt.dispose();
+        continue;
+      }
+      // The provider now lists the account: this one brings no reading of its own.
+      listed = true;
+      const third = start();
+      await asked(3);
+      gate.resolve();
+      for (const said of await Promise.all([second, third, first]))
+        expect(said).toContain("is at its limit");
+      expect(reads).toBe(1);
+      const booked = transaction(rt.store.root, (j) => Object.values(j.book));
+      expect(booked.map((b) => b.until > Date.now())).toEqual([true]);
+      rt.dispose();
+    }
+  });
+
   /** A case message in BB's queue with no reading kept; `ask` is BB's dispatch check. */
   async function queuedDispatch() {
     const w = await caseWorld();

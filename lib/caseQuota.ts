@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type CaseState, keyFor, transaction } from "./caseJournal.ts";
+import { type CaseState, type Journal, keyFor, transaction } from "./caseJournal.ts";
 
 import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
@@ -106,6 +106,7 @@ export async function lookupResource(rt: Runtime, hostId: string, provider: stri
   if (!res) return null;
   // Host inventory can omit the account until the provider reads usage.
   let key = res.accountKey;
+  let seen: Reading | null = null;
   if (!key) {
     const raw = await rt.sdk.plugins.callRpc({
       pluginId,
@@ -118,6 +119,7 @@ export async function lookupResource(rt: Runtime, hostId: string, provider: stri
       return { pluginId, resourceId: res.id, provider, anonymous: raw };
     if (!key) return null;
     if (raw.usage.accountKey && raw.usage.accountKey !== key) return null;
+    seen = raw;
   }
   return {
     pluginId,
@@ -126,6 +128,8 @@ export async function lookupResource(rt: Runtime, hostId: string, provider: stri
     account: sha256(JSON.stringify([hostId, provider, key])),
     key: key as string | null,
     listed: !!res.accountKey,
+    /** The usage read to learn the account, when the inventory did not name it. */
+    seen,
     anonymous: false as const,
   };
 }
@@ -321,15 +325,33 @@ const flightKey = (rt: Runtime, res: Resource, model: string) =>
  * AGT-610: `observe` for a worker start. A start that finds a read of the same account and
  * model under way waits for it and takes its answer (`joined`). A shared answer is never
  * «free» over a booked limit: one that joined gives way to any limit booked when the answer
- * came, the one that made the read to a limit newer than its reading.
+ * came, the one that made the read to a limit newer than its reading. Nor does it outweigh
+ * `seen`, the usage this start read itself to learn the account: a limit there is the answer,
+ * and one that cannot be measured stays unknown.
  */
-export async function observeShared(rt: Runtime, res: Resource, model: string) {
+export async function observeShared(
+  rt: Runtime,
+  res: Resource & { seen?: Reading | null },
+  model: string,
+) {
   const key = flightKey(rt, res, model);
   const running = flights.get(key);
+  if (running) running.shared = true;
+  const seen =
+    res.seen &&
+    measurement(
+      filterWindows(res.seen, res.provider, model),
+      res.account,
+      res.pluginId,
+      model,
+      Date.now(),
+    );
+  if (seen?.blocked && bookSeen(rt, seen, model, !!running))
+    return { joined: true, shared: true, reading: { reset: seen.until } };
   if (running) {
-    running.shared = true;
     const { reading, held } = await running.done;
-    return { joined: true, shared: true, reading: held ? { reset: held } : reading };
+    if (held) return { joined: true, shared: true, reading: { reset: held } };
+    return { joined: true, shared: true, reading: res.seen && !seen ? null : reading };
   }
   const own = observe(rt, res, model, true);
   const flight = flights.get(key);
@@ -337,6 +359,29 @@ export async function observeShared(rt: Runtime, res: Resource, model: string) {
   if (!flight?.shared) return { joined: false, shared: false, reading };
   const { left } = await flight.done;
   return { joined: false, shared: true, reading: left ? { reset: left } : reading };
+}
+
+/**
+ * Books the limit a start saw itself, if it cannot make a read of its own now: one of the same
+ * account is under way, maybe for another model. False: nothing is booked, the start goes on.
+ */
+function bookSeen(rt: Runtime, q: Quota, model: string, running: boolean) {
+  return transaction(rt.store.root, (j) => {
+    if (!running && (j.refresh[q.account] ?? 0) <= Date.now()) return false;
+    if (q.observed <= (j.auth?.[q.account] ?? -1)) return false;
+    bookLimit(j, q, model);
+    return true;
+  });
+}
+
+function bookLimit(j: Pick<Journal, "book">, q: Quota, model: string) {
+  const scope = q.accountBlocked ? q.account : keyFor(q.account, model);
+  const prev = j.book[scope];
+  j.book[scope] = {
+    until: Math.max(prev?.until ?? 0, q.until),
+    observed: Math.max(prev?.observed ?? 0, q.observed),
+    source: (prev?.until ?? 0) > q.until ? prev!.source : q.source,
+  };
 }
 
 /**
@@ -374,15 +419,8 @@ async function settleRead(
     if (!q.accountBlocked && accEntry && accEntry.observed <= q.observed)
       delete j.book[res.account];
     if (!q.blocked && modEntry && modEntry.observed <= q.observed) delete j.book[k];
-    if (q.blocked) {
-      const scope = q.accountBlocked ? res.account : k;
-      const prev = j.book[scope];
-      j.book[scope] = {
-        until: Math.max(prev?.until ?? 0, q.until),
-        observed: Math.max(prev?.observed ?? 0, q.observed),
-        source: (prev?.until ?? 0) > q.until ? prev!.source : q.source,
-      };
-    } else left = limit();
+    if (q.blocked) bookLimit(j, q, model);
+    else left = limit();
     return { q };
   });
   return { reading, held, left };
