@@ -164,6 +164,7 @@ import {
   turnOnMany,
 } from "./lib/routines-view.ts";
 import { errMessage, expandPath, isSandbox, Runtime } from "./lib/runtime.ts";
+import { confirmedResult } from "./lib/saysNothing.ts";
 import { maskSecrets } from "./lib/scrub.ts";
 import { selfUpdate } from "./lib/selfIdentity.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
@@ -1025,17 +1026,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     z.object({ mode: z.literal("write"), path: z.string().min(1) }),
     z.object({ mode: z.literal("reuse"), source: z.string().min(1) }),
   ]);
-
-  const confirmedResult = z
-    .string()
-    .trim()
-    .min(1)
-    .max(4000)
-    .nullable()
-    .default(null)
-    .describe(
-      "Pass null if no result is established. Otherwise give already established facts for the user, shown separately from the work being dispatched. No status, promises, routing, technical details or instructions for the worker. Do not repeat in the reply.",
-    );
 
   tool({
     name: "agents_task_start",

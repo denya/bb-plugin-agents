@@ -29,6 +29,7 @@ import { chatId, chatNum, sha256 } from "./ids.ts";
 import { markAnswers } from "./oneAnswer.ts";
 import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
+import { saysNothing } from "./saysNothing.ts";
 import {
   type AgentFile,
   type AgentJson,
@@ -258,6 +259,9 @@ export function materialize(lines: readonly ChatEntry[]): PublicEntry[] {
       if (current) out[at] = { ...current, ...line.set } as PublicEntry;
       continue;
     }
+    // AGT-636: stored before the word "null" was read as no result. Never shown.
+    if (line.kind === "agent" && line.eventKey?.startsWith("confirmed:") && saysNothing(line.text))
+      continue;
     index.set(line.id, out.length);
     out.push(line);
   }

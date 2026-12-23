@@ -80,6 +80,8 @@ export interface FrontDesk {
   dispatch?: { turn: string; attempts: Record<string, string>; separated?: string[] };
   /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
+  /** AGT-636: the last wake about approval cards (its key) and the cards it told of. */
+  cardTurn?: { turn: string; cards: string[] };
   /** Actual model and durable dispatch intent for this entry or wake. */
   route?: {
     key: string;
@@ -883,6 +885,8 @@ export interface UserEntry extends ChatBase {
           edit?: true;
           /** AGT-564: the work was stopped or closed before it had a result. */
           ended?: EndedWork;
+          /** AGT-636: a question that is an approval card: the card's id. */
+          card?: string;
         };
         /**
          * The user's own message the request was made from, as the plugin quoted it
@@ -974,6 +978,11 @@ export interface AgentEntry extends ChatBase {
   ownerProposalReview?: "reviewed" | "revoked";
   /** AGT-496: a choice card under this message. */
   choice?: ChoiceView;
+  /** AGT-636: the approval cards (`TaskEntry.cardId`) whose wake this reply was written in. */
+  aboutCard?: string[];
+  /** How the last of those cards ended; unset while one of them waits. */
+  cardOutcome?: TaskEntry["cardOutcome"];
+  cardSettledAt?: string;
 }
 
 /** A replied message, kept on the reply so it shows and reaches the agent unchanged. */
@@ -1015,6 +1024,8 @@ export interface TaskEntry extends ChatBase {
   cardId?: string;
   /** How that card ended; unset while it waits. */
   cardOutcome?: "done" | "declined" | "cancelled" | "expired" | "closed" | "dismissed";
+  /** AGT-636: when that was seen (ISO); missing on older lines. */
+  cardSettledAt?: string;
   /** B-142: a question that went to the asking agent (its name), not to the user. */
   askedOf?: string;
   /** AGT-504: it waits on the user as a card in the chat of `askedOf` (the front desk). */
@@ -1540,6 +1551,8 @@ export interface QuestionRef {
   revision: number;
   /** The exchange the holder answers on. */
   exchange: string;
+  /** AGT-636: the question is this approval card. */
+  card?: string;
 }
 
 /** B-142: a question an agent holds for another agent's work. */

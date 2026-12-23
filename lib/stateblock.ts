@@ -1,6 +1,7 @@
 // History, state, correlation and wake blocks for front-desk input.
 
 import { waitsForLine } from "./after.ts";
+import { outcomeLabel } from "./cardAsk.ts";
 import { ownBrief, plainWork, RECENT_MAX } from "./followup.ts";
 import { chatNum, sha256 } from "./ids.ts";
 import { isOpenMatter } from "./matters.ts";
@@ -237,7 +238,7 @@ function tailLine(entry: PublicEntry): string | null {
     case "user":
       return `${SENDER_NAME[entry.sender.kind]}: ${clip(one(entry.text), 400)}`;
     case "agent":
-      return `You: ${clip(one(splitResultDetails(entry.text).text), 400)}`;
+      return `You: ${clip(one(splitResultDetails(entry.text).text), 400)}${entry.aboutCard && entry.cardOutcome ? ` (settled since: the approval card is ${outcomeLabel(entry.cardOutcome)})` : ""}`;
     case "task":
       if (entry.event === "result" || entry.event === "review")
         return `Result «${one(entry.title)}»${inReplyTo(entry.inReplyTo)}: ${preview(entry.text ?? "", 400, entry.task, !!entry.details)}`;

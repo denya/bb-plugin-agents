@@ -111,13 +111,19 @@ export function cardBlock(text: string): string {
   return `${fence}\n${text.trim().replace(/<(?=\/?agents-)/g, "< ")}\n${fence}`;
 }
 
+/** Which steps an agent decides on an approval card, and which are the user's (AGT-636: files). */
+const TECHNICAL_STEPS =
+  "build, tests, a commit, the user's own repository, VM or BB threads; creating, moving or deleting files the work itself created; moving files inside the folder the request is about";
+const USER_STEPS =
+  "money, messages to people, privacy, or deleting the user's own data that the request did not ask to delete";
+
 function questionText(rt: Runtime, owner: string, task: Task, id: string, text: string): string {
   if (task.needsYou?.interactionId)
     return [
       `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, waits on an approval card (${id}):`,
       cardBlock(text),
       "",
-      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (build, tests, a commit, the user's own repository, VM or BB threads); a step about money, messages to people or privacy goes to the user. If you cannot decide, pass it with agents_question_answer { id: "${id}", pass: true }: the plugin asks the user. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (${TECHNICAL_STEPS}); a step about ${USER_STEPS} goes to the user. If you cannot decide, pass it with agents_question_answer { id: "${id}", pass: true }: the plugin asks the user. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
     ].join("\n");
   return [
     `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, has a question (${id}):`,
@@ -166,6 +172,7 @@ export async function sendQuestion(
       task: task.ref,
       revision: task.revision,
       exchange: x.id,
+      ...(q.interactionId ? { card: q.interactionId } : {}),
     },
   });
 }
@@ -884,6 +891,17 @@ export async function escalateQuestions(
   }
 }
 
+/** AGT-636: the approval cards of its own work that this agent's desk is asked to decide now. */
+export function openOwnCards(rt: Runtime, slug: string): string[] {
+  const { exchanges, tasks } = rt.store.require(slug);
+  return (exchanges.questions ?? []).flatMap((h) => {
+    if (h.state !== "open" || h.owner !== slug || h.forUser) return [];
+    const task = tasks.tasks.find((t) => t.ref === h.task);
+    const card = task?.needsYou?.interactionId;
+    return card && waitsOn(task, h) && task.needsYou?.askedOf === slug ? [card] : [];
+  });
+}
+
 /** Open questions this agent holds that their work still waits on (state block lines). */
 export function heldQuestionLines(rt: Runtime, holder: string): string[] {
   const held = (rt.store.get(holder)?.exchanges.questions ?? []).filter((h) => {
@@ -932,7 +950,7 @@ function agentHeldLines(rt: Runtime, holder: string, held: HeldQuestion[]): stri
   const others = held.filter((h) => h.owner !== holder);
   const ownLines = own.length
     ? [
-        `Your own work waits on approval cards. Decide each with agents_question_answer { id, decision: "allow" or "deny", answer: "why, in one line" }: you approve its technical steps (build, tests, a commit, the user's own repository, VM or BB threads). A step about money, messages to people or privacy is the user's: deny it or tell the user in one line that the card waits here in the chat. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+        `Your own work waits on approval cards. Decide each with agents_question_answer { id, decision: "allow" or "deny", answer: "why, in one line" }: you approve its technical steps (${TECHNICAL_STEPS}). A step about ${USER_STEPS} is the user's: deny it or tell the user in one line that the card waits here in the chat. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
         ...own.map((h) => `- ${h.id} · ${title(h)}: ${shown(h, 400)}`),
       ]
     : [];

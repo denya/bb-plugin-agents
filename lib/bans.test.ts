@@ -18,6 +18,25 @@ const use = (tool: string, details?: object): ApprovalDetail => ({
   ...(details ? { details: JSON.stringify(details, null, 2) } : {}),
 });
 
+test("AGT-636: file steps inside the folder a request is about", () => {
+  const at = "cd /srv/docs/trip && ";
+  const work = "/srv/bb/x/work-abc";
+  // Moves inside that folder and deletes of provably own files: an agent may allow them.
+  for (const c of [
+    `${at}mv a.pdf "99 OLD/"`,
+    `${at}mv a.pdf "99 OLD/" && rm -rf /tmp/markup`,
+    `${at}rm -rf tmp`,
+    `rm -rf ${work}/markup`,
+  ])
+    expect([c, commandBans(c, null, 0, work)]).toEqual([c, []]);
+  // Nothing on the card proves who made this folder: code leaves it to the user.
+  for (const c of [
+    `${at}mv a.pdf "99 OLD/" && rm -rf markup`,
+    "mkdir -p /srv/docs/trip/_m && rm -rf /srv/docs/trip/_m",
+  ])
+    expect([c, commandBans(c, null, 0, work)]).toEqual([c, ["destroy"]]);
+});
+
 test("done test 6a: shell deletes outside the worker's place are a ban; inside it they are not", () => {
   // A plugin-made worktree is the work's own folder.
   const ws = "/srv/bb/worktrees/thr_a/repo";

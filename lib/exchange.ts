@@ -3345,7 +3345,12 @@ async function deliverQuestion(rt: Runtime, r: PendingReturn): Promise<void> {
         ...(origin ? { origin } : {}),
         ...(tainted ? { tainted: true } : {}),
       },
-      returnOf: { kind: "question", title: r.title, ...(q.edit ? { edit: true as const } : {}) },
+      returnOf: {
+        kind: "question",
+        title: r.title,
+        ...(q.edit ? { edit: true as const } : {}),
+        ...(q.card ? { card: q.card } : {}),
+      },
     },
   });
 }

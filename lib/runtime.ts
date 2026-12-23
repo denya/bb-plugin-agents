@@ -171,6 +171,7 @@ import {
   frontDeskOf,
   heldQuestionLines,
   internalQuestion,
+  openOwnCards,
   QUESTION_ID_IN_TEXT,
   questionTarget,
   sendQuestion,
@@ -215,6 +216,7 @@ import {
 } from "./route.ts";
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
 import { hasNewerRun, probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
+import { saysNothing } from "./saysNothing.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, fence, WORKER_RULES } from "./seed.ts";
 import { eventOutcomesProblem, sweepSends } from "./send.ts";
@@ -2049,7 +2051,7 @@ export class Runtime {
       this.titleOf(slug),
       this.noteIdOf(slug),
     );
-    if (!text || notForUser(text)) return;
+    if (saysNothing(text) || notForUser(text)) return;
     const root = answerLink(task)?.root ?? turn;
     await this.append(slug, {
       kind: "agent",
@@ -3185,6 +3187,11 @@ export class Runtime {
     if (fd.threadId) await this.resetIfDirty(slug);
     // Every open question of the work rides on this wake (plan step 3).
     this.claimQuestions(slug, key);
+    if (key.endsWith(":card")) {
+      // AGT-636: the cards this wake lists. Sent again after they were decided, it keeps them.
+      const cards = openOwnCards(this, slug);
+      if (cards.length || fd.cardTurn?.turn !== key) fd.cardTurn = { turn: key, cards };
+    }
     const built = this.buildInput(slug, {
       branchNotes: await this.branchNotes(slug, task.exchange?.id),
       sender: { kind: "user" },
@@ -4133,7 +4140,14 @@ export class Runtime {
                       e.kind === "agent" && e.reportRoot === root && e.audience === "user",
                   )
               : [];
-          const repeated = earlier.find((e) => e.text === text && e.eventKey !== eventKey);
+          const aboutCard = this.cardsOfTurn(slug, turnId);
+          // AGT-636: the same words about another card are a new message.
+          const repeated = earlier.find(
+            (e) =>
+              e.text === text &&
+              e.eventKey !== eventKey &&
+              aboutCard.every((id) => e.aboutCard?.includes(id)),
+          );
           const sources =
             root && target.audience === "user"
               ? await this.branchNotes(
@@ -4211,6 +4225,7 @@ export class Runtime {
                 ...(ex.ids.length ? { vis: ex.ids } : {}),
                 ...(about ? { about } : {}),
                 ...(answers ? { answers } : {}),
+                ...(aboutCard.length ? { aboutCard } : {}),
                 eventKey,
               };
             };
@@ -4236,6 +4251,8 @@ export class Runtime {
               added = await this.store.append(slug, publish);
             }
             if (added) this.signal(slug, added.kind);
+            // The desk may have decided the card in this very turn.
+            if (aboutCard.length) await this.settleCardNotices(slug);
           }
           said = withoutVis(text);
           // An answer to another agent folds to a peer row: the card keeps the content.
@@ -9216,6 +9233,7 @@ export class Runtime {
    */
   async settleCards(slug: string): Promise<void> {
     const record = this.store.require(slug);
+    let settled = false;
     for (const e of this.store.view(slug)) {
       if (e.kind !== "task" || !e.cardId || e.cardOutcome) continue;
       const task = record.tasks.tasks.find((t) => t.ref === e.task);
@@ -9239,8 +9257,56 @@ export class Runtime {
         }
       } else outcome = "closed";
       if (!outcome) continue;
-      await this.store.patch(slug, e.id, { cardOutcome: outcome }, `${e.id}:card-${outcome}`);
+      await this.store.patch(
+        slug,
+        e.id,
+        { cardOutcome: outcome, cardSettledAt: nowIso() },
+        `${e.id}:card-${outcome}`,
+      );
+      settled = true;
       this.signal(slug, "task");
+    }
+    // The notice may stand in the chat of the agent that asked for the work.
+    for (const s of settled ? this.store.slugs() : [slug]) await this.settleCardNotices(s);
+  }
+
+  /** AGT-636: the approval cards the turn `key` was woken for. */
+  private cardsOfTurn(slug: string, key: string | null | undefined): string[] {
+    if (!key) return [];
+    const { cardTurn } = this.store.require(slug).agent.frontDesk;
+    if (cardTurn?.turn === key) return cardTurn.cards;
+    const e = this.store.entry(slug, key);
+    const card =
+      e?.kind === "user" && e.sender.kind === "agent" ? e.sender.returnOf?.card : undefined;
+    return card ? [card] : [];
+  }
+
+  /**
+   * AGT-636: a reply written in a card's wake («the card waits here») gets the card's
+   * outcome, once, when the last card it was about is settled. Read from the cards'
+   * own lines, so a run cut in between is made up at the next check.
+   */
+  private async settleCardNotices(slug: string): Promise<void> {
+    const open = this.store
+      .view(slug)
+      .filter((e) => e.kind === "agent" && !!e.aboutCard?.length && !e.cardOutcome);
+    if (!open.length) return;
+    const ended = new Map<string, { outcome: TaskEntry["cardOutcome"]; at: string }>();
+    for (const s of this.store.slugs())
+      for (const e of this.store.view(s))
+        if (e.kind === "task" && e.cardId && e.cardOutcome)
+          ended.set(e.cardId, { outcome: e.cardOutcome, at: e.cardSettledAt ?? "" });
+    for (const e of open) {
+      const ends = (e.kind === "agent" ? (e.aboutCard ?? []) : []).map((id) => ended.get(id));
+      if (ends.some((x) => !x)) continue;
+      const last = ends.reduce((a, b) => ((b?.at ?? "") >= (a?.at ?? "") ? b : a));
+      await this.store.patch(
+        slug,
+        e.id,
+        { cardOutcome: last?.outcome, cardSettledAt: last?.at || nowIso() },
+        `${e.id}:card-settled`,
+      );
+      this.signal(slug, "agent");
     }
   }
 
