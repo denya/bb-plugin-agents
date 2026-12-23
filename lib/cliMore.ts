@@ -85,7 +85,7 @@ import {
 } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines, updateSpec } from "./routines-import.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
-import { resolveSend, type SendView, sendStatus, submitSend } from "./send.ts";
+import { recordNone, resolveSend, type SendView, sendStatus, submitSend } from "./send.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { applyTidy, planTidy, type TidyRow, undoTidy } from "./tidyThreads.ts";
@@ -2843,6 +2843,33 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             events: options.event ?? [],
           }),
         ),
+    }),
+    "event-outcome": cliCommand({
+      summary:
+        "From a routine's running probe run: record that nothing is sent about messages of its batch, and why",
+      options: {
+        event: {
+          type: "string",
+          repeatable: true,
+          description: "An approved event; repeat for several",
+        },
+        all: { type: "boolean", description: "Every event of the batch" },
+        none: { type: "boolean", description: "Nothing to send" },
+        reason: { type: "string", description: "Why" },
+        json,
+      },
+      run: async ({ options }, ctx) => {
+        const events = options.event ?? [];
+        if (!options.none || !options.all === !events.length)
+          throw new PluginCliError("Give --none with either --all or --event, not both.", {
+            code: "usage",
+          });
+        const res = await recordNone(rt, ctx.threadId, {
+          events: options.all ? "all" : events,
+          reason: options.reason ?? "",
+        });
+        return out(options.json, res, `Nothing to send: ${res.count} recorded.`);
+      },
     }),
     "thread-send-status": cliCommand({
       summary: "Where a routine's own message to a thread stands, by its id or key",

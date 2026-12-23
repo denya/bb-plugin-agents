@@ -52,7 +52,7 @@ import {
   type SendState,
 } from "./sendStore.ts";
 import { StoreClosedError } from "./store.ts";
-import type { Routine } from "./types.ts";
+import type { Routine, Task } from "./types.ts";
 
 type Thread = Awaited<ReturnType<Sdk["threads"]["get"]>>;
 
@@ -113,13 +113,13 @@ function targetProblem(rt: Runtime, slug: string, r: Routine, t: Thread): string
 /**
  * What changed since the send was admitted, or null: the routine, its probe and the thread
  * are compared with the proof. The run's batch being settled is not a change (D-181).
- * The probes file must have been loaded.
+ * The probes file must have been loaded. "none": nothing is sent, so no thread is judged.
  */
 function rightsProblem(
   rt: Runtime,
   slug: string,
   proof: SendProof,
-  t: Thread | null,
+  t: Thread | null | "none",
 ): string | null {
   const rec = rt.store.get(slug);
   if (!rec || rec.agent.archivedAt) return "the agent is gone";
@@ -141,6 +141,7 @@ function rightsProblem(
     if (probeScopeHash(p) !== proof.probe.scope || p.trigger.rev !== proof.probe.triggerRev)
       return "the routine's probe was edited";
   }
+  if (t === "none") return null;
   return t ? targetProblem(rt, slug, r, t) : "That thread does not exist.";
 }
 
@@ -296,6 +297,82 @@ export function sendStatus(
     if (s?.slug !== slug) throw refuse(NOT_FOUND, "not_found");
     return viewOf(db, s);
   });
+}
+
+// ----- the outcome of each event of a batch ----------------------------------------------
+
+/** "Nothing to send" for events of this run's approved batch: all of them, or no record. */
+export async function recordNone(
+  rt: Runtime,
+  threadId: string | undefined,
+  a: { events: readonly string[] | "all"; reason: string },
+): Promise<{ kind: "none"; count: number }> {
+  const reason = maskSecrets(a.reason.trim());
+  if (!reason) throw refuse("Give the reason.", "usage");
+  const named = a.events === "all" ? null : a.events.map((e) => e.trim()).filter(Boolean);
+  if (named && !named.length) throw refuse("Name the events with --event, or --all.", "usage");
+  const who = runOf(rt, threadId);
+  const routine = who
+    ? rt.store.require(who.slug).routines.routines.find((x) => x.id === who.run.id)
+    : undefined;
+  if (!threadId || !who?.run.probe || !routine || !usesThreadSend(routine))
+    throw forbidden("Only a running probe run of a routine with approved sections records this.");
+  const { slug, task, run } = who;
+  await loadProbes(rt, slug);
+  return change(rt.store, (db) => {
+    // Read here, with no wait before the write. The accessor also checks the probe's own rights.
+    const approved = approvedRunEvents(rt, slug, task);
+    if (!approved) throw forbidden("This run has no approved batch now.");
+    const events = [...new Set(named ?? approved)];
+    if (events.some((e) => !approved.includes(e)))
+      throw forbidden("An event named here is not in this run's approved batch.");
+    const proof = {
+      routine: routine.id,
+      rev: run.rev,
+      run: run.run,
+      task: task.ref,
+      sender: threadId,
+      scope: routine.scopeHash,
+    };
+    const problem = rightsProblem(rt, slug, proof, "none");
+    if (problem) throw forbidden(`Not recorded: ${problem}`);
+    const had = events.map((event) => ({ event, was: db.disposition(slug, routine.id, event) }));
+    const taken = had.filter((x) => x.was && (x.was.kind !== "none" || x.was.reason !== reason));
+    if (taken.length)
+      throw refuse(
+        `Nothing recorded. These already have an outcome, which stays: ${taken.map((x) => x.event).join(", ")}. Name only the others.`,
+        "event_claimed",
+      );
+    const now = Date.now();
+    for (const { event, was } of had)
+      if (!was) db.addNone({ slug, routine: routine.id, event, reason, run: run.run, now });
+    return { kind: "none" as const, count: events.length };
+  });
+}
+
+/**
+ * Why a probe run may not end well yet, or null: the routine asks for an outcome of every
+ * message, and some have none, from this run or an earlier one. Without the approval of this
+ * very run nothing can be counted, so that fails too. Any state of a send is an outcome.
+ */
+export async function eventOutcomesProblem(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+): Promise<string | null> {
+  const run = task.routine;
+  const r = rt.store.get(slug)?.routines.routines.find((x) => x.id === run?.id);
+  if (!run?.probe || !r?.requireEventOutcomes || !usesThreadSend(r)) return null;
+  // A run may end right after a start, before anything else read the file.
+  await loadProbes(rt, slug);
+  const approved = approvedRunEvents(rt, slug, task);
+  if (!approved)
+    return "The approved batch of this run is gone or no longer valid, so its outcomes could not be checked.";
+  const events = [...new Set(approved)];
+  const missing = hasSends(rt.store.root)
+    ? look(rt.store.root, (db) => events.filter((e) => !db.disposition(slug, r.id, e)))
+    : events;
+  return missing.length ? `No outcome recorded for ${missing.length} message(s).` : null;
 }
 
 // ----- one line per thread -----------------------------------------------------------

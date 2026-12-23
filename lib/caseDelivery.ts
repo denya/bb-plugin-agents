@@ -64,7 +64,7 @@ import {
 import { workerTaskOf } from "./progress.ts";
 import { denial, modelCandidate, observe, resetDate, resource, timed } from "./quota.ts";
 import { bindRoute } from "./route.ts";
-import { scopeHashOf, unapproved } from "./routines.ts";
+import { scopeHashOf, unapproved, usesThreadSend } from "./routines.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 import { maskSecrets } from "./scrub.ts";
 import { type EventRowLike, reduceTurns, runningTurn, TURN_EVENT_TYPES } from "./turns.ts";
@@ -189,6 +189,7 @@ export async function saveCaseFact(
 ): Promise<Saved> {
   const a = spec.parse(data);
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === t.routine?.id);
+  if (r && usesThreadSend(r)) throw new Error("This routine sends with `bb agents thread-send`.");
   if (
     !r ||
     !t.routine ||

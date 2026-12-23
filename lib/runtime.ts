@@ -217,7 +217,7 @@ import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
 import { hasNewerRun, probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, fence, WORKER_RULES } from "./seed.ts";
-import { sweepSends } from "./send.ts";
+import { eventOutcomesProblem, sweepSends } from "./send.ts";
 import { hasSends } from "./sendStore.ts";
 import { placementOf } from "./sidebarSection.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
@@ -5194,6 +5194,20 @@ export class Runtime {
             .join("\n\n");
           parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
         }
+      }
+      // AGT-606: also when other work covered the batch, which would end the run quietly.
+      const unsettled =
+        parsed.status === "nothing" ||
+        parsed.status === "done" ||
+        parsed.status === null ||
+        (parsed.status !== "failed" && probeRunCovered(this, slug, task))
+          ? await eventOutcomesProblem(this, slug, task)
+          : null;
+      if (unsettled) {
+        if (task.routine) delete task.routine.covered;
+        parsed.status = "failed";
+        // First: the run's note keeps only the beginning.
+        parsed.text = [unsettled, parsed.text].filter(Boolean).join("\n\n");
       }
       // The report held at the park is told once, whatever the resumed turn says.
       const held = !missing && !told ? task.caseWait?.report : undefined;

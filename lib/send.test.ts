@@ -6,11 +6,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { threadAsk } from "./ask.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+import { decisionRevision } from "./probeClassify.ts";
+import { cachedProbes, loadProbes, saveProbes, setProbeApproval } from "./probes.ts";
 import { dropTitleCache, ownSendProblem, threadSend, trackRoute } from "./route.ts";
-import { saveRoutine, scopeHashOf } from "./routines.ts";
-import { resolveSend, sendDispatch, sendStatus, submitSend, sweepSends } from "./send.ts";
+import { bindProbe, saveRoutine, scopeHashOf, settleRun } from "./routines.ts";
+import { Runtime } from "./runtime.ts";
+import {
+  eventOutcomesProblem,
+  recordNone,
+  resolveSend,
+  sendDispatch,
+  sendStatus,
+  submitSend,
+  sweepSends,
+} from "./send.ts";
 import { look } from "./sendStore.ts";
-import { newAgentJson } from "./store.ts";
+import { newAgentJson, Store } from "./store.ts";
 import type { EventRowLike } from "./turns.ts";
 import type { Task } from "./types.ts";
 
@@ -88,6 +99,10 @@ async function world(sections = true) {
     {
       threadSections: { list: async () => [{ id: "sec_blue", name: "Blue" }] },
       environments: { get: async () => ({ id: "env_1", hostId: "host_1", path: space }) },
+      providers: {
+        list: async () => [],
+        models: async () => ({ models: [{ model: "one", id: "one", isDefault: true }] }),
+      },
     },
   );
   clean.push(async () => {
@@ -395,4 +410,118 @@ test("no right without approved sections, nor into another agent's thread", asyn
   await w.rt.store.create(newAgentJson({ slug: "peer", name: "Peer" }), "");
   w.rt.store.bindings.threads[T] = { agent: "peer" } as never;
   await expect(w.submit()).rejects.toMatchObject({ code: "forbidden" });
+});
+
+const E = ["inbox:signals#one@1", "inbox:signals#two@1", "inbox:signals#three@1"] as const;
+/** The same world, its run started by a probe with three approved messages. */
+async function probeWorld() {
+  const w = await world();
+  const { rt, r } = w;
+  r.requireEventOutcomes = true;
+  r.scopeHash = scopeHashOf(r);
+  const task = rt.store.task("s", "t_run001") as Task;
+  Object.assign(task, {
+    provider: "first",
+    model: "one",
+    where: { mode: "scratch" },
+    eventCursor: 0,
+    sources: [],
+    attachments: [],
+    authorised: [],
+    brief: "Report new signals.",
+  });
+  Object.assign(task.routine ?? {}, { probe: true });
+  await bindProbe(rt, "s", {
+    routine: r.id,
+    probe: {
+      trigger: { rules: ["Any signal"], mode: "on", model: "codex/one" },
+      sources: [{ kind: "inbox", name: "signals" }],
+      everyMinutes: 1,
+    },
+  });
+  await setProbeApproval(rt, "s", r.id, true, "all", Date.now());
+  const p = (await loadProbes(rt, "s")).probes[0];
+  if (!p?.trigger) throw new Error("no probe");
+  p.pending = {
+    run: "rr_00000001",
+    task: task.ref,
+    cursorAfter: {},
+    seenAdd: [],
+    firedAt: new Date().toISOString(),
+    approval: {
+      key: "approval",
+      revision: decisionRevision(rt, "s", p, r.title, p.trigger),
+      events: [...E],
+    },
+  };
+  await saveProbes(rt, "s");
+  await rt.store.saveTasks("s");
+  await rt.store.saveRoutines("s");
+  return { ...w, task };
+}
+
+test("outcomes: one of two that already has another is refused whole; the first record stays", async () => {
+  const { rt, task } = await probeWorld();
+  const none = (events: readonly string[] | "all", reason = "Known already.") =>
+    recordNone(rt, RUN, { events, reason });
+  expect(await eventOutcomesProblem(rt, "s", task)).toContain("for 3 message");
+  expect(await none([E[0]])).toEqual({ kind: "none", count: 1 });
+  await expect(none([E[1], E[0]], "Another reason.")).rejects.toMatchObject({
+    code: "event_claimed",
+  });
+  await expect(none([E[1], "inbox:signals#four@1"])).rejects.toMatchObject({ code: "forbidden" });
+  expect(await eventOutcomesProblem(rt, "s", task)).toContain("for 2 message");
+  // The same words again change nothing and fill the rest.
+  expect(await none("all")).toEqual({ kind: "none", count: 3 });
+  expect(await eventOutcomesProblem(rt, "s", task)).toBeNull();
+});
+
+test("outcomes: a run that ends right after a start is counted, not refused for an unread file", async () => {
+  const { rt } = await probeWorld();
+  await recordNone(rt, RUN, { events: "all", reason: "Known already." });
+  rt.dispose();
+  const store = new Store(rt.store.root);
+  await store.claimWriter();
+  await store.loadAll();
+  const next = new Runtime(rt.bb, store, rt.roles, rt.settings);
+  clean.push(async () => next.dispose());
+  expect(cachedProbes(next, "s")).toBeNull();
+  expect(await eventOutcomesProblem(next, "s", store.task("s", "t_run001") as Task)).toBeNull();
+});
+
+test("outcomes: a long report with none recorded fails the run, and its note says why", async () => {
+  const { rt, task } = await probeWorld();
+  const rec = rt.store.require("s");
+  rec.routines.runs.push({
+    id: "rr_00000001",
+    routine: task.routine?.id ?? "",
+    rev: 1,
+    slot: "one",
+    cause: "probe",
+    scheduledFor: null,
+    firedAt: new Date().toISOString(),
+    task: task.ref,
+    status: "running",
+    note: null,
+    started: true,
+  });
+  rt.onRoutineSettled = (slug, t) => settleRun(rt, slug, t);
+  const scope = { kind: "turn", turnId: "turn_1" };
+  const text = `STATUS: done\n${"A long report. ".repeat(60)}`;
+  const history = [
+    { seq: 1, type: "turn/started", scope, data: {} },
+    { seq: 2, type: "item/completed", scope, data: { item: { type: "agentMessage", text } } },
+    { seq: 3, type: "turn/completed", scope, data: { status: "completed" } },
+  ];
+  Object.assign(rt.sdk.threads.events, {
+    list: async ({ afterSeq }: { afterSeq?: string }) =>
+      history.filter((x) => x.seq > Number(afterSeq ?? 0)),
+  });
+  await rt.store.run("s", () => rt.processThread("s", RUN));
+  expect(task.state).toBe("failed");
+  expect(rec.routines.runs[0]).toMatchObject({
+    status: "failed",
+    note: expect.stringContaining("No outcome recorded for 3 message(s)."),
+  });
+  expect(task.result?.text).toContain("A long report.");
 });

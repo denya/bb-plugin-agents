@@ -367,6 +367,41 @@ export class DeliveryDb {
     return r ? { send_id: String(r.send_id ?? "") } : null;
   }
 
+  /** The first record of an event for the routine, whatever its kind and run. */
+  disposition(
+    slug: string,
+    routine: string,
+    event: string,
+  ): { kind: "send" | "none"; reason: string | null } | null {
+    const r = this.all(
+      "SELECT kind, reason FROM outcomes WHERE slug=? AND routine=? AND event=?",
+      slug,
+      routine,
+      event,
+    )[0];
+    return r ? (r as unknown as { kind: "send" | "none"; reason: string | null }) : null;
+  }
+  /** Nothing is sent about this event. A plain insert: a second record is an error. */
+  addNone(o: {
+    slug: string;
+    routine: string;
+    event: string;
+    reason: string;
+    run: string;
+    now: number;
+  }): void {
+    this.run(
+      `INSERT INTO outcomes (slug, routine, event, kind, reason, run, at)
+       VALUES (?, ?, ?, 'none', ?, ?, ?)`,
+      o.slug,
+      o.routine,
+      o.event,
+      o.reason,
+      o.run,
+      o.now,
+    );
+  }
+
   /**
    * Earlier messages to this thread that ended without a delivery and that no delivered
    * message has named yet.

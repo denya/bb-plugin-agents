@@ -30,7 +30,7 @@ import { classifyFailure } from "./limits.ts";
 import { pauseReason } from "./pause.ts";
 import { cachedProbes, probeApprovalValid, probeStopped } from "./probes.ts";
 import { modelCandidate, observe, resource, timed } from "./quota.ts";
-import { scopeHashOf, unapproved } from "./routines.ts";
+import { scopeHashOf, unapproved, usesThreadSend } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type { Task } from "./types.ts";
@@ -264,7 +264,7 @@ const caseRun = (rt: Runtime, slug: string, t: Task) =>
   !!t.routine &&
   !!rt.store
     .require(slug)
-    .routines.routines.find((r) => r.id === t.routine?.id)
+    .routines.routines.find((r) => r.id === t.routine?.id && !usesThreadSend(r))
     ?.action.brief.includes("[Case update");
 
 const CAUSES: Record<Cause | "file" | "model" | "text", string> = {
