@@ -163,18 +163,51 @@ export async function independentCheck(
   );
   if (!own?.[0].providerId || !own[1]?.model)
     return unavailable("The caller's own model could not be read, so none could be ruled out.");
+  await within(
+    rt.ensureContext().catch(() => undefined),
+    until,
+  );
+  const resolved = async (provider: string, model?: string, reasoning?: string) => {
+    const choice = await within(
+      resolveModel(
+        rt,
+        {
+          kind: "text",
+          where: { mode: "scratch" },
+          provider,
+          reasoning,
+          // Without a model: the provider's default.
+          ...(model ? { model } : {}),
+        },
+        { requireCatalog: true },
+      ).catch(() => null),
+      until,
+    );
+    return choice && !("error" in choice) ? choice : null;
+  };
+  // A catalog may give one model two names; runs and stored answers carry the resolved one.
   const excluded = new Set([
     ...(input.avoid ?? []),
     linkKey(task),
     `${own[0].providerId}/${own[1].model}`,
   ]);
-  const kept = storedChecks(rt.store, slug, inputHash).find((c) => !excluded.has(c.executor));
+  // Providers whose catalog cannot be read: an excluded name there may be any of their models.
+  const unread = new Set<string>();
+  await Promise.all(
+    [...excluded].map(async (name) => {
+      const at = name.indexOf("/");
+      const provider = name.slice(0, at);
+      const same = await resolved(provider, name.slice(at + 1));
+      if (same) excluded.add(linkKey(same));
+      // A name that a readable catalog lacks stays excluded as written.
+      else if (!(await resolved(provider))) unread.add(provider);
+    }),
+  );
+  const barred = (executor: string) =>
+    excluded.has(executor) || unread.has(executor.slice(0, executor.indexOf("/")));
+  const kept = storedChecks(rt.store, slug, inputHash).find((c) => !barred(c.executor));
   if (kept) return answered(kept);
 
-  await within(
-    rt.ensureContext().catch(() => undefined),
-    until,
-  );
   const providers = await within(
     rt.sdk.providers.list().catch(() => null),
     until,
@@ -182,28 +215,14 @@ export async function independentCheck(
   const tried = new Set<string>();
   for (const link of rt.fallbackRows().flat()) {
     if (Date.now() >= until) return unavailable(NO_TIME);
-    if (excluded.has(linkKey(link)) || (files.length && !PAGE_PROVIDERS[link.provider])) continue;
+    if (barred(linkKey(link)) || (files.length && !PAGE_PROVIDERS[link.provider])) continue;
     if (!providers?.some((p) => p.id === link.provider && p.available)) continue;
     const reasoning = link.reasoning ?? rt.settings.defaultWorkerReasoning;
-    const choice = await within(
-      resolveModel(
-        rt,
-        {
-          kind: "text",
-          where: { mode: "scratch" },
-          provider: link.provider,
-          reasoning,
-          // Without a model: the provider's default.
-          ...(link.model ? { model: link.model } : {}),
-        },
-        { requireCatalog: true },
-      ).catch(() => null),
-      until,
-    );
-    if (!choice || "error" in choice) continue;
+    const choice = await resolved(link.provider, link.model ?? undefined, reasoning);
+    if (!choice) continue;
     const { provider, model } = choice;
     const executor = `${provider}/${model}`;
-    if (excluded.has(executor) || tried.has(executor)) continue;
+    if (barred(executor) || tried.has(executor)) continue;
     tried.add(executor);
     const quota = await within(rt.executorQuota(provider, model), until);
     if (!quota?.free) {

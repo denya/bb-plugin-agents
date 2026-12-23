@@ -211,6 +211,57 @@ test("AGT-606: a stored answer is only for this agent, and never from a model th
   expect(storedChecks(x.store, "another", first.inputHash)).toEqual([]);
 });
 
+test("AGT-606: a model is excluded under each of its catalog names, for a new run and a stored answer", async () => {
+  const caller = (x: Awaited<ReturnType<typeof setup>>, model: string) => {
+    x.rt.sdk.threads.get = (async () => ({
+      providerId: "claude-code",
+      environmentId: "env",
+    })) as never;
+    x.rt.sdk.threads.defaultExecutionOptions = (async () => ({ model })) as never;
+  };
+  const catalog = async () => ({
+    models: [
+      { model: "m", id: "m-id", displayName: "First" },
+      { model: "n", id: "n-id", displayName: "Second" },
+    ],
+  });
+  for (const warm of [false, true])
+    for (const by of ["caller", "avoid"]) {
+      const x = await setup();
+      x.rt.settings.fallbackChain = "codex/m, claude-code/m";
+      x.rt.sdk.providers.models = catalog as never;
+      x.answers["claude-code"] = { text: say("kept-4") };
+      if (warm) expect((await x.check()).result).toBe("kept-4");
+      if (by === "caller") {
+        caller(x, "m-id");
+        x.usage.codex = 100;
+      }
+      const out = await x.check(by === "avoid" ? { avoid: ["claude-code/m-id"] } : {});
+      expect(out.state, `${by}, stored: ${warm}`).toBe("unavailable");
+      expect(JSON.stringify(out)).not.toContain("kept-4");
+      expect(x.asked).toHaveLength(warm ? 1 : 0);
+    }
+  // Another model of the provider stays allowed, also when the catalog lacks the excluded name.
+  for (const avoid of ["claude-code/n-id", "claude-code/retired"]) {
+    const x = await setup();
+    x.rt.sdk.providers.models = catalog as never;
+    expect(await x.check({ avoid: [avoid] })).toMatchObject({ provider: "claude-code" });
+  }
+  // The catalog cannot be read: the names cannot be compared, so the stored answer is not told.
+  const x = await setup();
+  x.rt.sdk.providers.models = catalog as never;
+  x.answers["claude-code"] = { text: say("kept-5") };
+  await x.check();
+  x.rt.sdk.providers.models = (async () => {
+    throw new Error("down");
+  }) as never;
+  const out = await x.check({ avoid: ["claude-code/m-id"] });
+  expect(out.state).toBe("unavailable");
+  expect(JSON.stringify(out)).not.toContain("kept-5");
+  // With nothing of that provider excluded, the stored answer needs no catalog.
+  expect((await x.check()).result).toBe("kept-5");
+});
+
 test("AGT-606: an insufficient answer is final for this material and keeps what is missing", async () => {
   const x = await setup();
   x.answers["claude-code"] = {
