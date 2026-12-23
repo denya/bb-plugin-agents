@@ -9,8 +9,8 @@ import {
   transaction,
   update,
 } from "./caseJournal.ts";
-import { denial, measurement, resetDate } from "./caseQuota.ts";
 import { fakeRuntime } from "./fakes.ts";
+import { denial, measurement, resetDate } from "./quota.ts";
 import { Roles } from "./roles.ts";
 import { scopeHashOf } from "./routines.ts";
 import { Runtime } from "./runtime.ts";

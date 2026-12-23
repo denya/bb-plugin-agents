@@ -15,7 +15,6 @@ import {
   transaction,
   unbound,
 } from "./caseJournal.ts";
-import { caseCandidate, observe, resource, timed } from "./caseQuota.ts";
 import {
   attachedPages,
   dropCopies,
@@ -30,6 +29,7 @@ import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import { pauseReason } from "./pause.ts";
 import { cachedProbes, probeApprovalValid, probeStopped } from "./probes.ts";
+import { modelCandidate, observe, resource, timed } from "./quota.ts";
 import { scopeHashOf, unapproved } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
@@ -836,7 +836,7 @@ async function stepOnce(
     const resets: number[] = [];
     for (const link of links) {
       if (pages && !home(link) && !limited) break;
-      const candidate = await caseCandidate(rt, host, "accept-edits", providers, link);
+      const candidate = await modelCandidate(rt, host, "accept-edits", providers, link);
       if (!candidate) continue;
       const pick = { ...candidate, provider: link.provider };
       const name = linkKey(pick);

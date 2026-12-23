@@ -1,6 +1,6 @@
 import { deskAudience, internalWork, reportId, reportState, taskRoot } from "./audience.ts";
-import { transaction } from "./caseJournal.ts";
 import { confirmedOwnerProposal } from "./ownerContinuation.ts";
+import { transaction } from "./stateDb.ts";
 // The plugin runtime: everything that talks to BB through bb.sdk. Pure logic
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue and owns the event handlers.
@@ -35,14 +35,6 @@ import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
 import { attachCase, caseMark } from "./caseFollow.ts";
-import {
-  anonymousAvailability,
-  lookupResource,
-  observe,
-  observeShared,
-  resource,
-  timed,
-} from "./caseQuota.ts";
 import {
   caseProblem,
   mayResume,
@@ -186,6 +178,14 @@ import {
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
+import {
+  anonymousAvailability,
+  lookupResource,
+  observe,
+  observeShared,
+  resource,
+  timed,
+} from "./quota.ts";
 import { READ_TOOLS, readOnlyCommand, readOnlyTool, secretPath } from "./readOnlyCommand.ts";
 import {
   attemptId,

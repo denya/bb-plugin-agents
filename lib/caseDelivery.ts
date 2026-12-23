@@ -45,7 +45,6 @@ import {
   unbound,
   update,
 } from "./caseJournal.ts";
-import { caseCandidate, denial, observe, resetDate, resource, timed } from "./caseQuota.ts";
 import { eventKeyOf, noteMet, openProblem, register, runKey, stepId } from "./caseSteps.ts";
 import { reconcileWork, sendToWork, workDispatch } from "./caseWork.ts";
 import { checkPages, pageFile, stepInput } from "./checkPages.ts";
@@ -63,6 +62,7 @@ import {
   probeStopped,
 } from "./probes.ts";
 import { workerTaskOf } from "./progress.ts";
+import { denial, modelCandidate, observe, resetDate, resource, timed } from "./quota.ts";
 import { bindRoute } from "./route.ts";
 import { scopeHashOf, unapproved } from "./routines.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
@@ -703,7 +703,7 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
   const now = Date.now();
   let unknown = false;
   for (const link of links) {
-    const candidate = await caseCandidate(rt, c.host, c.mode, providers, link);
+    const candidate = await modelCandidate(rt, c.host, c.mode, providers, link);
     if (!candidate) continue;
     const { model, reasoning } = candidate;
     const pair = keyFor(link.provider, model);

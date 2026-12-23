@@ -2,12 +2,19 @@
 // fallback on the same thread and on a new one, W3 nudge, W4 stop+continue,
 // the caps, a transient error waiting for provider-retry.
 
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { caseDispatch } from "./caseDelivery.ts";
 import { caseWorld } from "./caseFakes.ts";
+import { caseFile } from "./caseJournal.ts";
 import { fakeRuntime } from "./fakes.ts";
+import { observe, resource } from "./quota.ts";
 import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
+import { keyFor } from "./stateDb.ts";
 import { Store } from "./store.ts";
 import { retryTask, startTask } from "./tasks.ts";
 import type { TurnOutcome } from "./turns.ts";
@@ -1515,7 +1522,7 @@ test("AGT-594: direct task start and fallback accept antigravity-plus/gemini-hel
 test("AGT-595: stale limits.json and journal.book entries clear when live provider-usage is free, while 100% still falls back", async () => {
   const { rt, task } = await setup({ status: "idle", queuedMessageCount: 0 });
   const { keyFor, transaction } = await import("./caseJournal.ts");
-  const { BOOK_RECHECK_TTL_MS, observe, resource } = await import("./caseQuota.ts");
+  const { BOOK_RECHECK_TTL_MS, observe, resource } = await import("./quota.ts");
   const { writeLimitBook } = await import("./limits.ts");
 
   rt.settings.fallbackChain =
@@ -1749,7 +1756,7 @@ describe("AGT-610: concurrent quota reads", () => {
         },
       },
     });
-    const { resource } = await import("./caseQuota.ts");
+    const { resource } = await import("./quota.ts");
     const { keyFor, transaction } = await import("./caseJournal.ts");
     const { account } = (await resource(rt, "host_1", "claude-code"))!;
     const book = <T>(fn: (b: Record<string, unknown>) => T) =>
@@ -2044,6 +2051,105 @@ describe("AGT-610: concurrent quota reads", () => {
     } finally {
       globalThis.setTimeout = real;
     }
+    w.rt.dispose();
+  });
+
+  /** A new process that has loaded only what `code` imports. */
+  const fresh = (code: string) => {
+    const root = mkdtempSync(join(tmpdir(), "agents-state-"));
+    const cwd = join(import.meta.dir, "..");
+    const run = Bun.spawnSync([process.execPath, "-e", code, root], { cwd });
+    const said = `${run.stdout}${run.stderr}`;
+    const files = readdirSync(root);
+    rmSync(root, { recursive: true });
+    return { said, files };
+  };
+
+  test("AGT-606: a quota read after the plugin's load finds the state file", () => {
+    const { said, files } = fresh(`
+      await import("./server.ts");
+      const { observe } = await import("./lib/quota.ts");
+      const resetsAt = new Date(Date.now() + 3600000).toISOString();
+      const usage = { status: "ok", windows: [{ id: "week", usedPercent: 5, resetsAt }] };
+      const callRpc = async () => ({ accountKey: "k", observedAt: Date.now(), usage });
+      const rt = { store: { root: process.argv.at(-1) }, sdk: { plugins: { callRpc } } };
+      const res = { pluginId: "p", resourceId: "r", provider: "p", account: "a", key: "k" };
+      const read = await observe(rt, res, "m");
+      console.log("blocked:", read.q.blocked);
+      process.exit(0);
+    `);
+    expect(said).toBe("blocked: false\n");
+    expect(files).toEqual([basename(caseFile("/"))]);
+  });
+
+  test("AGT-606: with no registered location the state file fails and opens nothing", () => {
+    const { said, files } = fresh(`
+      const { transaction } = await import("./lib/stateDb.ts");
+      transaction(process.argv.at(-1), () => console.log("opened"));
+    `);
+    expect(said).toContain("The state file has no registered location");
+    expect(said).not.toContain("opened");
+    expect(files).toEqual([]);
+  });
+
+  test("AGT-606: a delivery and a worker's quota update on one file keep each other's changes", async () => {
+    const w = await caseWorld();
+    w.add("thr_root");
+    w.on.send = "silent";
+    const db = new Database(caseFile(w.root));
+    const raw = () => {
+      const rows = db.query("SELECT id, body FROM journal").all() as { id: number; body: string }[];
+      expect(rows.map((r) => r.id)).toEqual([1]);
+      return JSON.parse(rows[0]!.body);
+    };
+    const rest = (body: object) => ({ ...body, book: 0, cache: 0, refresh: 0 });
+    const res = (await resource(w.rt, "host_1", "first"))!;
+
+    // The worker's update makes the file; the delivery finds every field it needs in it.
+    expect(await observe(w.rt, res, "one", true)).toMatchObject({ q: { blocked: false } });
+    expect(rest(raw())).toEqual(rest({ cases: {}, claims: {}, roots: {} }));
+    await w.save(["thr_root"]);
+    w.journal((j) => {
+      j.auth = { other: 5 };
+      j.claims.other = "claim";
+      Object.assign(j, { later: { version: ["field"] } });
+    });
+    await w.drive();
+    const sent = raw();
+    expect(sent.claims).toEqual({ other: "claim", [res.account]: w.state().flight!.key });
+    expect(sent.cache[keyFor(res.account, "one")]).toBeDefined();
+
+    // A limit booked for the worker, with a delivery's commit while the usage is read.
+    const plugins = w.rt.sdk.plugins;
+    const callRpc = plugins.callRpc.bind(plugins);
+    plugins.callRpc = (async (a: Parameters<typeof callRpc>[0]) => {
+      w.journal((j) => {
+        j.claims.during = "read";
+      });
+      return callRpc(a);
+    }) as typeof callRpc;
+    w.on.blocked = "first";
+    expect(await observe(w.rt, res, "two", true)).toMatchObject({ q: { blocked: true } });
+    plugins.callRpc = callRpc;
+    const booked = raw();
+    sent.claims.during = "read";
+    expect(rest(booked)).toEqual(rest(sent));
+    expect(booked.book[res.account].until).toBeGreaterThan(Date.now());
+
+    // The delivery ends: its own claim goes, the worker's limit and readings stay.
+    const message = { type: "text", text: w.sends[0]!.text };
+    w.turn("thr_root", [message]);
+    await w.drive();
+    const done = raw();
+    expect(w.state().done).toHaveLength(1);
+    expect(done.claims).toEqual({ other: "claim", during: "read" });
+    expect(done).toMatchObject({
+      auth: { other: 5 },
+      later: { version: ["field"] },
+      book: booked.book,
+      cache: booked.cache,
+    });
+    db.close();
     w.rt.dispose();
   });
 });

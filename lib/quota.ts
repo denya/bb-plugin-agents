@@ -1,9 +1,8 @@
 import { z } from "zod";
-import { type CaseState, type Journal, keyFor, transaction } from "./caseJournal.ts";
-
 import { sha256 } from "./ids.ts";
 import { classifyFailure } from "./limits.ts";
 import type { Runtime } from "./runtime.ts";
+import { keyFor, type Quota, type State, transaction } from "./stateDb.ts";
 import { type EventRowLike, reduceTurns } from "./turns.ts";
 
 const resources = z.object({
@@ -35,15 +34,7 @@ const report = z.object({
   }),
 });
 export type Reading = z.infer<typeof report>;
-export type Quota = {
-  account: string;
-  source: string;
-  observed: number;
-  until: number;
-  blocked: boolean;
-  accountBlocked: boolean;
-  windows: string[];
-};
+export type { Quota };
 export function measurement(
   raw: Reading,
   account: string,
@@ -374,7 +365,7 @@ function bookSeen(rt: Runtime, q: Quota, model: string, running: boolean) {
   });
 }
 
-function bookLimit(j: Pick<Journal, "book">, q: Quota, model: string) {
+function bookLimit(j: Pick<State, "book">, q: Quota, model: string) {
   const scope = q.accountBlocked ? q.account : keyFor(q.account, model);
   const prev = j.book[scope];
   j.book[scope] = {
@@ -426,10 +417,10 @@ async function settleRead(
   return { reading, held, left };
 }
 
-export async function caseCandidate(
+export async function modelCandidate(
   rt: Runtime,
   host: string,
-  mode: CaseState["mode"],
+  mode: "auto" | "full" | "accept-edits",
   providers: Awaited<ReturnType<Runtime["sdk"]["providers"]["list"]>>,
   link: import("./fallback.ts").Link,
 ) {

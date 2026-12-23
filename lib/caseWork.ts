@@ -16,10 +16,10 @@ import {
   settle,
   update,
 } from "./caseJournal.ts";
-import { denial } from "./caseQuota.ts";
 import { openProblem } from "./caseSteps.ts";
 import { pauseReason } from "./pause.ts";
 import { syncSessionMode } from "./permission.ts";
+import { denial } from "./quota.ts";
 import { bindRoute } from "./route.ts";
 import { browserHolder, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { newRevision } from "./taskLife.ts";

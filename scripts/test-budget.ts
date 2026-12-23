@@ -266,7 +266,9 @@ import { testPlan } from "./test-area.ts";
 // unknown quota, no usable answer, one deadline, stored answers, insufficient, pages, changed pages.
 // AGT-606 (D-211): +1 for a model excluded from independent-check under each of its catalog names
 // (lib/check.test.ts): for the caller and for avoid, on a fresh run and on a stored answer.
-const TEST_CEILING = 2407;
+// AGT-606 (WP2): +3 for the state file (lib/recovery.test.ts): a delivery and a quota update keep each
+// other's changes, the loaded plugin finds the file, no registered location opens nothing.
+const TEST_CEILING = 2410;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
