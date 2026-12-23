@@ -290,7 +290,9 @@ import { testPlan } from "./test-area.ts";
 // refused or doubtful opening, the slot, permissions and later revisions of the work after a refusal,
 // a busy answer, a drop and a resend, work that moves to a new thread, targets that take none.
 // AGT-625 (P11): +1 for work with no send and no revision number (lib/workSend.test.ts).
-const TEST_CEILING = 2459;
+// AGT-627 (lane A): +7 for the overview's bar, a failed row's Retry and Close and the stops
+// (lib/houseView.test.ts, 6), and a failed run a later run made good (lib/houseWorks.test.ts, 1).
+const TEST_CEILING = 2466;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
