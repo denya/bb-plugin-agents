@@ -9,6 +9,7 @@ import {
   caseFile,
   joinCase,
   keyFor,
+  NO_BINDING,
   RESUME_TEXT,
 } from "./caseJournal.ts";
 import { caseProblem, outstanding } from "./caseSteps.ts";
@@ -285,6 +286,90 @@ test("an open or doubtful send is never rebound, by the sweep or by the command"
   expect(w.state().root).toBe("thr_root");
   await expect(bind()).rejects.toThrow("Unconfirmed");
   expect(w.sends).toHaveLength(1);
+});
+
+/** Old-form handovers: the thread each names, and what is true of it. */
+const NAMED: Record<string, (w: Awaited<ReturnType<typeof caseWorld>>) => string> = {
+  "a thread of another client": (w) => w.add("thr_else", { title: "Case @other_client" }).id,
+  "a thread with no settings": (w) => w.add("thr_bare", { environmentId: "" }).id,
+  "the same thread": () => "thr_root",
+  "the same thread in another mode": (w) => {
+    w.threads.get("thr_root")!.mode = "full";
+    return "thr_root";
+  },
+  "another fitting thread": (w) => w.add("thr_next").id,
+  "a fitting thread in another project": (w) => w.add("thr_away", { projectId: "project2" }).id,
+};
+
+test("an unconfirmed send stays held whatever thread the old form names, and goes out once", async () => {
+  const sent: Record<string, unknown> = {};
+  const checks: (() => void)[] = [];
+  for (const [name, thread] of Object.entries(NAMED)) {
+    const w = await caseWorld();
+    w.add("thr_root");
+    w.on.send = "silent";
+    await w.save([], old("thr_root"));
+    await w.drive();
+    w.later();
+    await w.drive();
+    const before = w.state();
+    const roots = w.journal((j) => j.roots);
+    expect(before.hold).toContain("Unconfirmed outcome");
+    expect(w.sends).toHaveLength(1);
+
+    w.on.send = "answer";
+    const id = thread(w);
+    const { projectId: project } = w.threads.get(id)!;
+    expect(await w.save([], { ...old(id), project }), name).toEqual({ state: "review" });
+    const after = w.state();
+    // The run that handed it over hears of the hold, as with the new form.
+    expect(caseProblem(w.rt, "s", w.run), name).not.toBeNull();
+    for (let i = 0; i < 4; i++) {
+      w.later();
+      await w.drive();
+    }
+    sent[name] = w.sends.map((s) => s.text.match(/fact-\d/)?.[0]).join();
+    checks.push(() => {
+      // Held as it was; the new update waits behind the one in doubt.
+      const pending = [...before.pending, expect.objectContaining({ event: "10|2" })];
+      expect(after, name).toEqual({ ...before, pending });
+      expect(w.state(), name).toEqual({ ...before, checked: 0, pending });
+      expect(w.journal((j) => j.roots)).toEqual(roots);
+      expect(w.notices().filter((n) => n.includes("Unconfirmed outcome"))).toHaveLength(1);
+    });
+  }
+  expect(sent).toEqual(Object.fromEntries(Object.keys(NAMED).map((name) => [name, "fact-1"])));
+  for (const check of checks) check();
+});
+
+test("any other hold still gives way to the old form as before", async () => {
+  for (const hold of [
+    AMBIGUOUS,
+    NO_BINDING,
+    "Case destination is outside this routine's approved scope.",
+    "Account changed. Confirm the case binding.",
+    "No fitting thread: the thread is archived.",
+  ]) {
+    const w = await caseWorld();
+    w.add("thr_root");
+    w.add("thr_next");
+    await w.save([], old("thr_root"));
+    w.journal((j) => {
+      const c = Object.values(j.cases)[0]!;
+      c.hold = hold;
+      if (hold.startsWith("No fitting")) c.stop = { code: "archived", n: 1 };
+    });
+    await w.save([], old("thr_root"));
+    expect(w.state().hold).toBe(hold);
+    await w.save([], old("thr_next"));
+    expect(w.state().hold).toBe(AMBIGUOUS);
+    for (let i = 0; i < 8; i++) {
+      w.later();
+      await w.drive();
+    }
+    expect(w.state()).toMatchObject({ root: "thr_root", pending: [] });
+    expect(w.sends.map((s) => s.thread)).toEqual(["thr_root", "thr_root", "thr_root"]);
+  }
 });
 
 test("the command binds an archived old case only to a thread of the same client", async () => {

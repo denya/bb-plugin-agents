@@ -144,6 +144,7 @@ export const caseFile = (root: string) => join(root, "case-delivery.sqlite");
 export const retryMs = 300000;
 export const NO_BINDING = "Missing binding or execution settings";
 export const AMBIGUOUS = "ambiguous binding";
+const UNCONFIRMED = "Unconfirmed outcome. Check the case before retrying.";
 const RESUME_HEAD = "[Case update] Resume only the missing registered steps.";
 export const RESUME_TEXT = `${RESUME_HEAD} Use the previous fact in this thread. Never repeat filing or an earlier write. A step that answers insufficient or unavailable is final: report it as not checked with its findings and do not send the same material again.`;
 /** A resume request, also one saved by an earlier version with a shorter text. */
@@ -385,6 +386,8 @@ export function placeNamed(j: Journal, key: string, initial: CaseState) {
   const c = j.cases[key] ?? initial;
   j.cases[key] = c;
   c.caseKey ??= initial.caseKey;
+  // AGT-622: another hold would let the update in doubt go out a second time.
+  if (c.hold === UNCONFIRMED) return c;
   const anchor = keyFor(initial.project, initial.root);
   if (
     !initial.root ||
@@ -555,7 +558,7 @@ export function settle(
     settleSameText(c, j, c.pending.shift()!);
     c.delay = 0;
     c.tried = [];
-  } else c.hold = "Unconfirmed outcome. Check the case before retrying.";
+  } else c.hold = UNCONFIRMED;
   if (j.claims[a] === flight.key) delete j.claims[a];
   delete c.flight;
   c.due = 0;
