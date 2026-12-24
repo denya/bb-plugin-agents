@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { answerPage, markAnswers } from "./oneAnswer.ts";
+import { answerPage, confirmedTurn, markAnswers } from "./oneAnswer.ts";
 import { withReplyChain } from "./replyChain.ts";
 import type { PublicEntry } from "./types.ts";
 
@@ -64,6 +64,11 @@ test("a late result leads to its question and the question to its newest answer"
   expect(chains(chat.map((e) => (e.id === id(3) ? progress : e)))[id(1)]).toEqual({
     from: { id: id(6), count: 1 },
   });
+  // Nor are the older ones, stored without the mark.
+  const older = desk(3, "Order parts · in progress", { answer: { root: id(1) } });
+  expect(chains(chat.map((e) => (e.id === id(3) ? older : e)))[id(1)]).toEqual({
+    from: { id: id(6), count: 1 },
+  });
 });
 
 test("a follow-up's result answers the follow-up, not the first question of that work", () => {
@@ -103,6 +108,46 @@ test("the stored question wins over the nearest one", () => {
   expect(followUp("t_one")[id(4)]).toEqual({ to: { id: id(2), text: "And a spare?" } });
   // Nothing in the entry names the follow-up: the root it states stands.
   expect(followUp(null)[id(4)]).toEqual(first);
+});
+
+test("a confirmed answer leads to the follow-up its key names", () => {
+  const chat = (turn: string) =>
+    chains([
+      you(1, "Order the parts"),
+      you(2, "And a spare?"),
+      desk(3, "Order parts · in progress", { progress: true }),
+      desk(4, "A spare is ordered.", {
+        about: "t_one",
+        answer: { root: id(1) },
+        eventKey: `confirmed:${turn}:${id(1)}:k1`,
+      }),
+    ]);
+  expect(chat(id(2))[id(4)]).toEqual({ to: { id: id(2), text: "And a spare?" } });
+});
+
+test("a confirmed answer whose key names no message of the user keeps its root", () => {
+  // The turn is a wake, an entry of the desk, or one this chat does not hold.
+  for (const turn of ["wake:t_one:1", id(3), id(9)])
+    expect(
+      chains([
+        you(1, "Order the parts"),
+        you(2, "And a spare?"),
+        desk(3, "One moment."),
+        desk(4, "A spare is ordered.", {
+          about: "t_one",
+          answer: { root: id(1) },
+          eventKey: `confirmed:${turn}:${id(1)}:k1`,
+        }),
+      ])[id(4)],
+    ).toEqual({ to: { id: id(1), text: "Order the parts" } });
+});
+
+test("the turn in a confirmed key", () => {
+  expect(confirmedTurn(`confirmed:${id(2)}:${id(1)}:k1`)).toBe(id(2));
+  expect(confirmedTurn(`confirmed:${id(2)}:run:daily:k1`)).toBe(id(2));
+  for (const key of [`confirmed:wake:t_one:1:${id(1)}:k1`, `reply:${id(2)}:k1`, "confirmed:", ""])
+    expect(confirmedTurn(key)).toBeUndefined();
+  expect(confirmedTurn(undefined)).toBeUndefined();
 });
 
 test("two questions answered side by side keep a link each", () => {

@@ -1,6 +1,7 @@
 // Display lineage only. Never pass these links to instruction, permission or routing checks.
 
 import { rowTiers } from "./chatTier.ts";
+import { peerFold } from "./peerLine.ts";
 import type { AgentEntry, PublicEntry, Task, TaskEntry } from "./types.ts";
 import { substantiveReply } from "./wakeDup.ts";
 import { wakeRefOf } from "./wakeRef.ts";
@@ -62,9 +63,19 @@ export function deskLink(entries: PublicEntry[], key: string | null | undefined)
 }
 
 /**
+ * AGT-637: the turn whose confirmed result an entry shows, from its stored key
+ * `confirmed:<turn>:<root>:…` (Runtime.dispatched). The root can hold a colon
+ * itself; a turn that is no chat entry (a wake) names no question.
+ */
+export function confirmedTurn(eventKey: string | undefined): string | undefined {
+  return /^confirmed:(c_\d+):/.exec(eventKey ?? "")?.[1];
+}
+
+/**
  * AGT-637: the user's message each answer answers, by the answer's id, from what
  * is stored and never from where it stands: the turn that asked (`reportRoot`),
- * the user's own reply to that work (`replyTo`), then the root of the answer. A
+ * the user's own reply to that work (`replyTo`), the turn that confirmed the
+ * result (confirmedTurn), then the root of the answer. A
  * reply on a result it read answers what the result answered.
  */
 export function questions(entries: readonly PublicEntry[]): Map<string, string> {
@@ -82,10 +93,22 @@ export function questions(entries: readonly PublicEntry[]): Map<string, string> 
       known(e.reportRoot) ??
       out.get(e.answer?.source ?? "") ??
       followUp.get(work ?? "") ??
+      known(confirmedTurn(e.eventKey)) ??
       known(e.answer?.root);
     if (question) out.set(e.id, question);
   }
   return out;
+}
+
+/**
+ * A message between agents that folds into their line, and nothing else: when
+ * unsure, the row is a boundary. An approval, a notice and the agent's own note
+ * can fold or show small too, but they are words to the user.
+ */
+function agentsTraffic(e: PublicEntry): boolean {
+  if (e.kind === "task" || e.ownNote) return false;
+  if (e.kind === "user" && e.sender.kind !== "agent") return false;
+  return peerFold(e) !== null;
 }
 
 /**
@@ -96,7 +119,7 @@ export function questions(entries: readonly PublicEntry[]): Map<string, string> 
  * (lib/replyChain.ts) leads back to the question. A failure always starts its
  * own block: it is news, also under an answer already read. One exception, from
  * AGT-556: the agent's reply on a result it just read joins that result across
- * folded lines of the agents, never across a message.
+ * folded messages between agents (agentsTraffic), never across another row.
  */
 export function answerParts(entries: readonly PublicEntry[], shown = entries) {
   const groups = new Map<string, Part[]>();
@@ -107,9 +130,10 @@ export function answerParts(entries: readonly PublicEntry[], shown = entries) {
   for (const [i, e] of entries.entries()) {
     const part = answerPart(e);
     if (!part) {
-      const drawn = tier(shown[i] ?? e);
-      if (drawn === "talk") open = [];
-      else if (drawn === "activity") apart = true;
+      const row = shown[i] ?? e;
+      const drawn = tier(row);
+      if (drawn === "activity" && agentsTraffic(row)) apart = true;
+      else if (drawn !== "hidden") open = [];
       continue;
     }
     const first = open[0];

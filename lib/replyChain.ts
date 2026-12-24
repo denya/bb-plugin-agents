@@ -7,6 +7,7 @@
 
 import { internalWork, oneLineResult, rowTiers } from "./chatTier.ts";
 import { questions } from "./oneAnswer.ts";
+import { isProgress } from "./reply.ts";
 import type { PublicEntry } from "./types.ts";
 
 export interface ReplyChain {
@@ -28,7 +29,7 @@ function firstWords(e: PublicEntry): string {
 /** An answer to the user that shows as a message, not as a line, a question or a sign of work. */
 function isAnswer(e: PublicEntry): boolean {
   if (e.kind === "agent")
-    return !e.answers && !e.choice && !e.progress && e.audience !== "internal";
+    return !e.answers && !e.choice && !isProgress(e) && e.audience !== "internal";
   return (
     e.kind === "task" &&
     ["result", "review", "failed"].includes(e.event) &&

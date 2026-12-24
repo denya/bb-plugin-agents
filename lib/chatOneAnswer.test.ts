@@ -378,3 +378,37 @@ test("AGT-637: what the page draws decides what stands between two parts", () =>
   const folded = say(4, "Noted.", { audience: "internal" });
   expect(page([result, folded, summary]).map((e) => e.id)).toEqual([result.id, folded.id]);
 });
+
+// The reply that read a compact result, with a row for the user between the two.
+for (const [state, row] of [
+  ["an open approval", { choice: "open" }],
+  ["a closed approval", { choice: "closed" }],
+  ["a visible notice", { kind: "notice", level: "info", text: "Read access was added." }],
+] as const)
+  test(`AGT-637: a summary stays below ${state}`, () => {
+    const ask = {
+      id: "c_000001",
+      ts: a.ts,
+      kind: "user",
+      text: "Check the links",
+      sender: { kind: "user" },
+      replyTo: null,
+      attachments: [],
+    } as unknown as PublicEntry;
+    const link = { root, revision: 1 };
+    const result: TaskEntry = { ...a, id: "c_000003", compact: "on", answer: link };
+    const between =
+      "choice" in row
+        ? say(4, "May I change the links?", {
+            choice: {
+              id: "ch_1",
+              question: "approval: change the links",
+              options: ["Yes", "No"],
+              state: row.choice,
+            } as unknown as AgentEntry["choice"],
+          })
+        : ({ id: "c_000004", ts: a.ts, ...row } as unknown as PublicEntry);
+    const summary = say(5, "Two links are wrong.", { answer: { root, source: result.id } });
+    const order = page([ask, result, between, summary]).map((e) => e.id);
+    expect(order.slice(-2)).toEqual([between.id, summary.id]);
+  });
