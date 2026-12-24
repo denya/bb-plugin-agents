@@ -777,11 +777,10 @@ export async function answerQuestion(
       }
       const entryId = t.needsYou?.entryId;
       if (entryId) await rt.settleQuestionEntry(held.owner, entryId, "answered", holderName);
-      // AGT-376 (3): the user answered in their own message to this desk: their word.
-      const fromUser = userTurn(rt, holder);
-      const head = fromUser
-        ? "Answer from the user:"
-        : grade === "delegate"
+      // AGT-644: this text is the desk's own, also in the user's turn: the heading names who
+      // wrote it. The user's words go only as they are stored (deliverUserAnswer).
+      const head =
+        grade === "delegate"
           ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Technical work never waits for an approval. ${BANS_NEED_USER}`
           : grade === "requester"
             ? `Answer from «${holderName}», who asked for this work: it answers your question; go on without asking again. ${BANS_NEED_USER}`
@@ -795,8 +794,9 @@ export async function answerQuestion(
           rt,
           held.owner,
           t,
-          `${head}\n${answer}${noBan && !fromUser ? `\n\n${NO_BAN_LINE}` : ""}`,
-          { fromUser, shown: fromUser ? answer : `${holderName}: ${answer}` },
+          `${head}\n${answer}${noBan ? `\n\n${NO_BAN_LINE}` : ""}`,
+          // AGT-376 (3): what the user's own turn answers waits for no free worker slot.
+          { fromUser: userTurn(rt, holder), shown: `${holderName}: ${answer}` },
         );
       } catch (err) {
         // The task still waits: the entry is not answered after all.

@@ -225,7 +225,7 @@ test("off: the front desk gets no agents_recall and workers no memory line; on: 
     ...rt.settings,
     workerMemoryHint: "Recall background with the my-memory skill.",
   };
-  await startTask(rt, "s", brief);
+  await startTask(rt, "s", { ...brief, brief: "Do it again." });
   expect(rt.store.require("s").tasks.tasks.at(-1)?.brief).toContain("my-memory");
   // A test agent's worker gets no memory line.
   await rt.store.create(newAgentJson({ slug: "sandbox-w", name: "W" }), "");

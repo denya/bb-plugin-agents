@@ -2,12 +2,17 @@
 // background work. A stranded row in BB's queue of an idle desk, a background
 // desk turn that runs (or hangs on an approval), and a turn that went quiet
 // must not keep the user's held messages in the outbox.
+
 import { expect, test } from "bun:test";
-import { undeliveredFor } from "./exchange.ts";
-import { fakeRuntime, startTurn } from "./fakes.ts";
+import { markTainted } from "./ask.ts";
+import { ask, undeliveredFor } from "./exchange.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
+import { USER_REFERENCE_HEADING, USER_SOURCE_HEADING } from "./handoffPhrases.ts";
+import { A, B, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { Roles } from "./roles.ts";
 import { DESK_QUIET_MS, Runtime, STRANDED_MS } from "./runtime.ts";
 import { Store } from "./store.ts";
+import { startTask } from "./tasks.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const key = (n: number) => `ck_${String(n).padStart(16, "0")}`;
@@ -437,7 +442,7 @@ test("a reminder is not added while the request still waits undelivered", async 
 });
 
 test("the same work is not queued twice, and the queue holds at most MAX_QUEUED", async () => {
-  const { startTask, MAX_QUEUED } = await import("./tasks.ts");
+  const { MAX_QUEUED } = await import("./tasks.ts");
   const { rt } = await fakeRuntime(
     {},
     {
@@ -463,9 +468,166 @@ test("the same work is not queued twice, and the queue holds at most MAX_QUEUED"
   );
 });
 
+test("a queued start is a repeat by its message and exact text, not by an edited brief (AGT-644)", async () => {
+  const { rt, store } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        models: async () => ({ models: [], modelLoadError: null }),
+        list: async () => [],
+      },
+    },
+  );
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
+  const start = (brief: string, over = {}) =>
+    startTask(rt, "s", {
+      title: "Audit",
+      brief,
+      where: { mode: "scratch" },
+      kind: "text",
+      ...over,
+    });
+  // Two texts that differ only in the folder they name are two works.
+  const one = await start("Compare ./work-first/ with the plan.");
+  const two = await start("Compare ./work-second/ with the plan.");
+  expect(two.ref).not.toBe(one.ref);
+  expect((await start("Compare ./work-second/ with the plan.")).ref).toBe(two.ref);
+  // Two messages of the user in the same words are two dispatches; one of them twice is one.
+  const say = async (n: number) => {
+    const entry = await store.append("s", {
+      kind: "user",
+      text: "Once more.",
+      clientKey: key(n),
+      sender: { kind: "user" },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: n,
+      intentSeq: null,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    });
+    if (!entry) throw new Error("append failed");
+    startTurn(store.require("s").agent.frontDesk, entry.id);
+  };
+  const waits = { after: one.ref };
+  await say(1);
+  const first = await start("Check it.", waits);
+  expect((await start("Check it.", waits)).ref).toBe(first.ref);
+  await say(2);
+  expect((await start("Check it.", waits)).ref).not.toBe(first.ref);
+});
+
+test("a queued start is a repeat only when nothing that changes the work differs (AGT-644)", async () => {
+  const { rt, store, comments } = await handoffWorld();
+  store.require(A).agent.frontDesk.turnEntryId = "wake:t_x:1";
+  const start = (over: object = {}) => startTask(rt, A, { ...work, brief: "Check it.", ...over });
+  const task = (ref: string) => store.task(A, ref) as Task;
+  for (const [over, base] of [
+    [{ matter: "East" }, { matter: "West" }],
+    [{ matter: "East" }, {}],
+    [{ chain: true }, {}],
+    [{ why: "East only." }, { why: "West only." }],
+    [{ wake: true }, {}],
+    [{ verify: true }, {}],
+    [{ strictModel: true }, {}],
+    [{ separate: true }, {}],
+  ]) {
+    store.require(A).tasks.tasks = [];
+    const one = await start(base);
+    const two = await start(over);
+    expect([over, two.ref === one.ref]).toEqual([over, false]);
+    // Each again is the same work.
+    expect([over, (await start(over)).ref]).toEqual([over, two.ref]);
+    if (over?.why) expect(task(two.ref).brief).toContain("East only");
+    if (over?.matter) expect(task(two.ref).matter?.title).toBe("East");
+  }
+  // The same item the check read another way is another right.
+  store.require(A).tasks.tasks = [];
+  const item = { authorised: ["file the form"] };
+  const clear = await start(item);
+  const checker = rt.banChecker;
+  rt.banChecker = async () => ({ failure: "down", model: "test", ms: 1 }) as never;
+  const unchecked = await start(item);
+  rt.banChecker = checker;
+  expect(unchecked.ref).not.toBe(clear.ref);
+  expect((await start(item)).ref).toBe(clear.ref);
+  // A repeat on a card leaves no second REQUEST.
+  const carded = await start({ card: CARD });
+  expect((await start({ card: CARD })).ref).toBe(carded.ref);
+  expect(comments).toHaveLength(1);
+  // Blank text is one instruction, however it is typed (the first work holds the start back).
+  const words = await userTurn(store, A, "Check the list.");
+  const blank = await start({ brief: "", after: clear.ref });
+  expect((await start({ brief: " \n ", after: clear.ref })).ref).toBe(blank.ref);
+  // Queued by an older version: no guess and no double; another message is not held up by it.
+  delete task(blank.ref).dispatch;
+  const count = store.require(A).tasks.tasks.length;
+  await expect(start({ brief: "", after: clear.ref })).rejects.toThrow(blank.ref);
+  expect(store.require(A).tasks.tasks).toHaveLength(count);
+  expect(task(blank.ref).turn).toBe(words);
+  await userTurn(store, A, "Check the list.");
+  expect((await start({ brief: "", after: clear.ref })).ref).not.toBe(blank.ref);
+});
+
+test("any argument counts in what a queued start is, one the plugin does not name too (AGT-644)", async () => {
+  const { rt, store } = await handoffWorld();
+  store.require(A).agent.frontDesk.turnEntryId = "wake:t_x:1";
+  const start = (over: object = {}) => startTask(rt, A, { ...work, brief: "Check it.", ...over });
+  const { ref } = await start();
+  const later = await start({ addedLater: { b: 1, a: [2] } });
+  expect(later.ref).not.toBe(ref);
+  expect((await start({ addedLater: { a: [2], b: 1 } })).ref).toBe(later.ref);
+  expect((await start({ addedLater: undefined })).ref).toBe(ref);
+});
+
+test("two broader checks of different answers are two works; a bad answer link is refused (AGT-644)", async () => {
+  const { rt, store } = await handoffWorld();
+  await userTurn(store, A, "Check both lists.");
+  const start = (over: object = {}) => startTask(rt, A, { ...work, brief: "Check it.", ...over });
+  const parent = async (title: string) => (await start({ title, independentAnswer: true })).ref;
+  const [one, two] = [await parent("First list"), await parent("Second list")];
+  const wide = { title: "Broader check", after: one, coversAnswer: true };
+  const refs = [
+    (await start({ ...wide, answerOf: one })).ref,
+    (await start({ ...wide, answerOf: two })).ref,
+  ];
+  expect(refs.map((r) => store.task(A, r)?.answer?.covers)).toEqual([one, two]);
+  expect(refs.map((r) => store.task(A, r)?.state)).toEqual(["queued", "queued"]);
+  // Each again is the same work, an independent one too.
+  expect((await start({ ...wide, answerOf: two })).ref).toBe(refs[1] as string);
+  const { tasks } = store.require(A);
+  tasks.tasks = tasks.tasks.filter((t) => t.ref !== refs[0]);
+  const apart = { ...wide, coversAnswer: undefined, independentAnswer: true };
+  expect((await start(apart)).ref).toBe((await start(apart)).ref);
+  const count = store.require(A).tasks.tasks.length;
+  await expect(start({ ...wide, answerOf: "t_none00" })).rejects.toThrow("answerOf");
+  expect(store.require(A).tasks.tasks).toHaveLength(count);
+});
+
+test("a start repeated after the turn read outside text is other work, with no approval (AGT-644)", async () => {
+  const w = await handoffWorld();
+  const { rt, store } = w;
+  await userTurn(store, A, "Send the list.");
+  await ask(rt, A, { agent: B, request: "Take the list." });
+  receive(w);
+  const clean = await startTask(rt, B, work);
+  expect((await startTask(rt, B, work)).ref).toBe(clean.ref);
+  markTainted(rt, B);
+  const tainted = await startTask(rt, B, work);
+  expect(tainted.ref).not.toBe(clean.ref);
+  expect(store.task(B, clean.ref)?.startTainted).toBeUndefined();
+  expect(store.task(B, clean.ref)?.brief).toContain(USER_SOURCE_HEADING);
+  expect(store.task(B, tainted.ref)?.startTainted).toBe(true);
+  expect(store.task(B, tainted.ref)?.brief).toContain(USER_REFERENCE_HEADING);
+  expect(store.task(B, tainted.ref)?.brief).not.toContain(USER_SOURCE_HEADING);
+});
+
 // AGT-376 (3a): the user's own message is never turned away by the queue's length.
 test("a start from the user's own turn passes a full queue", async () => {
-  const { startTask, MAX_QUEUED } = await import("./tasks.ts");
+  const { MAX_QUEUED } = await import("./tasks.ts");
   const { rt } = await fakeRuntime(
     {},
     {

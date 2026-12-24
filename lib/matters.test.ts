@@ -211,7 +211,7 @@ function matterTask(i: number): Task {
   return t;
 }
 
-test("done 3: 35 open matters; an unnamed start about matter 33 is refused once naming the key; separate: true starts", async () => {
+test("done 3: 35 open matters; an unnamed start about matter 33 is new work, naming the matter goes on in its record", async () => {
   const { rt, rec } = await world();
   for (let i = 0; i < 35; i++) rec.tasks.tasks.push(matterTask(i));
   await userTurn(rt, "по клиенту 33");
@@ -220,8 +220,9 @@ test("done 3: 35 open matters; an unnamed start about matter 33 is refused once 
     brief:
       "Book the residence permit appointment for client Client33 Surname33 (@client_33), case folder 2026_33_CLIENT33.",
   });
-  await expect(startTask(rt, "s", args)).rejects.toThrow(/matter: "client33 surname33"/);
-  const out = await startTask(rt, "s", { ...args, separate: true });
+  // AGT-644: the same name and folder in the texts tie nothing.
+  const out = await startTask(rt, "s", args);
+  expect(rec.tasks.tasks).toHaveLength(36);
   // AGT-308: the user's own message starts its work whatever the limit.
   expect(out.state).toBe("starting");
   // Naming the matter goes on in its record instead (refused here only because it has no thread).

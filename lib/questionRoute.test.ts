@@ -250,7 +250,7 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
 });
 
 // AGT-376 (3b): the user's own answer at the worker limit reaches the worker
-// at once, marked as theirs; another agent's answer there still waits.
+// at once, under the name of the desk that wrote it; another agent's answer there still waits.
 test("AGT-376: at the limit the user's answer is sent at once; an agent's answer waits", async () => {
   const w = await world();
   w.rt.settings = { ...w.rt.settings, maxWorkers: 0 };
@@ -275,9 +275,12 @@ test("AGT-376: at the limit the user's answer is sent at once; an agent's answer
   if (!user) throw new Error("append failed");
   startTurn(w.rt.store.require(LEAD).agent.frontDesk, user.id);
   const id = t.needsYou?.questionId as string;
-  expect(await answerQuestion(w.rt, LEAD, { id, answer: "b142" })).toEqual({ state: "answered" });
+  // AGT-644: the desk's own text, so its name heads it, never the user's.
+  const answer = "Take b142 and drop main.";
+  expect(await answerQuestion(w.rt, LEAD, { id, answer })).toEqual({ state: "answered" });
   expect(w.sends.at(-1)?.threadId).toBe(t.threadId as string);
-  expect(w.sends.at(-1)?.text).toContain("Answer from the user:\nb142");
+  expect(w.sends.at(-1)?.text).toMatch(/Answer from «Chief»[^\n]*\nTake b142 and drop main\./);
+  expect(w.sends.at(-1)?.text).not.toContain("Answer from the user");
   expect(t.pendingTell ?? null).toBeNull();
 
   const w2 = await world();

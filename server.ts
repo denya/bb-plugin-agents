@@ -68,7 +68,7 @@ import {
 } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
-import { ASK_TEXT_FIELD, DESK_TEXT_FIELD } from "./lib/handoffPhrases.ts";
+import { ASK_TEXT_FIELD, CARD_FIELD, DESK_TEXT_FIELD } from "./lib/handoffPhrases.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { foreignServerRefusal } from "./lib/homeGuard.ts";
 import { removeHookEntry } from "./lib/hookCleanup.ts";
@@ -1054,7 +1054,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe("A separate request in the same turn, with its own answer."),
-      card: z.string().optional().describe("BB Tasks card key for this work"),
+      card: z.string().optional().describe(CARD_FIELD),
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
       model: z
@@ -1110,7 +1110,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe(
-          "true for an independent opinion or parallel work on a card this agent already worked on (without it such a start goes on in the earlier thread), and when the plugin asked whether this is a follow-up and it is not: another matter, or it needs files, sources, another model or a wake that a follow-up cannot carry. In a reply it is separate work inside the topic of the work replied to, never a way out of it",
+          "true for new work beside work that is there: an independent opinion, a parallel part. In a reply to work that still goes on a start without it is refused where agents_task_tell can reach that work and `after` does not name it; with it the new work stays inside that work's topic. On a card a start without it goes on in the thread of this agent's newest work for that card, only if that has finished and place, kind, browser, model and asker are the same. Beside work that runs on the same card for the same message, give `why` too. A known `matter` goes on in its own thread also with it",
         ),
       after: z
         .string()
@@ -1182,7 +1182,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       confirmedResult,
       ref: z.string(),
       message: workInstructionText.default("").describe(DESK_TEXT_FIELD),
-      card: z.string().optional().describe("BB Tasks card key for this follow-up"),
+      card: z.string().optional().describe(CARD_FIELD),
       sameAnswer: z
         .boolean()
         .optional()
@@ -1418,7 +1418,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .string()
         .max(40)
         .optional()
-        .describe("The task card this is about (e.g. AGT-295); answers come as comments there"),
+        .describe(
+          "The task card this is about (e.g. AGT-295); answers come as comments there. A key named only in the request attaches nothing",
+        ),
       urgent: z
         .boolean()
         .optional()

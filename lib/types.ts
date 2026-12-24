@@ -605,6 +605,8 @@ export interface Task {
   turn?: string | null;
   /** AGT-577: the user's message this work comes from, if any (lib/userRoot.ts). */
   userRoot?: UserRoot;
+  /** AGT-644: which dispatch started it (a hash of the message's reference and the desk's text). */
+  dispatch?: string;
   /** AGT-577: started, with a reason, beside running work on its card for the same message. */
   overlap?: true;
   /** AGT-577: the request it was for was taken back; it does not start (lib/cancelAsk.ts). */

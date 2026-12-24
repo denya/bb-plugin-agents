@@ -324,7 +324,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-642 (review): +2: a follow-up to a replacement worker that has not started (lib/recovery.test.ts),
 // the desk's instruction that looks like the plugin's own line (lib/homeFolder.test.ts).
 // AGT-642 (recheck): +1: room for the earlier work beside a long follow-up (lib/recovery.test.ts).
-const TEST_CEILING = 2520;
+// AGT-644: 2520 -> 2517. The follow-up guess by shared words went with its tests (lib/followup.test.ts); what a queued
+// start is and what a marked reply refuses have theirs (lib/deskQueue.test.ts, lib/replyWorks.test.ts).
+const TEST_CEILING = 2517;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

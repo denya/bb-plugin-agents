@@ -67,7 +67,7 @@ export type MetricEvent =
   | {
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
-      check: "send" | "approval" | "followup" | "handoff" | "tool" | "ledger";
+      check: "send" | "approval" | "handoff" | "tool" | "ledger";
       reason:
         | "fail"
         | "outage"
@@ -77,6 +77,8 @@ export type MetricEvent =
         | "match"
         /** AGT-577: work on the same card for the same message goes on already. */
         | "card"
+        /** AGT-644: the user replied to work that still goes on. */
+        | "reply"
         | RefusalCode
         | "refused"
         | "undeliverable"

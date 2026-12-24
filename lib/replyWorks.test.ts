@@ -19,7 +19,7 @@ import { quoteOf, replyTargetRefusal } from "./reply.ts";
 import { threadSend } from "./route.ts";
 import { routineAuthority } from "./routines.ts";
 import { newAgentJson, Store } from "./store.ts";
-import { assertMayAuthorise, startTask, tellTask } from "./tasks.ts";
+import { assertMayAuthorise, startTask, tellFromDesk, tellTask } from "./tasks.ts";
 import { runAttachments, runText } from "./turnRun.ts";
 import type { Choice, Task, TaskEntry, UserEntry } from "./types.ts";
 
@@ -399,7 +399,7 @@ test("another agent hears whose the last message is, and not the text of another
   expect(await heard("two", B)).not.toContain("six pages");
 });
 
-test("the search for earlier work to continue stays inside the replied work's topic", async () => {
+test("the reply ties a start to earlier work, the same words do not", async () => {
   const twin = {
     title: "Greenhouse heater invoice INV-20417",
     brief: "Check invoice INV-20417 with @heaterco for the Greenhouse in ~/garden/heater",
@@ -409,7 +409,51 @@ test("the search for earlier work to continue stays inside the replied work's to
   const free = await world(ORIGINAL, twin);
   free.turn(free.first.id);
   await free.store.patch("s", free.first.id, { replyTo: null } as never);
-  await expect(free.start(same)).rejects.toThrow(/matter: "topic b"/);
+  expect((await free.start(same)).topic).toBeUndefined();
   const w = await world(ORIGINAL, twin);
   expect((await w.start(same)).topic?.ref).toBe(A);
+});
+
+test("a marked reply to work that goes on starts nothing beside it unless told to (AGT-644)", async () => {
+  const w = await world();
+  const works = () => w.store.require("s").tasks.tasks.length;
+  const a = w.store.task("s", A) as Task;
+  const start = { title: "Quite another title", brief: "Other words.", separate: undefined };
+  for (const state of ["queued", "starting", "running", "needs_you"] as const) {
+    a.state = state;
+    await expect(w.start(start)).rejects.toThrow(`agents_task_tell { ref: "${A}" }`);
+  }
+  expect(works()).toBe(2);
+  // Only that flag changes: the new work stands inside the topic of the one replied to.
+  a.state = "running";
+  expect((await w.start({ ...start, separate: true })).topic?.ref).toBe(A);
+  // A reply to a result, and a message that marks no reply, start as before.
+  a.state = "done";
+  expect((await w.start({ ...start, title: "Next" })).topic?.ref).toBe(A);
+  a.state = "running";
+  await w.store.patch("s", w.first.id, { replyTo: null } as never);
+  expect((await w.start({ ...start, title: "Free" })).topic).toBeUndefined();
+  expect(works()).toBe(5);
+});
+
+test("a marked reply starts work where a tell cannot go, or work that waits for it (AGT-644)", async () => {
+  const start = { title: "Independent check", brief: "Check it.", separate: undefined };
+  const tell = (w: Awaited<ReturnType<typeof world>>) =>
+    tellFromDesk(w.rt, "s", { ref: A, message: "Check it.", mode: "queue" });
+  // Work that starts after the one replied to is no word to it.
+  const w = await world();
+  (w.store.task("s", A) as Task).state = "running";
+  await expect(w.start(start)).rejects.toThrow("agents_task_tell");
+  const next = await w.start({ ...start, after: A });
+  expect([next.topic?.ref, next.after?.ref, next.state]).toEqual([A, A, "queued"]);
+  // The tell itself is refused: no thread yet, or a thread of the user's own.
+  for (const [over, why] of [
+    [{ state: "starting", threadId: null }, "still starting"],
+    [{ state: "running", route: { threadId: "thr_own" } }, "agents_thread_send"],
+  ] as const) {
+    const w = await world();
+    Object.assign(w.store.task("s", A) as Task, over);
+    await expect(tell(w)).rejects.toThrow(why);
+    expect((await w.start(start)).topic?.ref).toBe(A);
+  }
 });

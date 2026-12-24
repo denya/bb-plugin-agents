@@ -56,6 +56,10 @@ export const DESK_RULE =
 export const DESK_TEXT_FIELD =
   "Only what the user's message cannot say; the worker reads it as you write it, right after that message, which the plugin passes word for word. Which part is this work's when the message goes to more than one work or agent (name the part given elsewhere too), the place, the card, the done test. One work that gets the whole message: leave it empty. Without a user message in this turn: the whole instruction and where it comes from.";
 
+/** AGT-644: the plugin reads no card key out of a text. */
+export const CARD_FIELD =
+  "BB Tasks card key for this work. Left out, the work takes the card it already has, else the one of the request this turn answers or of the work the user replied to. A key named in the text attaches nothing.";
+
 /** The same rule for a request to another agent. */
 export const ASK_TEXT_FIELD =
   "What you need from it: this is its assignment. Name its part, and the part given elsewhere. The plugin adds the user's message word for word and what they answer: never retell it, and add no wording, language, decision or approval the user did not give. Long content goes into the card.";

@@ -37,7 +37,6 @@ import {
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cancelledRequest } from "./cancelAsk.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
-import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
 import { CHAT_LABELS } from "./chatLanguage.ts";
 import { approvedStepOf } from "./choices.ts";
@@ -82,7 +81,6 @@ import {
   workInstructionTurn,
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
-import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import type { Grant } from "./grants.ts";
 import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
@@ -165,7 +163,7 @@ import {
   type Where,
   type WorkerModel,
 } from "./types.ts";
-import { rootMetric, rootOfRun } from "./userRoot.ts";
+import { rootCode, rootMetric, rootOfRun } from "./userRoot.ts";
 import {
   appendEarlierWork,
   boundWorkerBrief,
@@ -252,7 +250,7 @@ export interface StartArgs {
   wake?: boolean | undefined;
   /** The worker drives this agent's own browser place (Agent VM plugin). */
   computer?: boolean | undefined;
-  /** true: new work even though recent work looks like the same matter. */
+  /** true: new work on a card or a matter this agent already worked on. */
   separate?: boolean | undefined;
   /** BB sidebar section (id or name): the worker thread shows there instead of hidden. */
   section?: string | undefined;
@@ -664,6 +662,48 @@ function newRoot(rt: Runtime, slug: string, task: Task): void {
 
 /** AGT-642: the desk's text goes to the worker as it wrote it; blank is none. */
 const asWritten = (text: string) => (text.trim() ? text : "");
+
+/** One text for one value: keys sorted, absent fields left out, nothing named. */
+const canonical = (value: unknown) =>
+  JSON.stringify(value, (_key, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : v,
+  );
+
+/**
+ * AGT-644: which dispatch a start is: the stored message behind this turn (a request with
+ * what was added to it, a message, else the message behind the woken work), the turn's
+ * provenance, and every argument as `given` and as `resolved`. No argument is listed here,
+ * so a new one counts by itself; blank desk text is one instruction.
+ */
+function dispatchId(
+  rt: Runtime,
+  slug: string,
+  given: StartArgs,
+  resolved: { args: StartArgs } & Record<string, unknown>,
+): string {
+  const x = exchangeOfTurn(rt, slug);
+  const item = x && rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id);
+  const root = rootOfRun(rt, slug);
+  return sha256(
+    canonical({
+      message: x
+        ? [x.asker, x.id, item?.updates?.length ?? 0]
+        : (turnEntry(rt, slug)?.id ?? (root ? rootCode(root) : null)),
+      provenance: [
+        workerHandoffContext(rt, slug),
+        startMark(rt, slug),
+        approvedStepField(rt, slug),
+        technicalDelegateOfTurn(rt, slug),
+        requesterOfTurn(rt, slug),
+      ],
+      behalf: behalfLine(rt, slug, given.why),
+      given: { ...given, brief: asWritten(given.brief) },
+      resolved: { ...resolved, args: { ...resolved.args, brief: asWritten(given.brief) } },
+    }),
+  );
+}
 
 /** The desk's text, the user's words or another agent's assignment: one of them is the work. */
 function requireWorkInstruction(rt: Runtime, slug: string, text: string, ctx: HandoffContext) {
@@ -1243,6 +1283,9 @@ async function continueOnCard(
   }
 }
 
+/** Work that is not over: a reply to it is told to it. A result under review is over. */
+const GOES_ON: readonly Task["state"][] = ["queued", "starting", "running", "needs_you"];
+
 async function startTaskInner(
   rt: Runtime,
   slug: string,
@@ -1252,6 +1295,7 @@ async function startTaskInner(
   if (cancelled) throw new Error(cancelled);
   const whole = workerHandoffContext(rt, slug);
   requireWorkInstruction(rt, slug, args.brief, whole);
+  const given = args;
   // AGT-133: no new work under the emergency pause.
   const paused = pauseReason(rt, slug);
   if (paused) throw new Error(`Refused: ${paused}.`);
@@ -1279,12 +1323,8 @@ async function startTaskInner(
   const explicitCard = args.card && cardKey(args.card);
   if (args.card && (!explicitCard || !(await cardIo().known(explicitCard))))
     throw new Error("That BB Tasks card could not be found.");
-  // AGT-466 §2.4: with no card given or inherited, the brief's one known key links it.
-  const boardCard =
-    explicitCard ||
-    turnCard(rt, slug) ||
-    (await briefCard(args.brief.trim() || whole.userSource?.text || "")) ||
-    undefined;
+  // AGT-644: given or inherited; a key named in a text attaches nothing.
+  const boardCard = explicitCard || turnCard(rt, slug) || undefined;
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
     args.matter?.trim() &&
@@ -1435,38 +1475,24 @@ async function startTaskInner(
       };
     }
   }
+  // AGT-644: a marked reply to work that goes on is a word to that work, told by the stored
+  // reply alone; a matter's own next use has gone to its thread above.
+  // Only where that tell gets through, and never for work that waits for it (`after`).
+  if (
+    repliedTo &&
+    !args.separate &&
+    GOES_ON.includes(repliedTo.state) &&
+    wait?.after.ref !== repliedTo.ref &&
+    !(await tellRefusal(rt, slug, repliedTo))
+  ) {
+    rt.metric(slug, { kind: "refusal", check: "ledger", reason: "reply" });
+    throw new Error(
+      `Not started: the user replied to «${repliedTo.title}» (${repliedTo.ref}), which still goes on (${repliedTo.state}). Pass their message to it with agents_task_tell { ref: "${repliedTo.ref}" }. If this is new work beside it, start it with separate: true.`,
+    );
+  }
   if (!key && boardCard) {
     const went = await continueOnCard(rt, slug, args, whole, boardCard);
     if (went) return went;
-  }
-  // A follow-up on recent work goes to that work (agents_task_tell), not to a new worker.
-  // Not in a turn for another agent or a routine: those may only change their own work.
-  // Nor when the start carries what a follow-up cannot: files, sources, a wake, a model.
-  const tellCarries =
-    !args.attachments?.length &&
-    !args.sources?.length &&
-    !args.wake &&
-    !args.provider &&
-    !args.model;
-  if (
-    tellCarries &&
-    !args.after &&
-    !key &&
-    !args.separate &&
-    !exchangeOfTurn(rt, slug) &&
-    !routineBornWake(rt, slug)
-  ) {
-    const match = findFollowupTarget(
-      repliedTo ? record.tasks.tasks.filter((t) => sameTopic(repliedTo, t)) : record.tasks.tasks,
-      args,
-      record.agent.frontDesk.turnEntryId ?? null,
-      Date.now(),
-      rt.settings.ownerName,
-    );
-    if (match) {
-      rt.metric(slug, { kind: "refusal", check: "followup", reason: "match" });
-      throw new Error(followupRefusal(match));
-    }
   }
   await rt.ensureContext();
   const records = rt.attachmentRecords(slug);
@@ -1533,6 +1559,47 @@ async function startTaskInner(
       : "",
     otherWork(rt, slug),
   );
+  // Owner 02.12: the same work already waiting is not queued twice. AGT-644: told by what it
+  // was given, never by an edited brief, and before a card gets a second REQUEST.
+  const title = scrub(args.title.trim()) || "Work";
+  // Its answer link is checked first: a start that would be refused is never a repeat.
+  const answer =
+    !exchange &&
+    !args.chain &&
+    (turnEntry(rt, slug)?.sender.kind === "user" ||
+      record.agent.frontDesk.turnEntryId?.startsWith("wake:"))
+      ? { answer: assignment(record.tasks.tasks, record.agent.frontDesk.turnEntryId, ref, args) }
+      : {};
+  const dispatch = dispatchId(rt, slug, given, {
+    args,
+    card: boardCard,
+    matter: key,
+    section: section?.id,
+    // An independent answer's root is the new work itself.
+    answer: answer.answer?.root === ref ? "own" : answer.answer,
+  });
+  const queued = record.tasks.tasks.filter(
+    (t) =>
+      t.state === "queued" &&
+      t.title === title &&
+      t.kind === args.kind &&
+      t.provider === choice.provider &&
+      t.model === choice.model,
+  );
+  const twin = queued.find((t) => t.dispatch === dispatch);
+  if (twin) return { ref: twin.ref, state: "queued" };
+  // Queued by a version that kept no identity: neither taken for this start nor doubled.
+  const unknownStart = queued.find(
+    (t) =>
+      !t.dispatch &&
+      (exchange
+        ? t.exchange?.id === exchange.id
+        : !!t.turn && t.turn === record.agent.frontDesk.turnEntryId),
+  );
+  if (unknownStart && !args.separate)
+    throw new Error(
+      `Not started: «${unknownStart.title}» (${unknownStart.ref}) already waits in the queue for this same message, and the plugin cannot tell whether it is this work. If it is, nothing more is needed; add what is missing with agents_task_tell. If this is other work, start it with separate: true.`,
+    );
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
     note: asWritten(args.brief),
@@ -1551,7 +1618,7 @@ async function startTaskInner(
       ? { fromRoutine: true as const }
       : {}),
     ref,
-    title: scrub(args.title.trim()) || "Work",
+    title,
     kind: args.kind,
     state: "queued",
     threadId: null,
@@ -1586,12 +1653,7 @@ async function startTaskInner(
     ...startMark(rt, slug),
     turn: record.agent.frontDesk.turnEntryId ?? null,
     ...rootField(rt, slug),
-    ...(!exchange &&
-    !args.chain &&
-    (turnEntry(rt, slug)?.sender.kind === "user" ||
-      record.agent.frontDesk.turnEntryId?.startsWith("wake:"))
-      ? { answer: assignment(record.tasks.tasks, record.agent.frontDesk.turnEntryId, ref, args) }
-      : {}),
+    ...answer,
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
@@ -1620,6 +1682,7 @@ async function startTaskInner(
     ...(repliedTo ? { topic: topicOf(repliedTo) } : {}),
     wakeDelivery: null,
     brief,
+    dispatch,
     words: turnWords(rt, slug, ctx, args.title),
     ...(brief.includes(`./${workDir}/`) ? { workDir } : {}),
     ...approvedStepField(rt, slug),
@@ -1642,19 +1705,7 @@ async function startTaskInner(
         note: `${waitsForLine(task.after).replace("w", "W")}: it starts by itself when that ends, with the result in its brief. If that ends without one, you are woken.`,
       }
     : {};
-  // Owner 02.12: one at a time is fine, ten in the queue is not. The same work
-  // already waiting or running is not queued twice, and the queue is capped.
-  const same = (b: string) => b.replace(/\.\/work-[\w-]+\//g, "");
-  const twin = record.tasks.tasks.find(
-    (t) =>
-      t.state === "queued" &&
-      t.title === task.title &&
-      t.kind === task.kind &&
-      t.provider === task.provider &&
-      t.model === task.model &&
-      same(t.brief) === same(task.brief),
-  );
-  if (twin) return { ref: twin.ref, state: "queued" };
+  // Owner 02.12: one at a time is fine, ten in the queue is not: it is capped.
   // AGT-376 (3): the user's own message is never turned away by the queue's length.
   if (
     !task.routine &&
@@ -2084,6 +2135,54 @@ function incomingCardReview(rt: Runtime, slug: string, task: Task) {
   return { entry, x, item };
 }
 
+const heldForOwner = (task: Task) =>
+  task.pendingTell?.ownerContinuation
+    ? "A verified owner continuation is still waiting. Retry after it is delivered."
+    : null;
+
+function routineTellBan(rt: Runtime, slug: string, task: Task): string | null {
+  const root = turnRoutineRoot(rt, slug);
+  return root === null ? null : routineBannedTask(task, boundFolders(rt, root));
+}
+
+function closedToTell(task: Task): string | null {
+  if (task.route)
+    return "That is a message in the user's own thread. Send a follow-up with agents_thread_send (the user's Reply routes it there).";
+  return task.state === "closed" || task.matter?.closedAt
+    ? "That work is closed; start new work instead."
+    : null;
+}
+
+/** A card review has a queue of its own and waits for none of these. */
+async function tellNotYet(rt: Runtime, slug: string, task: Task): Promise<string | null> {
+  if (task.pendingTell?.instruction?.review)
+    return "A separate card review is waiting to start. Try again after its input is delivered.";
+  if (task.pendingTell?.submitted && !(await reconcileWorkerFollowup(rt, slug, task)))
+    return "Delivery of the previous follow-up is still being verified. This instruction was not sent.";
+  // Starting: the brief may already be on its way; a change here would be lost.
+  return !task.threadId && task.state !== "queued"
+    ? "That work is still starting; send the follow-up once it runs."
+    : null;
+}
+
+/** AGT-644: why agents_task_tell to this work would be refused now, by the tell's own checks. */
+async function tellRefusal(rt: Runtime, slug: string, task: Task): Promise<string | null> {
+  try {
+    const review = incomingCardReview(rt, slug, task);
+    if (task.threadId) refuseIfBrowserBusy(rt, slug, task);
+    return (
+      turnAuthority(rt, slug, "agents_task_tell", { ref: task.ref })?.text ??
+      replyTargetRefusal(rt, slug, { ref: task.ref }) ??
+      heldForOwner(task) ??
+      routineTellBan(rt, slug, task) ??
+      closedToTell(task) ??
+      (review && review.x.id !== task.exchange?.id ? null : await tellNotYet(rt, slug, task))
+    );
+  } catch (err) {
+    return errMessage(err);
+  }
+}
+
 async function tellTaskInner(
   rt: Runtime,
   slug: string,
@@ -2157,8 +2256,8 @@ async function tellTaskInner(
       ...(delivered ? {} : { note: "The verified continuation is waiting for the worker." }),
     };
   }
-  if (task.pendingTell?.ownerContinuation)
-    throw new Error("A verified owner continuation is still waiting. Retry after it is delivered.");
+  const ownerFirst = heldForOwner(task);
+  if (ownerFirst) throw new Error(ownerFirst);
   const ctx = shownFor(
     args.context ?? workerHandoffContext(rt, slug),
     rt.store.require(slug).tasks.tasks,
@@ -2190,11 +2289,8 @@ async function tellTaskInner(
   // 0.3.2 (Security, critical): whatever path reaches here (a tool call, a
   // matter's next use), routine lineage never steers code work outside the
   // folders bound to the routine's agent.
-  const root = turnRoutineRoot(rt, slug);
-  if (root !== null) {
-    const ban = routineBannedTask(rt.store.task(slug, args.ref), boundFolders(rt, root));
-    if (ban) throw new Error(ban);
-  }
+  const ban = routineTellBan(rt, slug, task);
+  if (ban) throw new Error(ban);
 
   const addressed = incomingCardReview(rt, slug, task);
   const review = addressed?.x.id === task.exchange?.id ? null : addressed;
@@ -2213,10 +2309,8 @@ async function tellTaskInner(
           .exchanges.outbox?.some((r) => r.key.startsWith(`${review.x.id}:result:${task.ref}:`))))
   )
     return { state: task.state, note: "This review request is already recorded." };
-  if (task.route)
-    throw new Error(
-      "That is a message in the user's own thread. Send a follow-up with agents_thread_send (the user's Reply routes it there).",
-    );
+  const shut = closedToTell(task);
+  if (shut) throw new Error(shut);
   // AGT-295 §3.11 (owner 03.12): only the user, the agent that asked for this
   // work, or an urgent request of the agent's named delegate steers a running
   // turn; anything else waits for the next turn. Downgraded, never refused.
@@ -2225,30 +2319,13 @@ async function tellTaskInner(
     steerNotes.set(original, NOT_STEERED);
     args = { ...args, mode: "queue" };
   }
-  if (task.state === "closed" || task.matter?.closedAt)
-    throw new Error("That work is closed; start new work instead.");
-  if (!review && task.pendingTell?.instruction?.review)
-    throw new Error(
-      "A separate card review is waiting to start. Try again after its input is delivered.",
-    );
-  if (!review && task.pendingTell?.submitted && !(await reconcileWorkerFollowup(rt, slug, task)))
-    throw new Error(
-      "Delivery of the previous follow-up is still being verified. This instruction was not sent.",
-    );
-  if (!review && !task.threadId && task.state !== "queued") {
-    // Starting: the brief may already be on its way; a change here would be lost.
-    throw new Error("That work is still starting; send the follow-up once it runs.");
-  }
+  const busy = review ? null : await tellNotYet(rt, slug, task);
+  if (busy) throw new Error(busy);
   const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
   // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
   // call retried after a slow answer) reaches the worker once.
   const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
-  const card =
-    explicitCard ||
-    cardOfTask(rt, slug, task) ||
-    turnCard(rt, slug) ||
-    (await briefCard(note || ctx.userSource?.text || "")) ||
-    undefined;
+  const card = explicitCard || cardOfTask(rt, slug, task) || turnCard(rt, slug) || undefined;
   const tellHash = sha256(
     JSON.stringify([
       note,

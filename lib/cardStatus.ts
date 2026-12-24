@@ -4,7 +4,7 @@
 // delivered work → Done. Done and Canceled are never touched. A failed call is
 // logged and never blocks the work.
 import { execFile } from "node:child_process";
-import { bbCli, cardIo, cardKey, realCardsUnderTest } from "./cardComment.ts";
+import { bbCli, cardKey } from "./cardComment.ts";
 
 export const CARD_STATUSES = [
   "backlog",
@@ -141,26 +141,6 @@ export function moveCard(
 /** Tests only: every queued move has run. */
 export async function cardMovesSettled(): Promise<void> {
   while (chains.size) await Promise.all([...chains.values()]);
-}
-
-/** The distinct card-like keys a brief names, at most `cap` (AGT-466 §2.4). */
-export function briefCardKeys(brief: string, cap = 5): string[] {
-  const keys = new Set<string>();
-  for (const m of brief.matchAll(/(?<![\w-])([A-Z][A-Z0-9]{0,15}-\d{1,7})(?![\w-])/g)) {
-    const key = cardKey(m[1]);
-    if (key) keys.add(key);
-    if (keys.size > cap) return [];
-  }
-  return [...keys];
-}
-
-/** The brief's one key BB Tasks knows; null with none or several known. */
-export async function briefCard(brief: string): Promise<string | null> {
-  const keys = briefCardKeys(brief);
-  if (!keys.length || realCardsUnderTest()) return null;
-  const known = [];
-  for (const key of keys) if (await cardIo().known(key)) known.push(key);
-  return known.length === 1 ? (known[0] ?? null) : null;
 }
 
 /** The user's answer on a carded work, as a DECISION comment (AGT-466 §2.5). */

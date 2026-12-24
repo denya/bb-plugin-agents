@@ -294,10 +294,10 @@ test("START preserves the original and same-sender burst without a previous repl
   expect(task?.brief).toContain("you are the background worker");
 });
 
-test("START discovers a card in the owner's words and TELL deduplicates before writing the inherited card", async () => {
+test("START takes the card from its field and TELL deduplicates before writing the inherited card", async () => {
   const { rt, store, comments } = await world();
   await userTurn(store, "s", `Work on ${CARD}`);
-  const { ref } = await startTask(rt, "s", { ...work, brief: "" });
+  const { ref } = await startTask(rt, "s", { ...work, brief: "", card: CARD });
   expect(store.task("s", ref)?.boardCard).toBe(CARD);
   const task = store.task("s", ref);
   if (task) task.state = "queued";

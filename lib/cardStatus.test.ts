@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { type CardIo, setCardIo } from "./cardComment.ts";
 import {
-  briefCardKeys,
   type CardStatus,
   cardMovesSettled,
   moveCard,
@@ -52,7 +51,7 @@ afterEach(async () => {
   await cardMovesSettled();
 });
 
-test("the rule table of SPEC v1 §2.2, brief keys, and a failed update logged once", async () => {
+test("the rule table of SPEC v1 §2.2, and a failed update logged once", async () => {
   for (const s of ["backlog", "todo", "in_review"])
     expect(nextStatus(s, "start")).toBe("in_progress");
   expect(nextStatus("in_progress", "start")).toBeNull();
@@ -66,12 +65,6 @@ test("the rule table of SPEC v1 §2.2, brief keys, and a failed update logged on
     expect(nextStatus("canceled", e)).toBeNull();
     expect(nextStatus(null, e)).toBeNull();
   }
-  // Brief keys: distinct, none inside a path, none past the cap.
-  expect(briefCardKeys("Do AGT-466 per the spec; see AGT-466 again.")).toEqual(["AGT-466"]);
-  expect(briefCardKeys("Fix AGT-1, per D-087, in UTF-8.")).toEqual(["AGT-1", "D-087", "UTF-8"]);
-  expect(briefCardKeys("No key here.")).toEqual([]);
-  expect(briefCardKeys("a path x-AGT-5-y is no key")).toEqual([]);
-  expect(briefCardKeys("A-1 B-2 C-3 D-4 E-5 F-6")).toEqual([]);
   // A failed update never throws and logs one line naming card, event and error.
   board.set("AGT-1", "todo");
   failUpdates = true;
@@ -170,22 +163,6 @@ test("a review work on a Done card makes no status call; new work on In Review i
   const rework = await lifecycle(rt, "AGT-10");
   await rework.at("started");
   expect(board.get("AGT-10")).toBe("in_progress");
-});
-
-test("a brief naming one known key links the card and posts the REQUEST; two keys or an unknown one link none", async () => {
-  const rt = await world();
-  board.set("AGT-11", "todo");
-  board.set("AGT-12", "todo");
-  const one = await lifecycle(rt, undefined, "Do AGT-11 per its spec.");
-  expect(one.task.boardCard).toBe("AGT-11");
-  expect(comments.some((c) => c.key === "AGT-11" && c.body.includes("REQUEST"))).toBe(true);
-  const two = await lifecycle(rt, undefined, "Do AGT-11 and AGT-12.");
-  expect(two.task.boardCard).toBeUndefined();
-  const withNoise = await lifecycle(rt, undefined, "Do AGT-11 per D-087 in UTF-8.");
-  expect(withNoise.task.boardCard).toBe("AGT-11");
-  const unknown = await lifecycle(await world(), undefined, "Do XYZ-404.");
-  expect(unknown.task.boardCard).toBeUndefined();
-  expect(unknown.task.state).toBe("queued");
 });
 
 test("no card: no bb tasks call for any event", async () => {

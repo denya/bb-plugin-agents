@@ -159,6 +159,27 @@ test("a repeat that passes a result keeps it out of the assignment", async () =>
   expect(text.split("Already found").length).toBeGreaterThan(1);
 });
 
+test("a card key in a text attaches nothing: only the field or the work's own card does (AGT-644)", async () => {
+  const { rt, store, comments } = await handoffWorld();
+  await userTurn(store, A, `Compare it with what ${CARD} says.`);
+  for (const brief of ["", `As in ${CARD}, but shorter.`]) {
+    const { ref } = await startTask(rt, A, { ...work, title: `Compare ${brief}`, brief });
+    expect(store.task(A, ref)).not.toHaveProperty("boardCard");
+    const task = store.task(A, ref) as Task;
+    task.state = "queued";
+    await tellTask(rt, A, { ref, message: `See ${CARD}.`, mode: "queue" });
+    expect(task).not.toHaveProperty("boardCard");
+    expect(task.brief).not.toContain("(REQUEST)");
+  }
+  expect(comments).toEqual([]);
+  // Given once in the field, it stays with the work.
+  const { ref } = await startTask(rt, A, { ...work, title: "Carded", card: CARD });
+  (store.task(A, ref) as Task).state = "queued";
+  await tellTask(rt, A, { ref, message: "Go on.", mode: "queue" });
+  expect(store.task(A, ref)?.boardCard).toBe(CARD);
+  expect(comments).toHaveLength(2);
+});
+
 test("between agents the assignment leads and the user's words follow, in message, comment and brief", async () => {
   const w = await handoffWorld();
   const { rt, store, comments } = w;

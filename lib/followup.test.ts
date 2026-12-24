@@ -1,10 +1,8 @@
-// Follow-ups go to the work they continue (agents_task_tell), not to new workers.
-// The replay keeps the timings and shape of a burst of nine tasks on one
-// client; names are synthetic.
+// Follow-ups go to the work they continue (agents_task_tell). Names are synthetic.
 
 import { describe, expect, test } from "bun:test";
 import { fakeRuntime, startTurn } from "./fakes.ts";
-import { anchors, findFollowupTarget, followupRefusal, ownBrief } from "./followup.ts";
+import { ownBrief } from "./followup.ts";
 import { recentTable, tableHash, taskTable } from "./stateblock.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { PublicEntry, Task } from "./types.ts";
@@ -52,235 +50,7 @@ const KIT = "/Users/x/docs/case-a 2026-11-30/";
 const FOOTER =
   "\n\n---\nYour workspace is shared with other work of this agent.\nPre-approved extra actions, on top of everything the task and project skills cover: none.";
 
-/** The burst: [minute created, minute finished, turn, title, brief]. */
-const BURST: Array<[number, number, string, string, string]> = [
-  [
-    0.5,
-    6.2,
-    "c_37",
-    "@nora_q: kit for the photo appointment — form, fee form, case folder",
-    "Goal: prepare the document kit for the photo appointment for client Telegram @nora_q. Resolve @nora_q to the case folder CASE_A_RENEW and the Notion card. Fill form A-1 for both family members.",
-  ],
-  [
-    13.5,
-    20,
-    "c_56",
-    "@nora_q: finished card kit in the inbox folder + what is missing",
-    `Context: for the family of client Nora (@nora_q) a card kit was built in the case folder CASE_A_RENEW (form A-1 with [TODO] fields). Copy it to ${KIT} and say what is missing.`,
-  ],
-  [
-    23.6,
-    28,
-    "c_71",
-    "Nora card: download fee form 510-020 as PDF and rename the folders",
-    `Context: the card kit for the family of Nora (@nora_q) is in ${KIT}, two subfolders. The previous worker filled fee form 510-020 but stopped at the CAPTCHA. Download it as PDF.`,
-  ],
-  [
-    23.8,
-    27.5,
-    "c_71",
-    "Message to Nora: what else is needed for the card",
-    "Goal: write a message to client Nora (@nora_q) in Russian about what else is needed for the card of Vera and Tom. Show the text only.",
-  ],
-  [
-    46.7,
-    49.4,
-    "c_88",
-    "Nora card: rename folders and files in English",
-    `Goal: rename the card document set of Nora's family (Vera and Tom) in ${KIT} to English names, following case folder CASE_A_RENEW.`,
-  ],
-  [
-    50.1,
-    52.6,
-    "c_102",
-    "Nora card: drop the old cards, ZIP it and send it to Nora",
-    `Goal: update Nora's card kit in ${KIT}, zip it and send the zip to Nora in Telegram. Case folder CASE_A_RENEW.`,
-  ],
-  [
-    52.9,
-    60,
-    "c_109",
-    "Nora card: check the ZIP in the chat and the address record question",
-    "Context: client Nora (@nora_q). A previous worker reported sending «Nora card docs.zip» to the chat. Check it is there; check whether Vera's address on the old card matches. Case folder CASE_A_RENEW.",
-  ],
-  [
-    54,
-    58,
-    "c_111",
-    "City Zoo: family pass for 2027",
-    "Goal: find the price of a family pass to the City Zoo for 2027 and how to buy it online.",
-  ],
-];
-
-/** Earlier work as it stood when `minute` came: finished or still running. */
-function stateAt(list: Task[], minute: number): Task[] {
-  return list.map((t) => {
-    const fin = t.finishedAt && Date.parse(t.finishedAt) <= T0 + minute * 60_000;
-    return { ...t, state: fin ? "done" : "running", finishedAt: fin ? t.finishedAt : null };
-  });
-}
-
-describe("replay of a burst", () => {
-  const built: Task[] = BURST.map(([c, f, turn, title, brief], i) =>
-    task({
-      ref: `t_b${i}`,
-      title,
-      brief: `${brief}${FOOTER}`,
-      turn,
-      createdAt: at(c),
-      startedAt: at(c),
-      finishedAt: at(f),
-      // B-168: finished work is a place to return to only as a named matter.
-      matter: { key: `m${i}`, title, uses: 1, lastUseAt: at(f) },
-    }),
-  );
-  const matches = BURST.map(([c, , turn, title, brief], i) => {
-    const m = findFollowupTarget(
-      stateAt(built.slice(0, i), c),
-      { title, brief, kind: "other", where: { mode: "read", path: "/repo" } },
-      turn,
-      T0 + c * 60_000,
-    );
-    return m?.task.ref ?? null;
-  });
-
-  test("each follow-up on the client's kit is sent to earlier work on it", () => {
-    expect(matches[0]).toBeNull();
-    for (const i of [1, 2, 4, 5, 6]) expect(matches[i]).not.toBeNull();
-    expect(matches[1]).toBe("t_b0");
-  });
-
-  test("a new matter in the same evening starts new work", () => {
-    expect(matches[7]).toBeNull();
-  });
-
-  test("work started by the same message is a split, not a duplicate", () => {
-    // t_b3 came with t_b2 (one message): t_b2 is never its target. Earlier work on
-    // the same client still is (the message to her continues the kit work).
-    expect(matches[3]).not.toBe("t_b2");
-  });
-
-  test("the same kind of work for another client is not a follow-up", () => {
-    const nora = built[2] as Task;
-    const m = findFollowupTarget(
-      [nora],
-      {
-        title: "Lena card: download fee form 510-020 as PDF",
-        brief:
-          "Context: the card kit for client Lena (@lena_r), case folder CASE_B_RENEW. Fill form A-1 and fee form 510-020, check Notion and Telegram.",
-        kind: "other",
-        where: { mode: "read", path: "/repo" },
-      },
-      "c_200",
-      T0 + 30 * 60_000,
-    );
-    expect(m).toBeNull();
-  });
-});
-
-describe("findFollowupTarget exemptions", () => {
-  const prev = task({
-    ref: "t_prev",
-    title: "Nora card: rename the files in English",
-    brief: `Rename Nora's card kit in ${KIT}, case folder CASE_A_RENEW.`,
-    turn: "c_1",
-    finishedAt: at(10),
-    matter: { key: "nora card", title: "Nora card", uses: 1, lastUseAt: at(10) },
-  });
-  const args = {
-    title: "Nora card: zip the kit and send it",
-    brief: `Zip Nora's card kit in ${KIT} (case folder CASE_A_RENEW) and send it.`,
-    kind: "other",
-    where: { mode: "read", path: "/repo" },
-  };
-  const now = T0 + 12 * 60_000;
-
-  test("matches a finished matter, however long ago (B-168: no time window)", () => {
-    expect(findFollowupTarget([prev], args, "c_2", now)?.task.ref).toBe("t_prev");
-    expect(findFollowupTarget([prev], args, "c_2", T0 + 30 * 86_400_000)?.task.ref).toBe("t_prev");
-  });
-  test("finished unnamed work and a closed matter are not targets", () => {
-    const { matter: _m, ...unnamed } = prev;
-    expect(findFollowupTarget([unnamed as Task], args, "c_2", now)).toBeNull();
-    const closed = {
-      ...prev,
-      matter: { ...(prev.matter as NonNullable<Task["matter"]>), closedAt: at(20) },
-    };
-    expect(findFollowupTarget([closed], args, "c_2", now)).toBeNull();
-  });
-  test("not for a judge, a browser task, closed or still-starting work, or other agents' work", () => {
-    expect(findFollowupTarget([prev], { ...args, kind: "judge" }, "c_2", now)).toBeNull();
-    expect(findFollowupTarget([prev], { ...args, computer: true }, "c_2", now)).toBeNull();
-    expect(findFollowupTarget([{ ...prev, state: "closed" }], args, "c_2", now)).toBeNull();
-    expect(
-      findFollowupTarget([{ ...prev, state: "starting", threadId: null }], args, "c_2", now),
-    ).toBeNull();
-    const routed = { ...prev, route: { title: "x" } } as unknown as Task;
-    expect(findFollowupTarget([routed], args, "c_2", now)).toBeNull();
-  });
-  test("not for edit work in another project", () => {
-    const edit = { ...prev, where: { mode: "edit" as const, projectId: "proj_a" } };
-    expect(
-      findFollowupTarget(
-        [edit],
-        { ...args, where: { mode: "edit", projectId: "proj_b" } },
-        "c_2",
-        now,
-      ),
-    ).toBeNull();
-  });
-  test("the agent's usual repo and tools are its topic, not a shared matter", () => {
-    const repo = "/Users/x/code/bb-plugin-agents";
-    const old = Array.from({ length: 4 }, (_, i) =>
-      task({
-        ref: `t_old${i}`,
-        title: `Agent page fix ${i}`,
-        brief: `Repo ${repo}. Gate: bun run check, Neon review, commit on main.`,
-        createdAt: at(-600 + i),
-        finishedAt: at(-590 + i),
-      }),
-    );
-    const header = task({
-      ref: "t_head",
-      title: "Agent header buttons: smaller and clearer",
-      brief: `Repo ${repo}. Gate: bun run check, Neon review, commit on main. Make the header buttons smaller.`,
-      turn: "c_5",
-      finishedAt: at(5),
-    });
-    const sort = {
-      title: "Agent list: sort by the last message",
-      brief: `Repo ${repo}. Gate: bun run check, Neon review, commit on main. Sort the agent list by latest message.`,
-      kind: "code",
-      where: { mode: "read", path: repo },
-    };
-    expect(findFollowupTarget([...old, header], sort, "c_6", now)).toBeNull();
-  });
-  test("the refusal names the matter key or the open work, and the override", () => {
-    const m = findFollowupTarget([prev], args, "c_2", now);
-    expect(m).not.toBeNull();
-    const text = followupRefusal(m as NonNullable<typeof m>);
-    expect(text).toContain('matter: "nora card"');
-    expect(text).toContain("separate: true");
-    const open = findFollowupTarget([{ ...prev, state: "running" }], args, "c_2", now);
-    const openText = followupRefusal(open as NonNullable<typeof open>);
-    expect(openText).toContain("t_prev");
-    expect(openText).toContain("agents_task_tell");
-    expect(openText).toContain("separate: true");
-  });
-});
-
-test("anchors: handles, names, ids and path ends; not sentence starts or boilerplate", () => {
-  const a = anchors(
-    `Goal: rename files for client Nora (@nora_q). Read CLAUDE.md first. Folder ${KIT} case CASE_A_RENEW, fee form 510-020.`,
-  );
-  for (const w of ["@nora_q", "nora", "case_a_renew", "510-020", "2026-11-30"])
-    expect([...a].some((x) => x.startsWith(w.slice(0, 6)))).toBe(true);
-  expect(a.has("goal")).toBe(false);
-  expect(a.has("read")).toBe(false);
-  expect(a.has("claude")).toBe(false);
-  // A capital at the start of a line is not a name.
-  expect(anchors("Some title\nRepo x and Settings").has("repo")).toBe(false);
-  expect(anchors("Some title\nRepo x and Settings").has("settin")).toBe(true);
+test("the brief a front desk wrote is read without the plugin's footer", () => {
   expect(ownBrief(`x${FOOTER}`)).toBe("x");
 });
 
@@ -374,26 +144,39 @@ describe("agents_task_start and agents_task_tell", () => {
     startTurn(rt.store.require("s").agent.frontDesk, entry.id);
   };
 
-  test("a start that repeats recent work is refused with the ref to tell; separate: true starts it", async () => {
+  test("shared words refuse no start: only a stored reference ties it to other work (AGT-644)", async () => {
     const { rt } = await fakeRuntime({}, catalog);
     rt.settings = { ...rt.settings, maxWorkers: 0 };
+    const rec = rt.store.require("s");
+    // The same names, folder and title words, in a finished matter and in open work.
+    const { matter: _m, ...open } = prev();
+    rec.tasks.tasks.push(prev(), { ...open, ref: "t_open", state: "queued" });
+    await userTurn(rt);
+    await startTask(rt, "s", brief);
+    expect(rec.tasks.tasks).toHaveLength(3);
+    expect(rec.tasks.tasks[2]?.matter).toBeUndefined();
+    expect(rec.tasks.tasks[2]?.topic).toBeUndefined();
+  });
+
+  test("one message split into works in its turn starts each of them", async () => {
+    const { rt } = await fakeRuntime({}, catalog);
+    const rec = rt.store.require("s");
+    await userTurn(rt);
+    const one = await startTask(rt, "s", { ...brief, brief: "Zip the kit." });
+    const two = await startTask(rt, "s", { ...brief, brief: "Send it." });
+    expect(two.ref).not.toBe(one.ref);
+    expect(rec.tasks.tasks.map((t) => t.turn)).toEqual(
+      Array(2).fill(rec.agent.frontDesk.turnEntryId),
+    );
+  });
+
+  test("a start with its own model beside earlier work goes on that model", async () => {
+    const { rt } = await fakeRuntime({}, catalog);
     const rec = rt.store.require("s");
     rec.tasks.tasks.push(prev());
     startTurn(rec.agent.frontDesk, "c_000005");
-    await expect(startTask(rt, "s", brief)).rejects.toThrow(/matter: "nora card"/);
-    expect(rec.tasks.tasks).toHaveLength(1);
-    const out = await startTask(rt, "s", { ...brief, separate: true });
-    expect(out.state).toBe("queued");
-    expect(rec.tasks.tasks).toHaveLength(2);
-  });
-
-  test("work started in the same turn is not refused", async () => {
-    const { rt } = await fakeRuntime({}, catalog);
-    rt.settings = { ...rt.settings, maxWorkers: 0 };
-    const rec = rt.store.require("s");
-    rec.tasks.tasks.push(prev());
-    startTurn(rec.agent.frontDesk, "c_000001");
-    expect((await startTask(rt, "s", brief)).state).toBe("queued");
+    const { ref } = await startTask(rt, "s", { ...brief, provider: "claude-code", model: "w" });
+    expect(rt.store.task("s", ref)).toMatchObject({ model: "w", modelSource: "explicit" });
   });
 
   test("a tell carries the user's approvals to the worker and the task", async () => {
@@ -476,15 +259,5 @@ describe("agents_task_start and agents_task_tell", () => {
       tellTask(rt, "s", { ref: "t_prev", message: "send", mode: "steer", authorised: ["send"] }),
     ).rejects.toThrow(/BB is down/);
     expect(rec.tasks.tasks[0]?.authorised).toEqual([]);
-  });
-
-  test("a start with files or its own model is not refused: a follow-up cannot carry them", async () => {
-    const { rt } = await fakeRuntime({}, catalog);
-    rt.settings = { ...rt.settings, maxWorkers: 0 };
-    const rec = rt.store.require("s");
-    rec.tasks.tasks.push(prev());
-    startTurn(rec.agent.frontDesk, "c_000005");
-    const out = await startTask(rt, "s", { ...brief, provider: "claude-code", model: "w" });
-    expect(out.state).toBe("queued");
   });
 });
