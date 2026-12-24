@@ -644,8 +644,8 @@ export interface Task {
   lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
-  /** The revision whose result was sent back once for the wrong script (plan step 4). */
-  languageRetried?: number;
+  /** Only builds before AGT-645 set it: the revision whose result they sent back for its script. */
+  readonly languageRetried?: number;
   revision: number;
   /** AGT-467: the thread this one replaces; its new thread takes the place the user gave the old. */
   placeFrom?: string | null;

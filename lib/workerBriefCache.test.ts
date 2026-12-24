@@ -139,15 +139,12 @@ test("notes with the same time sort by id, whatever order they were stored in", 
   expect(rendered.split("\n").map((l) => l.slice(2, 5))).toEqual(["n_c", "n_a", "n_b"]);
 });
 
-test("the worker's rules for a reply to a person stand in every brief, whatever the work is", async () => {
+test("no rule for replies to people stands in a worker's rules or the result check (AGT-645)", async () => {
   const { WORKER_RULES } = await import("./seed.ts");
-  for (const rule of [
-    "An incoming Spanish email gets a Spanish reply",
-    "signatures and quoted history",
-    "Ask before saving if the thread or language",
-    "Preserve existing quotes and signature verbatim",
-    "Keep the owner’s edits",
-    "always stops the write",
-  ])
-    expect(WORKER_RULES).toContain(rule);
+  const { resultCheckPrompt } = await import("./resultCheck.ts");
+  expect(WORKER_RULES).toContain("\n- Result language applies only to your report.\n- ");
+  for (const text of [WORKER_RULES, resultCheckPrompt({ title: "T", brief: "B", result: "R" })])
+    expect(text).not.toMatch(
+      /inbound|incoming|correspondence|greeting, body|signature|quoted history/i,
+    );
 });

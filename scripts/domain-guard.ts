@@ -72,6 +72,11 @@ const CHECKS: { id: string; why: string; re: RegExp; skip?: (file: string) => bo
     why: "the deleted guess, from its words, that a text is a letter (D-254)",
     re: /\b(?:is)?correspondence\s*\(|\b(?:const|let|var|function|class)\s+(?:(?:is)?correspondence|unquoted|phraseLanguage|DraftLanguage)\b|\b(?:INBOUND_LABEL|SHORT_REQUEST|REPLY_CHECK\w*|withoutQuotedHistory|openingRequest|composedRequest|replyLanguage|replyCheck|replyWork|draftLanguage|draftProblem|draftResult|draftPartLanguage)\b|check-draft|Reply language check:/gi,
   },
+  {
+    id: "I",
+    why: "the deleted retry by a result's script, or the rule for replies to people (AGT-645)",
+    re: /\b(?:wrongScript|expectedLanguage|askAgainInLanguage)\b|substantive\s+inbound|greeting,\s+body\s+and\s+closing|foreign\s+greeting/gi,
+  },
 ];
 
 const RULE = "the core holds no one's kind of work (ADR 0063)";

@@ -78,6 +78,19 @@ test("a brief's text may not switch behaviour, also wrapped; only the work folde
   put("skills/s/SKILL.md", "");
   put("lib/b.ts", "const correspondence = 1;\nfunction unquoted() {}\nlet phraseLanguage;\n");
   expect(found()).toEqual(["H lib/b.ts:1", "H lib/b.ts:2", "H lib/b.ts:3"]);
+  // AGT-645: nor may a result's script send it back, nor a rule for letters stand in a prompt.
+  // What an older build stored about it may still be read.
+  put(
+    "lib/b.ts",
+    "if (wrongScript(text, expectedLanguage(task)))\n  askAgainInLanguage();\ntask.languageRetried !== task.revision;\n",
+  );
+  put("skills/s/SKILL.md", "Check the greeting,\nbody and closing separately.\n");
+  expect(found()).toEqual([
+    "I lib/b.ts:1",
+    "I lib/b.ts:1",
+    "I lib/b.ts:2",
+    "I skills/s/SKILL.md:1",
+  ]);
 });
 
 test("a new case file, or a new import of one from another file, fails", () => {

@@ -111,7 +111,7 @@ import { lastStep, type StepRow, stepLines } from "./handover.ts";
 import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
-import { CHAT_LABELS, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
+import { CHAT_LABELS, conversationLanguage } from "./language.ts";
 import { ledgerLines } from "./ledger.ts";
 import {
   bookLimit,
@@ -5266,27 +5266,31 @@ export class Runtime {
           this.signal(slug, "task");
           return;
         }
+        const wait = task.caseWait;
         const blocking =
           late && pending.length ? caseProblem(this, slug, task, true, tacit) : missing;
         if (blocking) {
           // The run failed: coverage by other work must not count it as quiet.
           if (task.routine) delete task.routine.covered;
           parsed.status = "failed";
-          const report = task.caseWait?.report;
+          const report = wait.report;
           parsed.text = [...new Set([report?.text, parsed.text, `Incomplete: ${blocking}`])]
             .filter(Boolean)
             .join("\n\n");
           parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
-        } else if (!task.caseWait.told) {
+          // Told in this card: a later one never repeats it.
+          delete wait.report;
+        } else if (!wait.told) {
           // AGT-552: the wait is over. The run ends and says what stays unconfirmed.
           const line = `Not confirmed within ${CASE_WAIT_MS / 60000}\u00a0minutes: ${pending.length} check(s) of this run.`;
           notices.push(line);
           if (parsed.status === "nothing") parsed.status = "done";
-          const report = task.caseWait.report;
+          const report = wait.report;
           parsed.text = [...new Set([report?.text, parsed.text, line])]
             .filter(Boolean)
             .join("\n\n");
           parsed.files = [...new Set([...(report?.files ?? []), ...parsed.files])];
+          delete wait.report;
         }
       }
       // AGT-606: also when other work covered the batch, which would end the run quietly.
@@ -5325,7 +5329,7 @@ export class Runtime {
               this,
               slug,
               task,
-              // An empty answer to a language retry takes back a report: not a quiet run.
+              // Only builds before AGT-645 set it: an empty answer to their retry takes back a report.
               parsed.status === "nothing" && task.languageRetried !== task.revision,
             )
           : null;
@@ -5364,22 +5368,6 @@ export class Runtime {
         : blocked
           ? blockedEnvelope(plain, blocked)
           : plain;
-      if (!quiet && (env.status === "done" || env.status === null)) {
-        const language = expectedLanguage(task);
-        // Only the worker's own words are judged, not the plugin's lines in them.
-        const own = notices.reduce((text, line) => text.replace(line, ""), env.text);
-        if (
-          wrongScript(own, language) &&
-          task.languageRetried !== task.revision &&
-          (await this.askAgainInLanguage(slug, task, language))
-        ) {
-          // The answer replaces what was held at the park, and gets the plugin's lines again.
-          if (notices.length) delete task.caseWait?.report;
-          task.eventCursor = Math.max(task.eventCursor, o.seq);
-          await this.store.saveTasks(slug);
-          return;
-        }
-      }
       if (notices.length) task.caseWait = { ...(task.caseWait ?? { since: nowIso() }), told: true };
       if (
         task.routine?.probe &&
@@ -7310,36 +7298,6 @@ export class Runtime {
   }
 
   // ----- notifications ------------------------------------------
-
-  /**
-   * One automatic follow-up when a result came in the wrong script: the same
-   * answer again in the task's language. False when it could not be sent.
-   */
-  private async askAgainInLanguage(
-    _slug: string,
-    task: Task,
-    language: string | null,
-  ): Promise<boolean> {
-    if (!task.threadId) return false;
-    task.languageRetried = task.revision;
-    try {
-      await this.sdk.threads.send({
-        threadId: task.threadId,
-        mode: "queue-if-active",
-        model: task.model,
-        ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-        input: workerText(
-          this,
-          `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
-          "",
-        ),
-      });
-      return true;
-    } catch (err) {
-      this.bb.log.warn(`language retry failed: ${errMessage(err)}`);
-      return false;
-    }
-  }
 
   /**
    * Wakes the front desk to ask a worker's question. A wake not yet sent (held

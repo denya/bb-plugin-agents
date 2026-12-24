@@ -859,7 +859,6 @@ test("AGT-563: an unfinished step or a delivery in doubt is never quiet, and a d
 
 test("AGT-593: probe `done` with no record finishes done, keeps report, clears failures and notes unrecorded events", async () => {
   const w = await probeRun(["10|1"]);
-  w.t.language = "Russian";
   const warns: string[] = [];
   w.rt.bb.log.warn = (msg: string) => warns.push(msg);
   await w.end("done", "Проверил сообщения.");
@@ -883,7 +882,6 @@ test("AGT-593: probe `done` with no record finishes done, keeps report, clears f
 
 test("AGT-593: partial record in probe `done` keeps report, clears failures and counts only unrecorded events", async () => {
   const w = await probeRun(["10|1", "10|2"]);
-  w.t.language = "Russian";
   const id = await w.register("draft", evidence, "10|1");
   await w.act({ id, phase: "prepare", live: { ...live(1), answered: true }, evidence });
   await w.end("done", "Первое закрыто, второе оставил плановому ingest.");
@@ -898,7 +896,6 @@ test("AGT-593: real blocking preserves worker report, files, details and sources
   const start = new Date("2026-12-21T15:00:00Z");
   setSystemTime(start);
   const w = await probeRun(["10|1"]);
-  w.t.language = "Russian";
   const id = await w.register("draft", evidence, "10|1");
   transaction(w.rt.store.root, (j) => {
     j.steps![id]!.expected = sha256("draft text");
@@ -1223,7 +1220,6 @@ test("AGT-561: a page changed after registration is not sent; registered again i
 test("AGT-561: three runs where only the check fell short: each done at once with a line, no failures", async () => {
   const w = await probeRun([]);
   w.r.failures = 0;
-  w.t.language = "Russian";
   for (const [i, status] of ["done", "nothing", "done"].entries()) {
     Object.assign(w.t, { state: "running", result: null });
     delete w.t.caseWait;
@@ -2275,57 +2271,35 @@ test("AGT-622: evidence that does not match its input is not remembered as told"
   expect(w.t.state).toBe("failed");
 });
 
-const SHORT_RU = "Остальные дела готовы.";
-const LONG_EN = "All of the other cases are done and nothing else is waiting for an answer.";
+const REPORT = "Остальные дела готовы.";
 
-test("AGT-622: the plugin's own line never makes the worker's report the wrong language", async () => {
+test("AGT-622: a report carries the line of the held case, once", async () => {
   const w = await inDoubt();
-  w.t.language = "Russian";
   await w.meet();
-  await w.say("done", SHORT_RU);
+  await w.say("done", REPORT);
   expect(w.sent).toEqual([]);
   expect(w.t.state).toBe("done");
-  expect(w.t.result?.text).toBe(`${SHORT_RU}\n\n${w.line}`);
+  expect(w.t.routine?.quiet).not.toBe(true);
+  expect(w.t.result?.text).toBe(`${REPORT}\n\n${w.line}`);
+  // A later message in the thread is not a report.
+  Object.assign(w.t, { state: "running", result: null });
+  await w.say("done", "Ответ на вопрос.");
+  expect(w.t.result?.text).toBe("Ответ на вопрос.");
 });
 
-test("AGT-622: a report sent back for its language still carries the line of the held case", async () => {
-  for (const second of ["done", "nothing"]) {
-    const w = await inDoubt();
-    w.t.language = "Russian";
-    await w.meet();
-    await w.say("done", LONG_EN);
-    expect(w.sent).toHaveLength(1);
-    expect(w.t.state).toBe("running");
-    await w.say(second, second === "done" ? SHORT_RU : "");
-    expect(w.sent).toHaveLength(1);
-    expect(w.t.state).toBe("done");
-    expect(w.t.routine?.quiet).not.toBe(true);
-    expect(w.t.result?.text).toBe(second === "done" ? `${SHORT_RU}\n\n${w.line}` : w.line);
-    // Said once: a later message in the thread is not a report.
-    Object.assign(w.t, { state: "running", result: null });
-    await w.say("done", "Ответ на вопрос.");
-    expect(w.t.result?.text).toBe("Ответ на вопрос.");
-  }
-});
-
-test("AGT-622: a wait that ran out and a held case are both told, also after a language retry", async () => {
-  for (const wrong of [false, true]) {
-    const start = new Date("2026-12-16T09:07:00Z");
-    setSystemTime(start);
-    const w = await inDoubt();
-    w.t.language = "Russian";
-    await w.meet();
-    await w.register("validate", "own check", "12|1");
-    await w.say("done", wrong ? LONG_EN : SHORT_RU);
-    expect(w.t.recovery?.cause).toBe("case-step");
-    setSystemTime(new Date(start.getTime() + 31 * 60_000));
-    await w.rt.decideLimits("s", Date.now());
-    expect(w.sent).toHaveLength(wrong ? 1 : 0);
-    if (wrong) await w.say("done", SHORT_RU);
-    expect(w.t.state).toBe("done");
-    expect(w.t.result?.text).toStartWith(`${SHORT_RU}\n\nNot confirmed within`);
-    expect(w.t.result?.text).toEndWith(w.line);
-  }
+test("AGT-622: a wait that ran out and a held case are both told", async () => {
+  const start = new Date("2026-12-16T09:07:00Z");
+  setSystemTime(start);
+  const w = await inDoubt();
+  await w.meet();
+  await w.register("validate", "own check", "12|1");
+  await w.say("done", REPORT);
+  expect(w.t.recovery?.cause).toBe("case-step");
+  setSystemTime(new Date(start.getTime() + 31 * 60_000));
+  await w.rt.decideLimits("s", Date.now());
+  expect(w.t.state).toBe("done");
+  expect(w.t.result?.text).toStartWith(`${REPORT}\n\nNot confirmed within`);
+  expect(w.t.result?.text).toEndWith(w.line);
 });
 
 test("AGT-622: a run with nothing new stays quiet when it only met the held case", async () => {
@@ -2335,4 +2309,60 @@ test("AGT-622: a run with nothing new stays quiet when it only met the held case
   expect(w.t.state).toBe("done");
   expect(w.t.routine?.quiet).toBe(true);
   expect(w.t.result?.text ?? "").toBe("");
+});
+
+test("AGT-645: an empty answer to a retry that an older build sent takes back a report: the held case is told", async () => {
+  const { settleRun } = await import("./routines.ts");
+  for (const retried of [true, false]) {
+    const w = await inDoubt();
+    await w.meet();
+    const routines = w.rt.store.require("s").routines;
+    const run = { id: w.t.routine!.run, routineId: routines.routines[0]!.id, status: "running" };
+    routines.runs.push(run as never);
+    w.rt.onRoutineSettled = (slug, task) => settleRun(w.rt, slug, task);
+    // As stored by that build; an earlier revision's retry says nothing about this answer.
+    Object.assign(w.t, { languageRetried: retried ? w.t.revision : w.t.revision - 1 });
+    const before = w.rt.store.view("s").length;
+    await w.say("nothing", "");
+    const cards = w.rt.store.view("s").slice(before);
+    expect(w.sent).toEqual([]);
+    expect(run.status).toBe(retried ? "reported" : "quiet");
+    expect(!!w.t.routine?.quiet).toBe(!retried);
+    expect(cards).toHaveLength(retried ? 1 : 0);
+    if (retried) expect(cards[0]).toMatchObject({ kind: "task", event: "result", text: w.line });
+  }
+});
+
+test("AGT-645: a held report that was published is not published again by a later end", async () => {
+  for (const first of ["done", "failed"]) {
+    const start = new Date("2026-12-16T09:07:00Z");
+    setSystemTime(start);
+    const w = await setup();
+    const id = await w.register("draft");
+    // A write with no receipt fails the run; without one the wait only runs out.
+    const written = () =>
+      transaction(w.rt.store.root, (j) => {
+        j.steps![id]!.expected = sha256("text");
+      });
+    const cards = (event: string) =>
+      w.rt.store.view("s").filter((e) => e.kind === "task" && e.event === event);
+    reply(w.rt, "done", 1, REPORT);
+    await w.rt.processThread("s", "worker");
+    expect(w.t.recovery?.cause).toBe("case-step");
+    if (first === "failed") written();
+    setSystemTime(new Date(start.getTime() + 31 * 60_000));
+    await w.rt.decideLimits("s", Date.now());
+    expect(w.t.state).toBe(first as never);
+    expect(JSON.stringify(cards(first === "done" ? "result" : "failed"))).toContain(REPORT);
+    // A follow-up revives the work; its step has a write and no receipt.
+    Object.assign(w.t, { state: "running", result: null, revision: w.t.revision + 1 });
+    if (first === "done") written();
+    reply(w.rt, "done", 10, "An answer to the user.");
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("failed");
+    const last = JSON.stringify(cards("failed").at(-1));
+    expect(last).toContain("An answer to the user.");
+    expect(last).toContain("Incomplete: ");
+    expect(w.rt.store.view("s").filter((e) => JSON.stringify(e).includes(REPORT))).toHaveLength(1);
+  }
 });
