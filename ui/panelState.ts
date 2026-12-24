@@ -54,6 +54,9 @@ export function useLastSettingsPart(slug: string): PanelPart {
   return useSyncExternalStore(subscribe, () => state.lastSettings.get(slug) ?? "settings");
 }
 
+/** In place of an entry's id: the end of the chat, past the «N new» line. */
+export const NEWEST = "newest";
+
 export function requestScroll(slug: string, anchor: string): void {
   emit({ ...state, scroll: { slug, anchor, n: (state.scroll?.n ?? 0) + 1 } });
 }

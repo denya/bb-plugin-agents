@@ -314,7 +314,9 @@ test("the Agent entry shows for inherited hidden subthreads, and rebinding them 
 });
 
 test("AGT-299: an agent's chat and its work threads name the agent, hidden or not", async () => {
-  const { rt } = await fakeRuntime({});
+  const { rt } = await fakeRuntime({
+    experimental_listPluginMetadata: async () => ({ threads: [] }),
+  });
   await rt.store.create(newAgentJson({ slug: "t", name: "Tess" }), "");
   rt.roles.set("thr_chat", { slug: "t", role: "front-desk", ref: null });
   rt.roles.set("thr_old_work", { slug: "t", role: "worker", ref: "T-1" });

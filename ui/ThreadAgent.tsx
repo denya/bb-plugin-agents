@@ -27,7 +27,7 @@ import { NO_SECTION, sectionMoveEntry, sectionMoveWrites } from "../lib/sectionM
 import { Avatar, initials } from "./Avatar.tsx";
 import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { setPanelPart } from "./panelState.ts";
+import { NEWEST, requestScroll, setPanelPart } from "./panelState.ts";
 import { PANEL_ID, useAgents } from "./shared.ts";
 
 const NONE = "__none";
@@ -152,6 +152,27 @@ export const threadSectionAction: PluginThreadActionRegistration<SectionData> = 
 
 // ----- under the header -------------------------------------------------------------
 
+/** AGT-639: a push opens the front-desk thread; one tap goes on to the agent's chat. */
+function DeskHead({ desk }: { desk: { slug: string; name: string } }) {
+  const navigate = useBbNavigate();
+  return (
+    <div className="flex min-h-9 items-center gap-2 border-b border-border px-3 text-xs text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate">{desk.name} · front desk</span>
+      <button
+        type="button"
+        className="flex min-h-9 shrink-0 items-center gap-0.5 font-medium text-foreground hover:underline [@media(pointer:coarse)]:min-h-11"
+        onClick={() => {
+          requestScroll(desk.slug, NEWEST);
+          navigate.toPluginPanel(PANEL_ID, { subPath: desk.slug });
+        }}
+      >
+        Open in Agents
+        <Icon name="ChevronRight" className="size-3.5" aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
   const rows = useThreadRows([threadId]);
   const settings = useSettings();
@@ -160,6 +181,8 @@ export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
   const { data } = useAgents();
   const [menu, setMenu] = useState(false);
   const row = rows[threadId];
+  // The way back to the agent's chat, whatever `showAgentInThread` says.
+  if (row?.desk) return <DeskHead desk={row.desk} />;
   if (row?.head && row.worker && settings.values?.showAgentInThread !== false)
     return <WorkHead key={threadId} head={row.head} worker={row.worker} />;
   if (!row?.agent || settings.values?.showAgentInThread === false) return null;

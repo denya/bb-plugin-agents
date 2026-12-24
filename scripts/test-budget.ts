@@ -315,7 +315,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-637 (last round): +6: a summary below an approval, open or closed, and below a notice
 // (lib/chatOneAnswer.test.ts), the question a confirmed key names, a key that names none, the key's
 // formats (lib/chatReplyChain.test.ts).
-const TEST_CEILING = 2519;
+// AGT-639: one: the way to the agent's chat from its front-desk threads.
+const TEST_CEILING = 2520;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

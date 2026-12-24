@@ -242,6 +242,12 @@ own consent card. A thread id in the user's own text also allows that thread; A
 stays the Reply target. When the last message shown belongs to other work, it is
 left out of a brief, which says so in one `Left out:` line.
 
+### Front-desk threads (AGT-639)
+
+BB's push can open only a thread, so a tap on an agent's push opens its front-desk
+thread. The top row of every front-desk thread has **Open in Agents**: the agent's
+chat, at its newest message.
+
 ### Questions of work another agent asked for (B-142)
 
 A worker of work started for another agent that ends with `STATUS: question`

@@ -564,6 +564,8 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       hereWorking: boolean;
       /** The agent whose work thread this is (a task's worker), or null. */
       worker: { slug: string; name: string } | null;
+      /** AGT-639: the agent whose front-desk thread this is, or was; else null. */
+      desk: { slug: string; name: string } | null;
       /** AGT-557: the header of a work thread; null for any other thread. */
       head: (ThreadHead & { ask?: ThreadChoice }) | null;
       /** AGT-321: BB keeps it out of its list (visibility hidden). */
@@ -571,6 +573,11 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
     }
   > = {};
   const owners = workerOwners(rt);
+  const desks = await deskOwners(
+    rt,
+    threadIds.filter((id) => !owners.has(id)),
+    (id) => listed.get(id)?.originPluginId === rt.bb.pluginId,
+  );
   const work = new Map<string, Map<string, Task>>();
   const headOf = (id: string, slug: string | undefined) => {
     const tasks = slug ? rt.store.get(slug)?.tasks.tasks : undefined;
@@ -611,9 +618,45 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       // AGT-299: every thread the plugin made for an agent (its chat and work
       // threads, also those whose task left the list) names the agent.
       worker: workerOf(rt, maker),
+      desk: workerOf(rt, desks.get(id)),
       head: headOf(id, maker),
       hidden: !!t?.visibility && t.visibility !== "visible",
     };
+  }
+  return out;
+}
+
+const madeAs = new WeakMap<Runtime, Map<string, string | null>>();
+
+/**
+ * AGT-639: the agent of each front-desk thread. A replaced one is known only by what
+ * BB keeps with the plugin's own thread since it was made.
+ */
+async function deskOwners(
+  rt: Runtime,
+  ids: readonly string[],
+  isOwn: (id: string) => boolean,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const id of ids) {
+    const role = rt.roles.get(id);
+    if (role?.role === "front-desk") out.set(id, role.slug);
+  }
+  // Written when the thread is made and never changed: each is asked for once.
+  const known = madeAs.get(rt) ?? new Map<string, string | null>();
+  madeAs.set(rt, known);
+  const rest = ids.filter((id) => !rt.roles.get(id) && isOwn(id));
+  const unknown = rest.filter((id) => !known.has(id));
+  for (let i = 0; i < unknown.length; i += 200) {
+    const found = await rt.sdk.threads
+      .experimental_listPluginMetadata({ threadIds: unknown.slice(i, i + 200) })
+      .catch(() => null);
+    for (const { threadId, metadata: m } of found?.threads ?? [])
+      known.set(threadId, m.role === "front-desk" && typeof m.agent === "string" ? m.agent : null);
+  }
+  for (const id of rest) {
+    const slug = known.get(id);
+    if (slug) out.set(id, slug);
   }
   return out;
 }

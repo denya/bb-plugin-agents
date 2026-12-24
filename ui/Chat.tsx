@@ -159,6 +159,7 @@ import {
   clearBack,
   clearScroll,
   focusStar,
+  NEWEST,
   useBack,
   useBackgroundOpen,
   useScrollRequest,
@@ -2526,8 +2527,20 @@ export function AgentChat({
     },
     [takeView],
   );
+  // AGT-639: this visit goes to the newest message, not to the «N new» line.
+  const toNewest = useRef(false);
   useEffect(() => {
     if (!scrollReq) return;
+    if (scrollReq.anchor === NEWEST) {
+      toNewest.current = true;
+      clearScroll(scrollReq.n);
+      takeView();
+      setWin(null);
+      // The chat may be on screen already, beside the thread.
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       if (!reveal(scrollReq.anchor, true)) {
         setTarget({ anchor: scrollReq.anchor, flash: true });
@@ -2536,7 +2549,7 @@ export function AgentChat({
       clearScroll(scrollReq.n);
     });
     return () => cancelAnimationFrame(frame);
-  }, [scrollReq, reveal]);
+  }, [scrollReq, reveal, takeView]);
   // AGT-54: above the end the newest page grows instead of sliding (lib/chatScroll.ts).
   const rawEntries: PublicEntry[] = chatData?.entries ?? [];
   const entries: PublicEntry[] =
@@ -3371,7 +3384,7 @@ export function AgentChat({
         backToLatest: prev?.slug === slug && prev.win,
         wasAtBottom: arrivedAtBottom.current && !newQuestion,
         sentAtEnd,
-        hasUnreadLine: hasLine,
+        hasUnreadLine: hasLine && !toNewest.current,
         lineLate,
       }),
       { held: isHeld, firstShow, sentAtEnd },
