@@ -74,7 +74,6 @@
     "lib/caseBinding.ts": 2,
     "lib/caseDelivery.ts": 2,
     "lib/caseSteps.ts": 1,
-    "lib/routines.ts": 1,
-    "lib/tasks.ts": 1
+    "lib/routines.ts": 1
   }
 }

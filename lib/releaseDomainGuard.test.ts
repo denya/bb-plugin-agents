@@ -69,6 +69,15 @@ test("a brief's text may not switch behaviour, also wrapped; only the work folde
   put("lib/a.ts", 'if (brief.includes("x")) go();\n');
   put("lib/b.ts", 'const y = r.action.brief\n  .includes("workDir");\n');
   expect(found()).toEqual(["G lib/a.ts:1", "G lib/b.ts:1"]);
+  // D-254: nor may its words be read as a letter again.
+  put("lib/a.ts", "");
+  put("lib/b.ts", "const mail =\n  correspondence(text);\n// the correspondence itself\n");
+  put("skills/s/SKILL.md", "Run check-draft.\n");
+  expect(found()).toEqual(["H lib/b.ts:2", "H skills/s/SKILL.md:1"]);
+  // Defined again under its old name, whatever the form.
+  put("skills/s/SKILL.md", "");
+  put("lib/b.ts", "const correspondence = 1;\nfunction unquoted() {}\nlet phraseLanguage;\n");
+  expect(found()).toEqual(["H lib/b.ts:1", "H lib/b.ts:2", "H lib/b.ts:3"]);
 });
 
 test("a new case file, or a new import of one from another file, fails", () => {

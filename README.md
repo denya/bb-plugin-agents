@@ -139,10 +139,6 @@ procedure and `lib/dispatchWeights.json` for the corpus fingerprint and weights.
 
 The plugin code is MIT. See [LICENSE](LICENSE).
 
-English and Spanish reply checks run locally using the small character
-n-gram model from [ELD](https://github.com/nitotm/efficient-language-detector-js)
-by Nito T.M. (copyright 2023, 2025), under [Apache 2.0](docs/ELD-LICENSE.txt).
-
 ## Tests
 
 - `bun run check` runs lint, typecheck, privacy and the full test suite once.

@@ -23,12 +23,11 @@ import {
   assignmentText,
   foundBlocks,
   type HandoffContext,
-  pointedHeading,
+  ownHeading,
   shownBlock,
   shownTailBlock,
   sourceBlock,
-  USER_REFERENCE_HEADING,
-  USER_SOURCE_HEADING,
+  textBlock,
   wordsBlock,
 } from "./assignment.ts";
 import { exchangeRoot, reportId, reportState } from "./audience.ts";
@@ -61,8 +60,14 @@ import {
   userSourceOfTurn,
 } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
+import {
+  DESK_ONLY_HEADING,
+  DESK_TEXT_HEADING,
+  pointedHeading,
+  USER_REFERENCE_HEADING,
+  USER_SOURCE_HEADING,
+} from "./handoffPhrases.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
-import { correspondence } from "./language.ts";
 import { alsoOnThis, overlap, overlapRefusal } from "./ledger.ts";
 import { type MetricOrigin, pairCode } from "./metrics.ts";
 import { ownerContinuationScope, ownerContinuationTarget } from "./ownerContinuation.ts";
@@ -1067,16 +1072,16 @@ export function handoffContext(rt: Runtime, slug: string): HandoffContext {
   return {};
 }
 
-export { type HandoffContext, USER_INSTRUCTION_HEADING } from "./assignment.ts";
+export type { HandoffContext } from "./assignment.ts";
 
 /** The REQUEST comment of the user's own agent for its worker (D-106). */
 export const requestBlock = (request: string, ctx: HandoffContext, origin: string) =>
   `REQUEST\n${[
-    ctx.userSource ? wordsBlock(ctx) : [origin, request].filter(Boolean).join("\n"),
+    ...(ctx.userSource
+      ? [wordsBlock(ctx, ownHeading(ctx, request)), textBlock(DESK_TEXT_HEADING, request)]
+      : [[origin, textBlock(DESK_ONLY_HEADING, request)].filter(Boolean).join("\n")]),
     shownBlock(ctx),
-    ctx.userSource
-      ? [origin, request ? `Routing note:\n${fence(request, true)}` : ""].filter(Boolean).join("\n")
-      : "",
+    ctx.userSource ? origin : "",
   ]
     .filter(Boolean)
     .join("\n\n")}`;
@@ -1704,10 +1709,6 @@ async function askOnce(
           ? "The user's own message that started this work"
           : "The user's own message behind the latest instruction"
         : "The user's own message behind this request";
-      const marks = {
-        words: !!said,
-        letter: !!said && correspondence(said.text, requestContext.shown?.text),
-      };
       const workLine = workSrc ? `${wordsHead}: ${workSrc.label}.` : "";
       const source: ExchangeItem["source"] = {
         label: src.label,
@@ -1717,7 +1718,7 @@ async function askOnce(
       };
       const apart = args.separate ? args.why?.trim() : undefined;
       const parts: RequestParts = {
-        assignment: assignmentBlock(me.name, args.request, marks),
+        assignment: assignmentBlock(me.name, args.request, !!said),
         words: wordsBlock(
           requestContext,
           pointedTainted
@@ -1745,7 +1746,7 @@ async function askOnce(
         const pointer = posted
           ? await cardMessage(posted, {
               ...parts,
-              assignment: assignmentBlock(me.name, assignmentText(item), marks),
+              assignment: assignmentBlock(me.name, assignmentText(item), !!said),
               source: [foundBlocks(item), workLine].filter(Boolean).join("\n"),
             })
           : undefined;

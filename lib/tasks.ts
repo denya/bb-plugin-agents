@@ -1,3 +1,10 @@
+import {
+  DESK_ONLY_HEADING,
+  DESK_TEXT_HEADING,
+  DESK_TEXT_PEER_HEADING,
+  USER_REFERENCE_HEADING,
+  USER_SOURCE_HEADING,
+} from "./handoffPhrases.ts";
 import { answerLink, assignment } from "./oneAnswer.ts";
 import {
   inReplyTo,
@@ -21,11 +28,10 @@ import {
   foundBlocks,
   type HandoffContext,
   handoffKind,
+  ownHeading,
   shownBlock,
   shownTailBlock,
-  USER_INSTRUCTION_HEADING,
-  USER_REFERENCE_HEADING,
-  USER_SOURCE_HEADING,
+  textBlock,
   wordsBlock,
 } from "./assignment.ts";
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
@@ -81,15 +87,7 @@ import { tellRoute } from "./foreignEdit.ts";
 import type { Grant } from "./grants.ts";
 import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
-import {
-  conversationLanguage,
-  correspondence,
-  detectLanguage,
-  languageOf,
-  REPLY_CHECK_HEADER,
-  replyCheck,
-  replyLanguage,
-} from "./language.ts";
+import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
 import { alsoOnThis, declaredApart, ledgerLines, overlap, overlapRefusal } from "./ledger.ts";
 import {
   findMatter,
@@ -171,6 +169,8 @@ import { rootMetric, rootOfRun } from "./userRoot.ts";
 import {
   appendEarlierWork,
   boundWorkerBrief,
+  changeUnstarted,
+  EARLIER_ROOM,
   joinWorkBlocks,
   recentWorkerDialogue,
   verifyWorkHandoffs,
@@ -662,24 +662,13 @@ function newRoot(rt: Runtime, slug: string, task: Task): void {
     task.overlap = true;
 }
 
-/** The desk's note, the user's words or another agent's assignment: one of them is the work. */
+/** AGT-642: the desk's text goes to the worker as it wrote it; blank is none. */
+const asWritten = (text: string) => (text.trim() ? text : "");
+
+/** The desk's text, the user's words or another agent's assignment: one of them is the work. */
 function requireWorkInstruction(rt: Runtime, slug: string, text: string, ctx: HandoffContext) {
   if (!text.trim() && !ctx.userSource?.text.trim() && !assignmentOfTurn(rt, slug)?.stored)
     throw new Error("Supply a work instruction when this turn has no verified user message.");
-}
-
-function replyWork(ctx: HandoffContext, note: string, title: string, prior?: Task) {
-  return (
-    !!ctx.userSource &&
-    (prior?.brief?.includes(REPLY_CHECK_HEADER) ||
-      correspondence(
-        ctx.userSource.text,
-        ctx.shown?.text,
-        note,
-        title,
-        prior?.lastInstruction ?? undefined,
-      ))
-  );
 }
 
 /**
@@ -716,7 +705,6 @@ async function workHandoff(
   work: {
     ref: string;
     note: string;
-    reply: boolean;
     ctx: HandoffContext;
     card?: string | undefined;
     technical: string;
@@ -725,15 +713,20 @@ async function workHandoff(
     background?: string | undefined;
     hostId: string | null;
     receipt?: { task: Task; hash: string };
+    /** AGT-642: the caller adds this many characters below the text. */
+    room?: number;
   },
 ) {
-  const { ref, ctx, card, technical, staticBackground, background, hostId } = work;
+  const { ref, note, ctx, card, technical, staticBackground, background, hostId } = work;
   const source = ctx.userSource;
-  // For correspondence, no desk prose crosses into the worker or the card.
-  const note = work.reply ? "" : work.note;
-  const origin = behalfLine(rt, slug);
-  const routing = note ? `Routing note (context):\n${fence(note, true)}` : "";
   const task = assignmentOfTurn(rt, slug);
+  const origin = behalfLine(rt, slug);
+  // AGT-642: the desk's text always goes along as written. With neither the user's words nor
+  // an assignment it is the instruction itself.
+  const part =
+    note && (task || source)
+      ? { heading: task ? DESK_TEXT_PEER_HEADING : DESK_TEXT_HEADING, text: note }
+      : undefined;
   // D-144: between agents the request leads, then the user's words, then the facts found.
   // Words the turn's rules do not take as an approval still say what the user meant.
   const said = source ?? task?.said;
@@ -741,40 +734,38 @@ async function workHandoff(
     ? ""
     : task.raw
       ? task.request
-      : assignmentBlock(task.asker, task.request, {
-          words: !!said,
-          letter: work.reply || (!!said && correspondence(said.text, ctx.shown?.text)),
-        });
+      : assignmentBlock(task.asker, task.request, !!said);
   const peerHeading = source ? USER_SOURCE_HEADING : USER_REFERENCE_HEADING;
-  // AGT-600: words a tap brought to this work say what to do and approve nothing.
-  const ownHeading = ctx.reference ? USER_REFERENCE_HEADING : USER_INSTRUCTION_HEADING;
-  const heading = task ? peerHeading : source ? ownHeading : origin;
+  const heading = task
+    ? peerHeading
+    : source
+      ? ownHeading(ctx, note)
+      : joinWorkBlocks(origin, DESK_ONLY_HEADING);
   const primary = task
     ? wordsBlock({ userSource: said }, peerHeading)
     : source
-      ? wordsBlock(ctx)
-      : joinWorkBlocks(note, origin);
+      ? wordsBlock(ctx, heading)
+      : joinWorkBlocks(textBlock(DESK_ONLY_HEADING, note), origin);
   // Only a worker on this machine can open the file with the whole previous reply.
   const shown = task
     ? await shownTailBlock(rt, slug, ctx, !!hostId && hostId === rt.primaryHostId)
     : shownBlock(ctx);
-  const context = task
-    ? (background ?? "")
-    : joinWorkBlocks(card || !source ? "" : routing, card ? "" : shown, background ?? "");
+  const context = task ? (background ?? "") : joinWorkBlocks(card ? "" : shown, background ?? "");
   // Reserve space for the confirmed pointer before writing a REQUEST. Keep
   // the source and routing data in separate blocks through final assembly.
-  const budgetTail = card ? joinWorkBlocks(" ".repeat(512), technical) : technical;
+  const budgetTail = joinWorkBlocks(" ".repeat((card ? 512 : 0) + (work.room ?? 0)), technical);
   const bounded = await boundWorkerBrief(
     rt,
     slug,
     ref,
     {
       lead: assignment,
-      primary: task || !card || source ? primary : "",
+      primary,
       heading,
       original: said?.text ?? note,
+      part,
       found: task?.found ?? "",
-      aside: task ? joinWorkBlocks(routing, shown) : "",
+      aside: task ? shown : "",
       onCard: !!card,
       context,
       technical: budgetTail,
@@ -800,7 +791,7 @@ async function workHandoff(
         await postRequest(
           card,
           task
-            ? `REQUEST\n${joinWorkBlocks(assignment, primary, foundOnCard, joinWorkBlocks(origin, routing), shown)}`
+            ? `REQUEST\n${joinWorkBlocks(assignment, part ? textBlock(part.heading, part.text) : "", primary, foundOnCard, origin, shown)}`
             : requestBlock(note, ctx, origin),
           rt.store.require(slug).agent.name,
         )
@@ -817,7 +808,8 @@ async function workHandoff(
   // AGT-511 (D-108): the static background leads; inside the task the user's words stay first.
   const instruction = joinWorkBlocks(
     bounded.lead,
-    bounded.primary,
+    // The desk's text follows what it is about: the assignment, else the user's words.
+    ...(task ? [bounded.part, bounded.primary] : [bounded.primary, bounded.part]),
     bounded.found,
     pointer,
     bounded.context,
@@ -839,12 +831,6 @@ function turnCard(rt: Runtime, slug: string): string | undefined {
   return task ? cardOfTask(rt, slug, task) : undefined;
 }
 
-function resultLanguage(language: string, correspondenceText?: string) {
-  const result = `Result language: ${language}`;
-  if (!correspondenceText) return result;
-  return `${replyCheck(correspondenceText)}\nWrite the report and any report field entirely in ${language}. The email draft has its own language.\n${result}`;
-}
-
 async function briefFooter(
   rt: Runtime,
   slug: string,
@@ -852,7 +838,6 @@ async function briefFooter(
   place: PlaceForTask | null = null,
   matterTitle: string | null = null,
   sourceText: string,
-  reply: boolean,
   workDir: string,
 ): Promise<string> {
   const name = rt.store.require(slug).agent.name;
@@ -922,7 +907,7 @@ async function briefFooter(
     lines.push(
       `Part of: ${Array.from(scrub(matterTitle).replace(/\s+/g, " ").trim()).slice(0, 300).join("")}`,
     );
-  lines.push(behalfLine(rt, slug, reply ? undefined : args.why));
+  lines.push(behalfLine(rt, slug, args.why));
   lines.push(authorisedLine(args.authorised, "", args.authorisedUnchecked === true));
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
@@ -932,7 +917,7 @@ async function briefFooter(
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
   // The language the user mostly writes in to this agent, not their latest message.
-  lines.push(resultLanguage(agentLanguage(rt, slug, sourceText), reply ? sourceText : undefined));
+  lines.push(`Result language: ${agentLanguage(rt, slug, sourceText)}`);
   return lines.join("\n");
 }
 
@@ -1222,6 +1207,7 @@ async function continueOnCard(
     const out = await tellTask(rt, slug, {
       ref: known.ref,
       message: args.brief,
+      why: args.why,
       mode: "queue",
       authorised: args.authorised,
       attachments: args.attachments,
@@ -1401,9 +1387,9 @@ async function startTaskInner(
       try {
         out = await tellTask(rt, slug, {
           ref: known.ref,
-          message: dropBrowser
-            ? `${args.brief}\n\nThis use does not need the browser: leave it alone.`
-            : args.brief,
+          message: args.brief,
+          why: args.why,
+          ...(dropBrowser ? { footer: "This use does not need the browser: leave it alone." } : {}),
           mode: "queue",
           authorised: args.authorised,
           attachments: args.attachments,
@@ -1535,12 +1521,11 @@ async function startTaskInner(
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
   const sourceText = ctx.userSource?.text ?? args.brief;
-  const reply = replyWork(ctx, args.brief, args.title);
   const workDir = workDirName();
   const technical = joinWorkBlocks(
     repliedTo ? topicLine(topicOf(repliedTo).title) : "",
     args.chain ? CHAIN_BRIEF_LINE : "",
-    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText, reply, workDir),
+    await briefFooter(rt, slug, args, place, key ? matterTitle : null, sourceText, workDir),
     exchange
       ? technicalDelegateOfTurn(rt, slug)
         ? delegateBriefLine(askerName, routed)
@@ -1550,8 +1535,7 @@ async function startTaskInner(
   );
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
-    note: args.brief.trim(),
-    reply,
+    note: asWritten(args.brief),
     ctx,
     card: boardCard,
     technical,
@@ -1580,7 +1564,6 @@ async function startTaskInner(
     model: choice.model,
     modelLabel: choice.label,
     modelSource: choice.source,
-    ...(reply ? { draftLanguage: replyLanguage(sourceText) } : {}),
     ...(choice.source === "explicit"
       ? {
           workerModelPin: {
@@ -2028,7 +2011,7 @@ export async function tellFromDesk(
   if (startNow && !waited)
     throw new Error("startNow is for work that waits for other work (after); that one does not.");
   if (waited && !args.message.trim())
-    args = { ...args, message: `Start now, without the result of «${waited.title}».` };
+    args = { ...args, footer: `Start now, without the result of «${waited.title}».` };
   const related =
     args.sameAnswer && task && turnEntry(rt, slug)?.sender.kind === "user"
       ? answerLink(task)
@@ -2126,6 +2109,10 @@ async function tellTaskInner(
     cardUse?: boolean | undefined;
     /** AGT-557: why this work's thread stands in the user's BB list. */
     keep?: string | undefined;
+    /** AGT-642: the desk's reason, when a start goes on in this work. */
+    why?: string | undefined;
+    /** AGT-642: the plugin's own line for this follow-up; never in the desk's text. */
+    footer?: string | undefined;
     context?: HandoffContext | undefined;
     card?: string | undefined;
     /** true: a standing order to go on item after item; false: ends it (lib/chain.ts). */
@@ -2177,10 +2164,9 @@ async function tellTaskInner(
     rt.store.require(slug).tasks.tasks,
     task,
   );
-  const note = args.message.trim();
-  requireWorkInstruction(rt, slug, note, ctx);
+  const note = asWritten(args.message);
+  requireWorkInstruction(rt, slug, note || (args.footer ?? ""), ctx);
   const language = agentLanguage(rt, slug, ctx.userSource?.text ?? note);
-  const reply = replyWork(ctx, note, task.title, task);
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
   // A follow-up carries a ban grant only on the user's own turn or their verified words,
@@ -2283,6 +2269,8 @@ async function tellTaskInner(
       args.section,
       card,
       ...(args.keep ? [args.keep] : []),
+      ...(args.why ? [args.why] : []),
+      ...(args.footer ? [args.footer] : []),
     ]),
   );
   const pending = task.pendingTell;
@@ -2357,7 +2345,8 @@ async function tellTaskInner(
       : []),
     ...(fileNames.length ? [`Attached files: ${fileNames.join(", ")}`] : []),
     // Security's 0.5.0 review: a follow-up says whose request it is too.
-    behalfLine(rt, slug),
+    behalfLine(rt, slug, args.why),
+    ...(args.footer ? [args.footer] : []),
     // The worker's brief was for hidden work: say that its thread is the lasting one now.
     ...(nowLasting
       ? [
@@ -2365,7 +2354,7 @@ async function tellTaskInner(
         ]
       : []),
     ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
-    resultLanguage(language, reply ? ctx.userSource?.text : undefined),
+    `Result language: ${language}`,
   ];
   if (gained)
     tail.unshift(
@@ -2387,23 +2376,20 @@ async function tellTaskInner(
     ref: task.ref,
     ctx,
     note,
-    reply,
     card,
     technical: joinWorkBlocks(args.chain ? CHAIN_BRIEF_LINE : "", tail.join("\n")),
     hostId,
     receipt: { task, hash: tellHash },
+    // A worker that has not started, or a new one for this work, gets the earlier work too.
+    // Only one on this machine can read it in a file.
+    room: hostId && hostId === rt.primaryHostId ? EARLIER_ROOM : 0,
   });
   if (card && card !== cardOfTask(rt, slug, task)) args = { ...args, card };
+  // AGT-642: a retry sends the instruction again without its footer; the plugin's own line stays.
+  const replayed = joinWorkBlocks(instruction, args.footer ?? "");
   const followup = {
     hash: tellHash,
-    instruction,
-    ...(reply && ctx.userSource
-      ? {
-          draftLanguage:
-            replyLanguage(ctx.userSource.text) ??
-            (correspondence(ctx.userSource.text) ? null : task.draftLanguage),
-        }
-      : {}),
+    instruction: replayed,
     earlier: pendingHashes,
     attachments: args.attachments ?? [],
   };
@@ -2421,7 +2407,7 @@ async function tellTaskInner(
         files,
         from: x.asker,
         at: new Date().toISOString(),
-        followup: { hash: tellHash, instruction },
+        followup: { hash: tellHash, instruction: replayed },
         instruction: {
           review: x,
           card: item.boardCard,
@@ -2516,13 +2502,15 @@ async function tellTaskInner(
   };
   if (gained) task.computer = { place: gained.place };
   if (!task.threadId) {
-    const brief = await appendEarlierWork(
-      rt,
-      slug,
-      task.ref,
-      text,
-      `Previous instruction, still to be completed where applicable:\n${task.brief}`,
-      hostId,
+    const change = await changeUnstarted(task, (brief) =>
+      appendEarlierWork(
+        rt,
+        slug,
+        task.ref,
+        text,
+        `Previous instruction, still to be completed where applicable:\n${brief}`,
+        hostId,
+      ),
     );
     if (args.matterUse || args.modelOverride) {
       const choice = await workerChoice(rt, slug, task, args.modelOverride);
@@ -2531,7 +2519,7 @@ async function tellTaskInner(
     grant();
     task.tellTurn = tellTurn;
     setChain();
-    task.brief = brief;
+    change(files);
     task.words = joinWords(task.words, words);
     rememberFollowup(task, followup);
     await rt.store.saveTasks(slug);
@@ -2786,7 +2774,6 @@ function rememberInstruction(task: Task, text: string) {
 function rememberFollowup(task: Task, followup: NonNullable<PendingTell["followup"]>) {
   if (followup.attachments?.length)
     task.attachments = [...new Set([...task.attachments, ...followup.attachments])];
-  if (followup.draftLanguage !== undefined) task.draftLanguage = followup.draftLanguage;
   rememberInstruction(task, followup.instruction);
   task.lastTellHash = followup.hash;
   task.lastTellEarlierHashes = followup.earlier;
@@ -4223,13 +4210,11 @@ async function startSuccessor(
       ? ["You now have the browser; refusals of it in the earlier thread no longer apply."]
       : []),
   ].join("\n");
-  const reply = replyWork(ctx, args.brief, args.title, task);
   const workDir = workDirName();
   const { text: brief } = await workHandoff(rt, slug, {
     ref: task.ref,
     ctx,
-    note: args.brief.trim(),
-    reply,
+    note: asWritten(args.brief),
     card: boardCard ?? cardOfTask(rt, slug, task),
     technical: joinWorkBlocks(
       await briefFooter(
@@ -4239,7 +4224,6 @@ async function startSuccessor(
         place,
         task.matter.title,
         ctx.userSource?.text ?? args.brief,
-        reply,
         workDir,
       ),
       otherWork(rt, slug, task.ref),
@@ -4254,10 +4238,6 @@ async function startSuccessor(
   else delete task.workDir;
   delete task.approvedStep;
   Object.assign(task, approvedStepField(rt, slug));
-  if (reply && ctx.userSource)
-    task.draftLanguage =
-      replyLanguage(ctx.userSource.text) ??
-      (correspondence(ctx.userSource.text) ? null : (task.draftLanguage ?? null));
   if (boardCard) task.boardCard = boardCard;
   if (place) task.computer = { place: place.place };
   else delete task.computer;

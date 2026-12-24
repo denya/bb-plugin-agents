@@ -67,6 +67,11 @@ const CHECKS: { id: string; why: string; re: RegExp; skip?: (file: string) => bo
     // Allowed by argument: whether the brief names the task's own work folder.
     re: /brief\s*\??\.\s*includes\((?!\s*`\.\/\$\{(?:\w+\.)*workDir\}\/`\s*,?\s*\))/g,
   },
+  {
+    id: "H",
+    why: "the deleted guess, from its words, that a text is a letter (D-254)",
+    re: /\b(?:is)?correspondence\s*\(|\b(?:const|let|var|function|class)\s+(?:(?:is)?correspondence|unquoted|phraseLanguage|DraftLanguage)\b|\b(?:INBOUND_LABEL|SHORT_REQUEST|REPLY_CHECK\w*|withoutQuotedHistory|openingRequest|composedRequest|replyLanguage|replyCheck|replyWork|draftLanguage|draftProblem|draftResult|draftPartLanguage)\b|check-draft|Reply language check:/gi,
+  },
 ];
 
 const RULE = "the core holds no one's kind of work (ADR 0063)";

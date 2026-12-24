@@ -16,6 +16,7 @@ import {
 import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
 import { proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
 import { answerQuestion, CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
+import { fence } from "./seed.ts";
 import { newAgentJson } from "./store.ts";
 import type { ExchangeRef, Task, UserEntry } from "./types.ts";
 import { unreadSummary } from "./unread.ts";
@@ -267,6 +268,32 @@ test("2 DT2: allow on running work sends once in the same revision; on queued wo
   await allow(q);
   expect(q.task.brief).toContain("Change from «Architect», accepted by «Lead»");
   expect(q.task.brief).toContain("Also deny W5 cards at 20 min.");
+  // AGT-642: a replacement worker that has not started gets it in its first input, as written.
+  const r = await world();
+  const inputs: string[] = [];
+  Object.assign(r.rt.sdk.threads, {
+    spawn: async (a: { input: { text?: string }[] }) => {
+      inputs.push(a.input[0]?.text ?? "");
+      return { id: "thr_next" };
+    },
+  });
+  Object.assign(r.task, {
+    state: "queued",
+    threadId: null,
+    where: { mode: "scratch" },
+    attachments: [],
+  });
+  r.task.handover = { brief: "Go on with it here.", projectId: null, environmentId: null };
+  await r.turnFrom(ARCH);
+  await r.propose();
+  await drainReturns(r.rt);
+  await allow(r);
+  if (!inputs.length) await r.rt.spawnWorker(BUILDER, r.task);
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]).toStartWith(
+    "Go on with it here.\n\nChange from «Architect», accepted by «Lead»",
+  );
+  expect(inputs[0]).toContain(`\n${fence("Also deny W5 cards at 20 min.")}`);
   w.quiet();
   q.quiet();
 });

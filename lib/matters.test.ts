@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { rpcContract } from "../contract.ts";
 import { workUserSource } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick, waitFor } from "./fakes.ts";
+import { DESK_TEXT_HEADING, USER_INSTRUCTION_HEADING } from "./handoffPhrases.ts";
 import { backfillMatterSections, findMatter, matterKey, showMatterThread } from "./matters.ts";
-import { setMatterArchived, startTask, tellTask } from "./tasks.ts";
+import { fence } from "./seed.ts";
+import { retryTask, setMatterArchived, startTask, tellTask } from "./tasks.ts";
 import { applyTidy, planTidy, undoTidy } from "./tidyThreads.ts";
 import type { Task } from "./types.ts";
 import { workerBackground } from "./workBrief.ts";
@@ -176,7 +178,8 @@ test("done 7: use 1's grant does not carry to use 2", async () => {
   await startTask(rt, "s", start("Ivanov reply", { matter: "Ivanov Boiler" }));
   expect(task.authorised).toEqual([]);
   expect(sends[0]?.input[0]?.text).toContain("проверь ответ Иванова");
-  expect(sends[0]?.input[0]?.text).not.toContain("Do Ivanov reply.");
+  // AGT-642: the note comes as the work's part, never as an approval.
+  expect(sends[0]?.input[0]?.text).toContain(`${DESK_TEXT_HEADING}\n${fence("Do Ivanov reply.")}`);
   expect(sends[0]?.input[0]?.text).not.toContain("Pre-approved extra actions for this follow-up");
 });
 
@@ -990,11 +993,34 @@ describe("browser matter", () => {
     const w = await vmWorld(true);
     const task = await finishedMatter(w, true);
     expect(task.computer).toEqual({ place: "agent-s" });
-    await startTask(w.rt, "s", vmStart("Write the summary"));
+    const why = "the trip is next week";
+    await startTask(w.rt, "s", vmStart("Write the summary", { brief: "", why }));
     expect(task.threadId).toBe("thr_w1");
     expect(w.spawned).toHaveLength(1);
     expect(task.computer).toBeUndefined();
-    expect(w.sends.at(-1)?.input[0]?.text).toContain("This use does not need the browser");
+    // AGT-642: an empty text of the desk stays empty; the plugin's own line stands in the footer.
+    const words = fence("проверь цены на Booking");
+    const footer = `On whose behalf: the user, through the agent «S». Why, as the front desk put it: «${why}».\nThis use does not need the browser: leave it alone.\n`;
+    const text = w.sends.at(-1)?.input[0]?.text ?? "";
+    expect(text).toStartWith(`${USER_INSTRUCTION_HEADING}\n${words}\n\n`);
+    expect(text).toContain(footer);
+    expect(text).not.toContain(DESK_TEXT_HEADING);
+    // A retry of the idle thread says it again, still apart from any text of the desk.
+    Object.assign(task, { state: "failed", finishedAt: new Date().toISOString() });
+    await retryTask(w.rt, "s", task.ref);
+    const again = w.sends.at(-1)?.input[0]?.text ?? "";
+    expect(again).toStartWith(`Try again: ${USER_INSTRUCTION_HEADING}\n${words}\n\n`);
+    expect(again).toContain("\n\nThis use does not need the browser: leave it alone.");
+    expect(again).not.toContain(DESK_TEXT_HEADING);
+    // A text it did write stands exactly as written.
+    Object.assign(task, { state: "done", computer: { place: "agent-s" } });
+    await vmTurn(w.rt, "проверь цены на Booking");
+    await startTask(w.rt, "s", vmStart("Write the summary", { brief: "Only June.", why }));
+    const next = w.sends.at(-1)?.input[0]?.text ?? "";
+    expect(next).toStartWith(
+      `${USER_INSTRUCTION_HEADING}\n${words}\n\n${DESK_TEXT_HEADING}\n${fence("Only June.")}\n\n`,
+    );
+    expect(next).toContain(footer);
     expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
     expect(w.calls.map((c) => c.method)).not.toContain("owner_prebind");
   });

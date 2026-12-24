@@ -1,11 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmod, stat } from "node:fs/promises";
 import { agentRequestText, rpcContract, workInstructionText } from "../contract.ts";
-import { assignmentBlock, USER_SOURCE_HEADING } from "./assignment.ts";
+import { assignmentBlock } from "./assignment.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { userSourceOfTurn } from "./delegate.ts";
-import { ask, requestTimers, setReturnScheduler, USER_INSTRUCTION_HEADING } from "./exchange.ts";
+import { ask, requestTimers, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
+import {
+  DESK_TEXT_HEADING,
+  DESK_TEXT_PEER_HEADING,
+  USER_INSTRUCTION_HEADING,
+  USER_SOURCE_HEADING,
+} from "./handoffPhrases.ts";
 import { Runtime } from "./runtime.ts";
 import { fence } from "./seed.ts";
 import { newAgentJson, Store } from "./store.ts";
@@ -18,8 +24,7 @@ const TABLE_A =
   "| # | Item |\n|---|---|\n| 1 | Alpha |\n| 2 | Beta |\n| 3 | Gamma |\n| 4 | Delta |";
 const TABLE_B = "| # | Item |\n|---|---|\n| 2 | Orange |\n| 3 | Apple |";
 const WORDS = "сделай пункты 2 и 3";
-const asked = (request: string, letter = false) =>
-  assignmentBlock("S", request, { words: true, letter });
+const asked = (request: string) => assignmentBlock("S", request, true);
 const said = (words: string) => `${USER_SOURCE_HEADING}\n${fence(words, true)}`;
 const originalIo = cardIo();
 afterEach(() => setCardIo(originalIo));
@@ -220,8 +225,10 @@ test("the receiving desk's worker gets the card pointer; a follow-up posts its o
   desk.agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
   const { ref } = await startTask(rt, "peer", work);
   const task = store.task("peer", ref);
-  expect(task?.brief).toStartWith(`${asked(CARD)}\n\n${said(WORDS)}`);
-  expect(task?.brief).not.toContain(USER_INSTRUCTION_HEADING);
+  expect(task?.brief).toStartWith(
+    `${asked(CARD)}\n\n${DESK_TEXT_PEER_HEADING}\n${fence(work.brief)}\n\n${said(WORDS)}`,
+  );
+  expect(task?.brief).not.toContain(`${USER_INSTRUCTION_HEADING}\n`);
   expect(task?.brief).toContain(`Card ${CARD}, comment test-comment-3`);
   expect(task?.brief).toContain(WORDS);
   expect(task?.brief).toContain(TABLE_A);
@@ -351,27 +358,25 @@ test("a card refusal prevents delivery of a TELL and permits a retry after recov
   expect(task?.lastInstruction).toContain(WORDS);
 });
 
-test("verified correspondence keeps the assignment, not the desk's language notes, on both card hops and short follow-ups", async () => {
+test("the asked desk's text reaches its worker and the card as written, and its own user's turn reads as its own", async () => {
   const { rt, store, comments } = await world();
   const original = "Напиши ответ на письмо. Hola, ¿puedes venir mañana?";
-  const note = "Язык ответа — английский";
   await userTurn(store, "s", original);
   const request = "Draft the answer to this letter.";
   await ask(rt, "s", { agent: "peer", card: CARD, request });
   store.require("peer").agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
-  const { ref } = await startTask(rt, "peer", { ...work, brief: note, why: note });
+  const why = "so the visit is confirmed";
+  const { ref } = await startTask(rt, "peer", { ...work, brief: "Use the July thread.", why });
   const task = store.task("peer", ref)!;
-  expect(task.brief).not.toContain(note);
-  expect(task.brief).toContain(original);
-  expect(task.brief).toStartWith(asked(request, true));
-  for (const body of comments.slice(1)) {
-    expect(body).toContain(original);
-    expect(body).toStartWith(`REQUEST\n${asked(request, true)}`);
-    expect(body).not.toContain(note);
-  }
+  const blocks = `${asked(request)}\n\n${DESK_TEXT_PEER_HEADING}\n${fence("Use the July thread.")}\n\n${said(original)}`;
+  expect(task.brief).toStartWith(blocks);
+  expect(task.brief).toContain(`Why, as the front desk put it: «${why}».`);
+  expect(comments[1]).toStartWith(`REQUEST\n${asked(request)}\n\n${said(original)}`);
+  expect(comments[2]).toStartWith(`REQUEST\n${blocks}`);
   await userTurn(store, "peer", "Продолжи.");
-  await tellTask(rt, "peer", { ref, mode: "queue", message: "Write only in French." });
+  await tellTask(rt, "peer", { ref, mode: "queue", message: "Only the first part." });
   expect(comments).toHaveLength(4);
-  expect(comments[3]).toContain("Продолжи.");
-  expect(comments[3]).not.toContain("Write only in French.");
+  expect(comments[3]).toStartWith(
+    `REQUEST\n${USER_INSTRUCTION_HEADING}\n${fence("Продолжи.")}\n\n${DESK_TEXT_HEADING}\n${fence("Only the first part.")}`,
+  );
 });

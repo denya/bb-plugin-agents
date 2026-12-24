@@ -4,6 +4,7 @@ import { sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { fence, mapUnfencedLines, renderBindings } from "./seed.ts";
+import type { PendingTell, Task } from "./types.ts";
 
 export const WORK_BRIEF_LIMIT = 30_000;
 
@@ -94,6 +95,8 @@ export const joinWorkBlocks = (...blocks: string[]) => blocks.filter(Boolean).jo
  * private file with the rest of the reference context, never ahead of the primary text.
  * AGT-577: `lead` (another agent's assignment) and `found` (a result it passed on) give
  * way last, and only whole, to a file of their own: never a cut.
+ * AGT-642: `part` (the desk's text for this work) stays inline like them; of the
+ * two, the longer one goes to a file first.
  */
 export async function boundWorkerBrief(
   rt: Runtime,
@@ -104,8 +107,9 @@ export async function boundWorkerBrief(
     primary: string;
     heading: string;
     original: string;
+    part?: { heading: string; text: string } | undefined;
     found?: string;
-    /** The asker's routing note and the previous reply: on the card too, when there is one. */
+    /** The previous reply between agents: on the card too, when there is one. */
     aside?: string;
     onCard?: boolean;
     context: string;
@@ -117,23 +121,36 @@ export async function boundWorkerBrief(
   const { heading, original, technical } = parts;
   const aside = parts.aside ?? "";
   let { primary, lead = "", found = "" } = parts;
+  let part = parts.part ? `${parts.part.heading}\n${fence(parts.part.text, true)}` : "";
   let context = joinWorkBlocks(aside, parts.context);
   const staticBackground = parts.staticBackground ?? "";
   const over = (...blocks: string[]) => joinWorkBlocks(...blocks).length > WORK_BRIEF_LIMIT;
-  if (!over(staticBackground, lead, primary, found, context, technical))
-    return { staticBackground, lead, primary, found, context };
+  if (!over(staticBackground, lead, primary, part, found, context, technical))
+    return { staticBackground, lead, primary, part, found, context };
   context = joinWorkBlocks(staticBackground, context);
   // The browser VM is separate from the worker. A worker on a different host
   // cannot read our private files, so do not give it a dead pointer.
   if (!hostId || hostId !== rt.primaryHostId) {
-    // What the REQUEST comment holds whole can be read there.
-    if (parts.onCard && (aside || found)) {
-      context = joinWorkBlocks(
-        "The rest of this request (a result already found, the routing note, the previous reply) stands whole in the REQUEST comments of the card named here. Read them before working.",
+    // What the REQUEST comment holds whole can be read there; the two instructions go last.
+    if (parts.onCard) {
+      const rest = joinWorkBlocks(
+        "The rest of this request (a result already found, the previous reply) stands whole in the REQUEST comments of the card named here. Read them before working.",
         parts.context,
       );
-      if (!over(staticBackground, lead, primary, context, technical))
-        return { staticBackground, lead, primary, found: "", context };
+      const onCard = (head: string) =>
+        `${head}\nIt stands whole in the REQUEST comment of the card named here. Read it before working.`;
+      const far = parts.part ? onCard(parts.part.heading) : "";
+      for (const texts of [
+        { part, primary },
+        { part: far, primary },
+        { part: far, primary: primary && onCard(heading) },
+      ]) {
+        const whole = { ...texts, found, context: joinWorkBlocks(aside, parts.context) };
+        const less = { ...texts, found: "", context: rest };
+        for (const p of aside || found ? [whole, less] : [whole])
+          if (!over(staticBackground, lead, p.primary, p.part, p.found, p.context, technical))
+            return { staticBackground, lead, ...p };
+      }
     }
     throw new Error(
       "Cannot deliver this work in full: its worker cannot read the private handoff file on the primary host.",
@@ -141,18 +158,30 @@ export async function boundWorkerBrief(
   }
   if (context)
     context = `Read the full reference context from this private file if needed. ${await rt.store.handoffText(slug, context, 0, ref)}`;
-  if (over(lead, primary, found, context, technical) && found)
+  if (over(lead, primary, part, found, context, technical) && found)
     found = `Already found by the agent that asked:\nRead the result already found in this private file before working. ${await rt.store.handoffText(slug, found, 0, ref)}`;
-  if (over(lead, primary, found, context, technical) && primary)
-    primary = `${heading}\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, original, 0, ref)}`;
-  if (over(lead, primary, found, context, technical) && lead)
+  const wholeInFile = async (head: string, text: string) =>
+    `${head}\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, text, 0, ref)}`;
+  const partToFile = async () => {
+    if (parts.part && over(lead, primary, part, found, context, technical))
+      part = await wholeInFile(parts.part.heading, parts.part.text);
+  };
+  const partFirst = part.length > primary.length;
+  if (partFirst) await partToFile();
+  if (over(lead, primary, part, found, context, technical) && primary)
+    primary = await wholeInFile(heading, original);
+  if (!partFirst) await partToFile();
+  if (over(lead, primary, part, found, context, technical) && lead)
     lead = `Assignment from the agent that asked (your part of the work):\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, lead, 0, ref)}`;
-  if (over(lead, primary, found, context, technical))
+  if (over(lead, primary, part, found, context, technical))
     throw new Error(
       "Cannot deliver this work: the technical envelope exceeds the worker input limit.",
     );
-  return { staticBackground: "", lead, primary, found, context };
+  return { staticBackground: "", lead, primary, part, found, context };
 }
+
+/** Kept free in a text that earlier work may join: the line naming its file, and the matter's. */
+export const EARLIER_ROOM = 1_024;
 
 /**
  * A new worker may need earlier work as well as today's instruction. AGT-511: the
@@ -180,6 +209,30 @@ export async function appendEarlierWork(
   if (bounded.length > WORK_BRIEF_LIMIT)
     throw new Error("Cannot deliver earlier work within the worker input limit.");
   return bounded;
+}
+
+/**
+ * AGT-642: work that has not started takes a change in every text its start may send: the
+ * brief, a replacement worker's own, and a routine run's, which then goes whole and not split
+ * into its file. The texts are made first; the returned function puts them in place.
+ */
+export async function changeUnstarted(
+  task: Task,
+  change: (brief: string) => string | Promise<string>,
+): Promise<(files?: PendingTell["files"]) => void> {
+  const h = task.handover;
+  const brief = await change(task.brief);
+  const own = h ? (h.brief === task.brief ? brief : await change(h.brief)) : "";
+  return (files = []) => {
+    task.brief = brief;
+    delete task.runBrief;
+    if (!h) return;
+    h.brief = own;
+    // A list of its own is all the start attaches; a file already in it is not attached twice.
+    for (const f of h.files ? files : [])
+      if (!h.files?.some((x) => x.path === f.path && x.sourceProjectId === f.sourceProjectId))
+        h.files?.push(f);
+  };
 }
 
 export async function workerPlanHost(

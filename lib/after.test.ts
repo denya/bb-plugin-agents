@@ -7,10 +7,12 @@ import { cardIo, setCardIo } from "./cardComment.ts";
 import { ask, drainReturns, releaseAsks, requestStatus, returnFor } from "./exchange.ts";
 import { userTurn } from "./fakes.ts";
 import { handedOffLines } from "./handedOff.ts";
+import { USER_INSTRUCTION_HEADING } from "./handoffPhrases.ts";
 import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { ledgerLines } from "./ledger.ts";
 import { chatList, summarize, type TaskView, tasksList } from "./ops.ts";
 import { runningItems, runningPhaseBadge } from "./runningBar.ts";
+import { fence } from "./seed.ts";
 import { taskTable } from "./stateblock.ts";
 import { Store } from "./store.ts";
 import { closeTask, retryTask, startTask, stopTask, tellFromDesk } from "./tasks.ts";
@@ -143,6 +145,30 @@ test("an end without a result wakes the desk once; the desk decides", async () =
       expect(task(w, w.y).brief).toContain("Now it is there.");
     }
   }
+  // AGT-642: the plugin's own line for a bare start is no text of the desk.
+  const w = await chain();
+  end(w, w.x, "failed", "It broke.");
+  await tellFromDesk(w.rt, A, { ref: w.y, message: "", mode: "queue", startNow: true });
+  const [top, footer] = [task(w, w.y).lastInstruction, task(w, w.y).brief];
+  const go = "Start now, without the result of «X».";
+  expect(top).toBe(`${USER_INSTRUCTION_HEADING}\n${fence("First X, then Y.")}\n\n${go}`);
+  expect(footer).toContain(`\n${go}\n`);
+  // In a wake it is all the retry of the idle thread has to say.
+  const v = await chain();
+  end(v, v.x, "failed", "It broke.");
+  v.store.require(A).agent.frontDesk.turnEntryId = `wake:${v.x}:1`;
+  await tellFromDesk(v.rt, A, { ref: v.y, message: "", mode: "queue", startNow: true });
+  const sent: string[] = [];
+  Object.assign(v.rt.sdk.threads, {
+    get: async () => ({ id: "thr_y", status: "idle", queuedMessageCount: 0 }),
+    send: async (a: { input: { text?: string }[] }) => void sent.push(a.input[0]?.text ?? ""),
+  });
+  Object.assign(task(v, v.y), { threadId: "thr_y", state: "failed" });
+  await retryTask(v.rt, A, v.y);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("Try again: On whose behalf: the agent «SANDBOX A»");
+  expect(sent[0]).toContain(`\n\n${go}`);
+  expect(sent[0]).not.toContain("From your agent's front desk");
 });
 
 test("what is refused, what starts at once, and the limit of three", async () => {

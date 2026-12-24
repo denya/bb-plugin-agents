@@ -68,6 +68,7 @@ import {
 } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
+import { ASK_TEXT_FIELD, DESK_TEXT_FIELD } from "./lib/handoffPhrases.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { foreignServerRefusal } from "./lib/homeGuard.ts";
 import { removeHookEntry } from "./lib/hookCleanup.ts";
@@ -1036,11 +1037,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     parameters: z.object({
       confirmedResult,
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
-      brief: workInstructionText
-        .default("")
-        .describe(
-          "Optional routing note when this turn carries verified user wording. The plugin passes that wording verbatim and adds context. Without it, supply the work instruction.",
-        ),
+      brief: workInstructionText.default("").describe(DESK_TEXT_FIELD),
       answerOf: z
         .string()
         .optional()
@@ -1184,11 +1181,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     parameters: z.object({
       confirmedResult,
       ref: z.string(),
-      message: workInstructionText
-        .default("")
-        .describe(
-          "Optional routing note when this turn carries verified user wording. Without it, supply the follow-up instruction.",
-        ),
+      message: workInstructionText.default("").describe(DESK_TEXT_FIELD),
       card: z.string().optional().describe("BB Tasks card key for this follow-up"),
       sameAnswer: z
         .boolean()
@@ -1411,9 +1404,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "Return the open request as off-topic. Put a short reason in request, and omit agent if nobody fits.",
         ),
-      request: agentRequestText.describe(
-        "What you need from it; long content goes into the card. The plugin adds the user's words and what they answer.",
-      ),
+      request: agentRequestText.describe(ASK_TEXT_FIELD),
       cancel: z
         .string()
         .max(40)

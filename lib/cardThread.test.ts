@@ -105,8 +105,9 @@ async function world(opts: { archived?: boolean; used?: number; refuse?: boolean
 test("AGT-574: work on the same card goes on in its thread, with its own approvals and no matter", async () => {
   const w = await world();
   expect(w.task.authorised).toEqual(["push main"]);
-  const out = await w.start();
+  const out = await w.start({ why: "the first step is ready" });
   expect(out.ref).toBe(w.task.ref);
+  expect(w.sends[0]?.text).toContain("Why, as the front desk put it: «the first step is ready».");
   expect(out.note).toContain("Went on in the earlier work on AGT-1");
   expect(w.sends.map((s) => s.threadId)).toEqual(["thr_first"]);
   expect(w.sends[0]?.text).not.toContain("lasting matter");

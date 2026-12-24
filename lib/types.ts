@@ -642,8 +642,6 @@ export interface Task {
   lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
-  /** Expected language of newly composed correspondence, independent of the report. */
-  draftLanguage?: "English" | "Spanish" | null;
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
   languageRetried?: number;
   revision: number;
@@ -1977,7 +1975,6 @@ export interface PendingTell {
   followup?: {
     hash: string;
     instruction: string;
-    draftLanguage?: Task["draftLanguage"];
     earlier?: string[];
     attachments?: string[];
   };

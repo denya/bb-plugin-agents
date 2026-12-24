@@ -18,8 +18,10 @@ import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove, relayedQuestionAnswer } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
+import { fence } from "./seed.ts";
 import { workerText } from "./threadMessage.ts";
 import type { HeldQuestion, ProposedEdit, Task, TaskState } from "./types.ts";
+import { changeUnstarted } from "./workBrief.ts";
 
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
 export const EDITS_OPEN_MAX = 3;
@@ -245,7 +247,7 @@ async function settle(
 async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit): Promise<void> {
   const head = `Change from «${nameOf(rt, e.from)}», accepted by «${nameOf(rt, e.askedOf)}», who asked for this work: carry it out as part of this work. Money, messages to people and privacy still need the user's own yes.`;
   if (!task.threadId) {
-    task.brief = `${task.brief}\n\n${head}\n${e.message}`;
+    (await changeUnstarted(task, (brief) => `${brief}\n\n${head}\n${fence(e.message, true)}`))();
     return;
   }
   await syncSessionMode(

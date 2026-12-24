@@ -10,13 +10,15 @@ import { basename, join } from "node:path";
 import { caseDispatch } from "./caseDelivery.ts";
 import { caseWorld } from "./caseFakes.ts";
 import { caseFile } from "./caseJournal.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
+import { DESK_TEXT_HEADING, USER_INSTRUCTION_HEADING } from "./handoffPhrases.ts";
 import { observe, resource } from "./quota.ts";
 import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
+import { fence } from "./seed.ts";
 import { keyFor } from "./stateDb.ts";
 import { Store } from "./store.ts";
-import { closeTask, retryTask, startTask } from "./tasks.ts";
+import { closeTask, retryTask, startTask, tellTask } from "./tasks.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { ChatEntry, Task } from "./types.ts";
 import { STALL_MS } from "./watchdog.ts";
@@ -976,6 +978,56 @@ test("known writer limit and empty Neon quota skip both before launch, including
   expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
   expect(JSON.stringify(calls.spawn[0]?.input)).toContain("Read before any write.");
 });
+test("a follow-up to a replacement worker that has not started is in what it starts with (AGT-642)", async () => {
+  const file = { type: "localFile" as const, path: "/tmp/new.txt", sourceProjectId: null };
+  // The last: the file is already in the list of its own that the replacement has.
+  for (const files of [undefined, [], [file]]) {
+    const { rt, store, task, calls } = await setup({ status: "idle" });
+    Object.assign(task, { threadId: null, state: "queued", brief: "Compare the lists." });
+    task.handover = {
+      brief: "Compare the lists.\nThe earlier thread's last message: half is done.",
+      projectId: "proj_personal",
+      environmentId: "env_1",
+      ...(files ? { files } : {}),
+    } as NonNullable<Task["handover"]>;
+    await userTurn(store, "s", "Leave out the last list.");
+    rt.attachmentRecords = () =>
+      new Map([["a1", { ...file, handle: "a1", name: "new.txt" }]]) as never;
+    await tellTask(rt, "s", {
+      ref: task.ref,
+      message: "Only compare the first two items.",
+      mode: "queue",
+      attachments: ["a1"],
+    });
+    if (!calls.spawn.length) await rt.spawnWorker("s", task);
+    const input = calls.spawn[0]?.input as Array<{ text?: string; path?: string }>;
+    const text = input[0]?.text ?? "";
+    expect(text).toStartWith(
+      `${USER_INSTRUCTION_HEADING}\n${fence("Leave out the last list.")}\n\n${DESK_TEXT_HEADING}\n${fence("Only compare the first two items.")}\n\n`,
+    );
+    expect(text.split("Leave out the last list.")).toHaveLength(2);
+    expect(text).toContain("The earlier thread's last message: half is done.");
+    expect(input.filter((i) => i.path === file.path)).toHaveLength(1);
+  }
+});
+
+test("a long follow-up to work that has not started keeps room for the earlier work (AGT-642)", async () => {
+  for (const size of [19_200, 19_220]) {
+    const { rt, store, task, calls } = await setup({ status: "idle" });
+    rt.primaryHostId = "host_1";
+    const [words, desk, earlier] = ["W".repeat(size), "D".repeat(10_000), "E".repeat(4_200)];
+    Object.assign(task, { threadId: null, state: "queued", brief: earlier, hostId: "host_1" });
+    await userTurn(store, "s", words);
+    await tellTask(rt, "s", { ref: task.ref, message: desk, mode: "queue" });
+    if (!calls.spawn.length) await rt.spawnWorker("s", task);
+    const text = (calls.spawn[0]?.input as Array<{ text?: string }> | undefined)?.[0]?.text ?? "";
+    expect(text.length).toBeLessThanOrEqual(30_000);
+    const files = [...text.matchAll(/Full text \(\d+ characters\): (.+)/g)].map((m) => m[1] ?? "");
+    const all = [text, ...(await Promise.all(files.map((f) => Bun.file(f).text())))].join("\n");
+    for (const whole of [words, desk, earlier]) expect(all).toContain(whole);
+  }
+});
+
 test("provider authentication takes priority over credit text and does not book quota", async () => {
   const { reduceTurns } = await import("./turns.ts");
   const { classifyFailure } = await import("./limits.ts");

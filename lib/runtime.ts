@@ -111,14 +111,7 @@ import { lastStep, type StepRow, stepLines } from "./handover.ts";
 import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
-import {
-  CHAT_LABELS,
-  conversationLanguage,
-  draftProblem,
-  draftResult,
-  expectedLanguage,
-  wrongScript,
-} from "./language.ts";
+import { CHAT_LABELS, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import { ledgerLines } from "./ledger.ts";
 import {
   bookLimit,
@@ -5372,36 +5365,19 @@ export class Runtime {
           ? blockedEnvelope(plain, blocked)
           : plain;
       if (!quiet && (env.status === "done" || env.status === null)) {
-        const reply = task.draftLanguage ? (draftResult(o.text) ?? draftResult(env.text)) : null;
-        const problem =
-          reply && task.draftLanguage ? draftProblem(reply.draft, task.draftLanguage) : null;
         const language = expectedLanguage(task);
         // Only the worker's own words are judged, not the plugin's lines in them.
         const own = notices.reduce((text, line) => text.replace(line, ""), env.text);
-        const wrongReport = wrongScript(reply?.report ?? own, language);
-        const correction =
-          problem ??
-          (reply && wrongReport
-            ? `Keep the draft unchanged and rewrite only the report in ${language}.`
-            : null);
         if (
-          (problem || wrongReport) &&
+          wrongScript(own, language) &&
           task.languageRetried !== task.revision &&
-          (await this.askAgainInLanguage(slug, task, language, correction))
+          (await this.askAgainInLanguage(slug, task, language))
         ) {
           // The answer replaces what was held at the park, and gets the plugin's lines again.
           if (notices.length) delete task.caseWait?.report;
           task.eventCursor = Math.max(task.eventCursor, o.seq);
           await this.store.saveTasks(slug);
           return;
-        }
-        if (correction) {
-          env.status = "failed";
-          env.text = "The language of the draft could not be confirmed. The result was rejected.";
-          env.files = [];
-          delete env.details;
-          delete env.sources;
-          notices.length = 0;
         }
       }
       if (notices.length) task.caseWait = { ...(task.caseWait ?? { since: nowIso() }), told: true };
@@ -7343,7 +7319,6 @@ export class Runtime {
     _slug: string,
     task: Task,
     language: string | null,
-    problem: string | null,
   ): Promise<boolean> {
     if (!task.threadId) return false;
     task.languageRetried = task.revision;
@@ -7355,9 +7330,7 @@ export class Runtime {
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
         input: workerText(
           this,
-          problem
-            ? `${problem} Correct the indicated field in memory, preserve signatures and quotes and return the same JSON with a ${language ?? "separate"} report. Do not write, send or repeat any action.`
-            : `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
+          `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
           "",
         ),
       });

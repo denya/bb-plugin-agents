@@ -3,6 +3,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { markReadOthers, markTainted } from "./ask.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
+import { DESK_TEXT_HEADING, USER_INSTRUCTION_HEADING } from "./handoffPhrases.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import {
@@ -21,8 +22,9 @@ import {
 } from "./routines.ts";
 import { routinesView } from "./routines-view.ts";
 import { nextToStart, type Runtime } from "./runtime.ts";
+import { fence } from "./seed.ts";
 import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
-import { dismissNeeds } from "./tasks.ts";
+import { dismissNeeds, tellTask } from "./tasks.ts";
 import { turnAuthority } from "./turnAuthority.ts";
 import { parseEnvelope } from "./turns.ts";
 import type { Routine, Task, UserEntry } from "./types.ts";
@@ -549,6 +551,27 @@ describe("settle", () => {
     // The whole brief is kept on the task, as before (handover, panel).
     expect(second.brief).toContain("<routine-memory>");
     expect(second.brief).toContain(weekly.brief);
+    // AGT-642: a follow-up to a run still in the queue is in what the run starts with.
+    now += 20 * MINUTE;
+    const slots = rt.settings;
+    rt.settings = { ...slots, maxWorkers: 0 };
+    await fireRoutine(rt, "s", saved.id, { cause: "schedule", scheduledFor: null, now });
+    const waiting = rt.store.require("s").tasks.tasks.at(-1) as Task;
+    expect(waiting).toMatchObject({ state: "queued", threadId: null });
+    expect(waiting.runBrief).toBeDefined();
+    const before = spawned.length;
+    await userTurn(rt, "s", "Skip the newsletters.");
+    await tellTask(rt, "s", { ref: waiting.ref, message: "Letters only.", mode: "queue" });
+    rt.settings = slots;
+    await rt.drain("s");
+    expect(spawned).toHaveLength(before + 1);
+    const told = spawned.at(-1)?.input[0]?.text ?? "";
+    expect(told).toStartWith(
+      `${USER_INSTRUCTION_HEADING}\n${fence("Skip the newsletters.")}\n\n${DESK_TEXT_HEADING}\n${fence("Letters only.")}\n\n`,
+    );
+    expect(told).toContain(weekly.brief);
+    expect(told).toContain("<routine-memory>");
+    await outcome(waiting, "STATUS: done\nNothing new.");
     // Switched off: one whole brief, as before, no file.
     rt.settings = { ...rt.settings, routineRunFile: false };
     now += 20 * MINUTE;

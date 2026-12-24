@@ -316,6 +316,14 @@ import { testPlan } from "./test-area.ts";
 // (lib/chatOneAnswer.test.ts), the question a confirmed key names, a key that names none, the key's
 // formats (lib/chatReplyChain.test.ts).
 // AGT-639: one: the way to the agent's chat from its front-desk threads.
+// AGT-642: -3. Seven tests of the letter guess and its draft check went with it (lib/languageCheck.test.ts,
+// lib/workerBriefCache.test.ts, lib/handoffKinds.test.ts). Four are new: one message split between a running
+// work and the one after it, no word changes a hand-off (lib/handoffKinds.test.ts), words too long for one
+// text beside the desk's text (lib/task-delivery.test.ts), the rules for a reply to a person
+// (lib/workerBriefCache.test.ts).
+// AGT-642 (review): +2: a follow-up to a replacement worker that has not started (lib/recovery.test.ts),
+// the desk's instruction that looks like the plugin's own line (lib/homeFolder.test.ts).
+// AGT-642 (recheck): +1: room for the earlier work beside a long follow-up (lib/recovery.test.ts).
 const TEST_CEILING = 2520;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;

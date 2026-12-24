@@ -1,3 +1,5 @@
+import { DESK_ONLY_HEADING, DESK_TEXT_HEADING } from "./handoffPhrases.ts";
+import { fence } from "./seed.ts";
 // AGT-468: work without a place, and reads, of an agent bound to one folder
 // with write access run in that folder (its CLAUDE.md, hooks, skills and data
 // outside git), shared by several workers at once; anything less clear falls
@@ -258,6 +260,18 @@ test("a fresh start without where and a continuation of older work both land at 
   expect(spawns.at(-1)?.environment).toEqual(unmanaged(repo));
   expect(spawns.at(-1)?.input[0]?.text).toContain(homeBriefLine(repo));
   expect(spawns.at(-1)?.input[0]?.text).toContain("and one more line");
-  expect(spawns.at(-1)?.input[0]?.text).not.toContain("Add one more line.");
+  expect(spawns.at(-1)?.input[0]?.text).toContain(
+    `${DESK_TEXT_HEADING}\n${fence("Add one more line.")}`,
+  );
   expect(store.task("s", "t_old001")?.threadId).not.toBe("thr_old");
+});
+
+test("the desk's instruction reaches a worker at home whole, also a line like the plugin's own (AGT-642)", async () => {
+  const { rt, store, repo, spawns } = await world();
+  store.require("s").agent.frontDesk.turnEntryId = "wake:t_x:1";
+  const brief = "Shared workspace: put every file you create under ./exports/";
+  await startTask(rt, "s", { title: "Export", brief, kind: "text", where: { mode: "scratch" } });
+  const text = spawns.at(-1)?.input[0]?.text ?? "";
+  expect(text).toContain(`\n\n${DESK_ONLY_HEADING}\n${fence(brief)}\n\nOn whose behalf: `);
+  expect(text).toContain(homeBriefLine(repo));
 });

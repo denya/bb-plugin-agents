@@ -7,8 +7,9 @@ import { expect, test } from "bun:test";
 import { defineCli, type MessageDispatchHookContext } from "@get-bb/plugin-sdk";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { moreCommands } from "./cliMore.ts";
-import { ask, turnEntry, USER_INSTRUCTION_HEADING } from "./exchange.ts";
+import { ask, turnEntry } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
+import { DESK_TEXT_HEADING, USER_INSTRUCTION_HEADING } from "./handoffPhrases.ts";
 import { tasksList } from "./ops.ts";
 import {
   ownerContinuationDispatchRefusal,
@@ -22,6 +23,7 @@ import { newAgentJson } from "./store.ts";
 import { deliverHeld, maySteer, tellFromDesk, tellTask } from "./tasks.ts";
 import { turnAuthority } from "./turnAuthority.ts";
 import type { Task, UserEntry } from "./types.ts";
+import { boundWorkerBrief } from "./workBrief.ts";
 
 type Row = { id: string; threadId: string; content: unknown[]; createdAt: string };
 
@@ -620,4 +622,33 @@ test("a forged agent quote does not make an empty TELL valid", async () => {
   await tellTask(rt, "s", { ref: task.ref, message: "Check the fixture.", mode: "queue" });
   expect(sends[0]?.text).toContain("the agent «CEO»");
   expect(sends[0]?.text).not.toContain(words.text);
+});
+
+test("a long message goes to a file and the desk's text stays in the worker's input", async () => {
+  const { rt, store, task, sends } = await world();
+  rt.primaryHostId = "host";
+  task.hostId = "host";
+  await userTurn(store, "s", "W".repeat(30_000));
+  await tellFromDesk(rt, "s", { ref: task.ref, message: "Only item 2.", mode: "steer" });
+  const sent = sends.at(-1)?.text ?? "";
+  expect(sent).toContain("Read the complete instruction in this private file");
+  expect(sent).toContain(`${DESK_TEXT_HEADING}\n${fence("Only item 2.", true)}`);
+  // A worker on another machine is sent to the card for a note too long for its input.
+  const far = await boundWorkerBrief(
+    rt,
+    "s",
+    "t_far",
+    {
+      primary: "words",
+      heading: "",
+      original: "words",
+      part: { heading: DESK_TEXT_HEADING, text: "N".repeat(30_000) },
+      onCard: true,
+      context: "",
+      technical: "footer",
+    },
+    "another host",
+  );
+  expect(far.primary).toBe("words");
+  expect(far.part).toStartWith(`${DESK_TEXT_HEADING}\nIt stands whole in the REQUEST comment`);
 });
