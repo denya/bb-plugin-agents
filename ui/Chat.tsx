@@ -83,6 +83,7 @@ import {
   tierContext,
   userDecided,
 } from "../lib/chatTier.ts";
+import { type ExchangeStepData, type FeedInputItem, planFeed } from "../lib/exchangeGroup.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
 import { deskStatusLabel, type LiveStatus } from "../lib/liveStatus.ts";
 import { type Part, visibleParts } from "../lib/oneAnswer.ts";
@@ -145,6 +146,7 @@ import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { ChatRows, type RowAccess } from "./ChatRows.tsx";
 import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
+import { ExchangeGroup, type ResolvedExchangeBlock } from "./ExchangeBlock.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import {
   HEADER_TONE,
@@ -2432,6 +2434,35 @@ export function AgentChat({
     });
   const setStackRef = useRef(setStack);
   setStackRef.current = setStack;
+  // AGT-647: expanded ExchangeBlock segments and "N earlier" groups (in-memory only).
+  const [exchangeFolds, setExchangeFolds] = useState<{ slug: string; ids: ReadonlySet<string> }>({
+    slug,
+    ids: new Set(),
+  });
+  const exchangeOpened = exchangeFolds.slug === slug ? exchangeFolds.ids : NO_IDS;
+  const setExchangeOpen = (segmentId: string, open: boolean) =>
+    setExchangeFolds((f) => {
+      const next = new Set(f.slug === slug ? f.ids : []);
+      if (open) next.add(segmentId);
+      else next.delete(segmentId);
+      return { slug, ids: next };
+    });
+  const setExchangeOpenRef = useRef(setExchangeOpen);
+  setExchangeOpenRef.current = setExchangeOpen;
+  const [exchangeEarlier, setExchangeEarlier] = useState<{
+    slug: string;
+    ids: ReadonlySet<string>;
+  }>({ slug, ids: new Set() });
+  const earlierOpened = exchangeEarlier.slug === slug ? exchangeEarlier.ids : NO_IDS;
+  const setEarlierOpen = (groupKey: string, open: boolean) =>
+    setExchangeEarlier((f) => {
+      const next = new Set(f.slug === slug ? f.ids : []);
+      if (open) next.add(groupKey);
+      else next.delete(groupKey);
+      return { slug, ids: next };
+    });
+  const setEarlierOpenRef = useRef(setEarlierOpen);
+  setEarlierOpenRef.current = setEarlierOpen;
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowAccess = useRef<RowAccess | null>(null);
   /** AGT-556 (D8): a hidden return → the answer whose details hold it. */
@@ -2478,6 +2509,32 @@ export function AgentChat({
         rowAccess.current.mount(anchor);
         smooth = false;
         el = scrollRef.current?.querySelector<HTMLElement>(selector);
+      }
+      if (!el) {
+        // AGT-647: a target inside a folded ExchangeGroup ("N earlier") or ExchangeBlock.
+        const exGroup = scrollRef.current?.querySelector<HTMLElement>(
+          `[data-exchange-group][data-entries~="${CSS.escape(anchor)}"]`,
+        );
+        if (exGroup) {
+          const groupKey = exGroup.dataset.exchangeGroup;
+          if (groupKey) flushSync(() => setEarlierOpenRef.current(groupKey, true));
+        }
+        const exSeg =
+          scrollRef.current?.querySelector<HTMLElement>(
+            `[data-exchange-segment="${CSS.escape(anchor)}"]`,
+          ) ??
+          scrollRef.current?.querySelector<HTMLElement>(
+            `[data-exchange-segment][data-entries~="${CSS.escape(anchor)}"]`,
+          );
+        if (exSeg) {
+          const segId = exSeg.dataset.exchangeSegment;
+          if (segId && anchor !== segId) {
+            flushSync(() => setExchangeOpenRef.current(segId, true));
+            el = scrollRef.current?.querySelector<HTMLElement>(selector);
+          } else {
+            el = exSeg;
+          }
+        }
       }
       if (!el) {
         // A member of a folded stack: open the stack, then find the member.
@@ -3624,8 +3681,32 @@ export function AgentChat({
       x.returnShown?.as === "hidden" ? [[x.id, x.returnShown.by] as [string, string]] : [],
     ),
   );
+  // AGT-647 (SPEC v2): plan talk rows, exchange groups (above Activity), and non-exchange activity.
+  const feedInput: FeedInputItem[] = [];
   for (const logged of entries) {
     if (duplicateReturns.has(logged.id)) continue;
+    const original = settledReturn(logged, readingClock);
+    const ctx = tierContext(original, {
+      tasks: taskByRef,
+      latestOfTask,
+      waiting: waitingIds,
+      answered,
+    });
+    const tier = chatTier(original, ctx);
+    if (tier === "hidden") continue;
+    const d = dayLabel(original.ts);
+    feedInput.push({ entry: original, tier, ...(d ? { day: d } : {}) });
+  }
+  const plannedFeed = planFeed(feedInput);
+  const exchangeEntryIds = new Set<string>();
+  for (const part of plannedFeed) {
+    if (part.kind !== "exchanges") continue;
+    for (const block of part.blocks) for (const id of block.entryIds) exchangeEntryIds.add(id);
+  }
+  const entryStarts: Array<{ id: string; start: number }> = [];
+  for (const logged of entries) {
+    if (duplicateReturns.has(logged.id)) continue;
+    if (exchangeEntryIds.has(logged.id)) continue;
     // AGT-556 (D8): «reading the result» ends by itself after ten minutes.
     const original = settledReturn(logged, readingClock);
     // A pointer at a card comment: «AGT-1 · changes needed», «AGT-1 · request».
@@ -3657,34 +3738,6 @@ export function AgentChat({
       stated?.verdict && stated.verdict !== "ok" && stated.verdict !== "info"
         ? copy.cardResult[stated.verdict]
         : undefined;
-    const day = dayLabel(e.ts);
-    if (day && day !== lastDay) {
-      lastDay = day;
-      rows.push(
-        <div key={`day:${e.id}`} className="my-4 text-center text-xs text-muted-foreground">
-          {day}
-        </div>,
-      );
-    }
-    if (shownLine && shownLine.id === e.id) {
-      const below = countBelow(entries, shownLine.id);
-      // In a window of older entries the newer ones are not loaded.
-      const label = dividerLabel(
-        chatData?.hasNewer ? Math.max(below, liveCount) : below,
-        shownLine.ts,
-      );
-      rows.push(
-        <div
-          key="unread-line"
-          data-unread-line={divider ? "" : undefined}
-          className={`my-4 flex items-center gap-3 text-[11px] font-medium tabular-nums text-ring transition-opacity duration-700 motion-reduce:transition-none ${divider ? "opacity-100" : "opacity-0"}`}
-        >
-          <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
-          <span className="shrink-0">{label}</span>
-          <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
-        </div>,
-      );
-    }
     const isUnread = unreadIds.has(e.id);
     // AGT-556: talk stays in sight, activity folds into the run's one block.
     const ctx = tierContext(e, { tasks: taskByRef, latestOfTask, waiting: waitingIds, answered });
@@ -3695,6 +3748,7 @@ export function AgentChat({
     const tier = chatTier(e, ctx);
     if (tier === "hidden") continue;
     const entryStart = rows.length;
+    entryStarts.push({ id: e.id, start: entryStart });
     /** What the block's head shows of this entry, when it is activity. */
     const meta = (m: {
       name?: string;
@@ -3941,30 +3995,34 @@ export function AgentChat({
           onStar={() => star(e.id)}
           unread={isUnread}
           onReply={() => replyTo(e)}
-          header={{
-            title: `${ret ? (peer?.name ?? e.sender.slug) : copy.from(peer?.name ?? e.sender.slug)}${ret?.title ? ` · ${ret.title}` : ""}`,
-            tone: "peer",
-            suffix: verdictSuffix ? `· ${verdictSuffix}` : undefined,
-            lead: (
-              <Avatar
-                slug={e.sender.slug}
-                name={peer?.name ?? e.sender.slug}
-                avatar={peer?.avatar ?? null}
-                size={20}
-              />
-            ),
-            ts: e.ts,
-            open:
-              ret?.kind === "result"
-                ? {
-                    label: `Open ${peer?.name ?? e.sender.slug}'s chat`,
-                    onOpen: () =>
-                      navigate.toPluginPanel(PANEL_ID, {
-                        subPath: e.sender.kind === "agent" ? e.sender.slug : "",
-                      }),
-                  }
-                : undefined,
-          }}
+          header={
+            fold
+              ? undefined
+              : {
+                  title: `${ret ? (peer?.name ?? e.sender.slug) : copy.from(peer?.name ?? e.sender.slug)}${ret?.title ? ` · ${ret.title}` : ""}`,
+                  tone: "peer",
+                  suffix: verdictSuffix ? `· ${verdictSuffix}` : undefined,
+                  lead: (
+                    <Avatar
+                      slug={e.sender.slug}
+                      name={peer?.name ?? e.sender.slug}
+                      avatar={peer?.avatar ?? null}
+                      size={20}
+                    />
+                  ),
+                  ts: e.ts,
+                  open:
+                    ret?.kind === "result"
+                      ? {
+                          label: `Open ${peer?.name ?? e.sender.slug}'s chat`,
+                          onOpen: () =>
+                            navigate.toPluginPanel(PANEL_ID, {
+                              subPath: e.sender.kind === "agent" ? e.sender.slug : "",
+                            }),
+                        }
+                      : undefined,
+                }
+          }
         />,
       );
     } else if (e.kind === "relay") {
@@ -3979,24 +4037,28 @@ export function AgentChat({
           onStar={() => star(e.id)}
           unread={isUnread}
           onReply={() => replyTo(e)}
-          header={{
-            title:
-              e.dir === "out"
-                ? `→ ${peer?.name ?? e.peer}`
-                : `${peer?.name ?? e.peer}${e.title ? ` · ${e.title}` : ""}`,
-            tone: "peer",
-            suffix: verdictSuffix ? `· ${verdictSuffix}` : undefined,
-            lead:
-              e.dir === "out" ? null : (
-                <Avatar
-                  slug={e.peer}
-                  name={peer?.name ?? e.peer}
-                  avatar={peer?.avatar ?? null}
-                  size={20}
-                />
-              ),
-            ts: e.ts,
-          }}
+          header={
+            fold
+              ? undefined
+              : {
+                  title:
+                    e.dir === "out"
+                      ? `→ ${peer?.name ?? e.peer}`
+                      : `${peer?.name ?? e.peer}${e.title ? ` · ${e.title}` : ""}`,
+                  tone: "peer",
+                  suffix: verdictSuffix ? `· ${verdictSuffix}` : undefined,
+                  lead:
+                    e.dir === "out" ? null : (
+                      <Avatar
+                        slug={e.peer}
+                        name={peer?.name ?? e.peer}
+                        avatar={peer?.avatar ?? null}
+                        size={20}
+                      />
+                    ),
+                  ts: e.ts,
+                }
+          }
         />,
       );
     } else if (e.kind === "user") {
@@ -4414,17 +4476,146 @@ export function AgentChat({
     if (fold && rows.length > foldStart) rows.push(foldLine(true, rows.splice(foldStart)));
     member();
   }
-  // B-206: two or more messages between agents in a row fold into one stack.
-  // Rows that render nothing are not items, so they never break a run.
-  const items: StackItem<ReactNode>[] = [];
-  rows.forEach((row, i) => {
-    if (row === null || row === undefined || row === false) return;
-    const id = memberAt.get(i);
-    items.push(id ? { kind: "member", id, row } : { kind: "other", row });
-  });
+  const entryRowMap = new Map<string, ReactNode[]>();
+  for (let i = 0; i < entryStarts.length; i++) {
+    const cur = entryStarts[i]!;
+    const end = i + 1 < entryStarts.length ? entryStarts[i + 1]!.start : rows.length;
+    const rendered = rows
+      .slice(cur.start, end)
+      .filter((r) => r !== null && r !== undefined && r !== false);
+    if (rendered.length) entryRowMap.set(cur.id, rendered);
+  }
   const aliases = new Map<string, string>();
   for (const entry of entries) {
     for (const part of entry.parts ?? []) aliases.set(part.id, entry.id);
+  }
+  const selfActor = {
+    slug,
+    name: agentName,
+    avatar: peers.get(slug)?.avatar ?? null,
+  };
+  const renderStepBody = (step: ExchangeStepData) => {
+    const raw = step.entry;
+    const ended = endedReturn(raw);
+    const rawText = "text" in raw && typeof raw.text === "string" ? withoutLate(raw.text) : "";
+    const stated = raw.kind !== "notice" && rawText ? shownResult(rawText) : null;
+    const displayText = ended
+      ? copy.ended[ended.byUser ? "byUser" : ended.how](ended.title)
+      : (stated?.text ?? rawText);
+    return (
+      <AgentMessage
+        slug={slug}
+        entry={{ ...raw, text: displayText } as PublicEntry & { text: string; vis?: string[] }}
+        detailsLabel={copy.technicalDetails}
+        starred={starred.has(`e:${raw.id}`)}
+        onStar={() => star(raw.id)}
+        unread={unreadIds.has(raw.id)}
+        onReply={() => replyTo(raw)}
+        header={undefined}
+      />
+    );
+  };
+  // AGT-647 (SPEC v2): emit rows in plannedFeed order (exchanges above non-exchange Activity).
+  const items: StackItem<ReactNode>[] = [];
+  let unreadEmitted = false;
+  const emitDividers = (ts: string, keyId: string, matchIds: readonly string[]) => {
+    const day = dayLabel(ts);
+    if (day && day !== lastDay) {
+      lastDay = day;
+      items.push({
+        kind: "other",
+        row: (
+          <div key={`day:${keyId}`} className="my-4 text-center text-xs text-muted-foreground">
+            {day}
+          </div>
+        ),
+      });
+    }
+    if (!unreadEmitted && shownLine && matchIds.includes(shownLine.id)) {
+      unreadEmitted = true;
+      const below = countBelow(entries, shownLine.id);
+      const label = dividerLabel(
+        chatData?.hasNewer ? Math.max(below, liveCount) : below,
+        shownLine.ts,
+      );
+      items.push({
+        kind: "other",
+        row: (
+          <div
+            key="unread-line"
+            data-unread-line={divider ? "" : undefined}
+            className={`my-4 flex items-center gap-3 text-[11px] font-medium tabular-nums text-ring transition-opacity duration-700 motion-reduce:transition-none ${divider ? "opacity-100" : "opacity-0"}`}
+          >
+            <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
+            <span className="shrink-0">{label}</span>
+            <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
+          </div>
+        ),
+      });
+    }
+  };
+  for (const part of plannedFeed) {
+    if (part.kind === "talk") {
+      emitDividers(part.entry.ts, part.entry.id, [part.entry.id]);
+      for (const row of entryRowMap.get(part.entry.id) ?? []) items.push({ kind: "other", row });
+      continue;
+    }
+    if (part.kind === "exchanges") {
+      const groupKey = `xg:${part.blocks[0]!.segmentId}`;
+      const allIds = part.blocks.flatMap((b) => b.entryIds);
+      emitDividers(part.blocks[0]!.startedAt, part.blocks[0]!.segmentId, allIds);
+      const resolved: ResolvedExchangeBlock[] = part.blocks.map((b) => {
+        for (const id of b.entryIds) aliases.set(id, b.segmentId);
+        const peer = peers.get(b.peerSlug);
+        return {
+          ...b,
+          self: selfActor,
+          peer: {
+            slug: b.peerSlug,
+            name: peer?.name ?? b.peerSlug,
+            avatar: peer?.avatar ?? null,
+          },
+          unread: b.entryIds.some((id) => unreadIds.has(id)),
+          starred: b.entryIds.some((id) => starred.has(`e:${id}`)),
+        };
+      });
+      items.push({
+        kind: "other",
+        row: (
+          <ExchangeGroup
+            key={groupKey}
+            groupKey={groupKey}
+            blocks={resolved}
+            openIds={exchangeOpened}
+            earlierOpen={earlierOpened.has(groupKey)}
+            onToggleBlock={(segId, head) => {
+              const wasOpen = exchangeOpened.has(segId);
+              const before = wasOpen && head ? head.getBoundingClientRect().top : null;
+              if (before !== null && head)
+                requestAnimationFrame(() => {
+                  const el = scrollRef.current;
+                  const shift = head.getBoundingClientRect().top - before;
+                  if (!el || !head.isConnected || shift <= 0.5) return;
+                  setHold(holdAfterFold(hold.current, shift));
+                  ownScrollUntil.current = Date.now() + 150;
+                  el.scrollTop += shift;
+                });
+              setExchangeOpen(segId, !wasOpen);
+            }}
+            onToggleEarlier={() => setEarlierOpen(groupKey, !earlierOpened.has(groupKey))}
+            onJump={(targetId) => jumpTo(targetId)}
+            onOpenPeerChat={(peerSlug) => navigate.toPluginPanel(PANEL_ID, { subPath: peerSlug })}
+            renderStepBody={renderStepBody}
+          />
+        ),
+      });
+      continue;
+    }
+    for (const entry of part.entries) {
+      emitDividers(entry.ts, entry.id, [entry.id]);
+      for (const row of entryRowMap.get(entry.id) ?? [])
+        items.push({ kind: "member", id: entry.id, row });
+    }
   }
   const shownRows: ReactNode[] = groupStacks(items).map((part) => {
     if (part.kind === "row") return part.row;

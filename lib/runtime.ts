@@ -725,10 +725,15 @@ export interface DoctorReport {
   }>;
 }
 
-/** B-144: a result card of agent-requested work names the agent it went back to. */
-function returnedTo(rt: Runtime, slug: string, task: Task): { returnedTo?: string } {
+/** B-144 / AGT-647: a result card of agent-requested work names the agent and exchange it went back to. */
+function returnedTo(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+): { returnedTo?: string; exchange?: string } {
   const to = returnsTo(rt, slug, task);
-  return to ? { returnedTo: to } : {};
+  if (!to) return {};
+  return { returnedTo: to, ...(task.exchange?.id ? { exchange: task.exchange.id } : {}) };
 }
 
 export class Runtime {
@@ -4149,12 +4154,13 @@ export class Runtime {
         if (text !== "") {
           // A reply to this message continues the work its turn was about.
           const turnId = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-          const about = turnWork(
-            turnId,
-            turnId ? this.store.entry(slug, turnId) : undefined,
-            this.store.require(slug).tasks.tasks,
-          );
+          const turnEntry = turnId ? this.store.entry(slug, turnId) : undefined;
+          const about = turnWork(turnId, turnEntry, this.store.require(slug).tasks.tasks);
           const answers = askerOfTurn(this, slug);
+          const answerExchange =
+            answers && turnEntry?.kind === "user" && turnEntry.sender.kind === "agent"
+              ? turnEntry.sender.exchange.id
+              : undefined;
           const record = this.store.require(slug);
           const acts = this.turnActs.get(slug);
           const target = deskAudience(
@@ -4270,6 +4276,7 @@ export class Runtime {
                 ...(ex.ids.length ? { vis: ex.ids } : {}),
                 ...(about ? { about } : {}),
                 ...(answers ? { answers } : {}),
+                ...(answerExchange ? { exchange: answerExchange } : {}),
                 ...(aboutCard.length ? { aboutCard } : {}),
                 ...(progress ? { progress } : {}),
                 eventKey,

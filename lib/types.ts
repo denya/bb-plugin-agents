@@ -862,6 +862,14 @@ interface ChatBase {
    * of the agent's own worker (set on the page's copy, from UserEntry.handedTo).
    */
   handOff?: true;
+  /**
+   * AGT-647: live exchange state/resolution from exchanges.json.
+   * Set on the page's copy only (lib/ops.ts withExchangeMeta), never stored.
+   */
+  exchangeMeta?: {
+    state: import("./requestLife.ts").RequestState;
+    resolution?: import("./requestLife.ts").Resolution;
+  };
   reportRoot?: string;
   id: string;
   ts: string;
@@ -989,6 +997,8 @@ export interface AgentEntry extends ChatBase {
   about?: string;
   /** The agent whose ask this reply answers (its slug): the reply goes back to it. */
   answers?: string;
+  /** AGT-647: exchange id this reply answers (stored alongside `answers` on new entries, or read-model for history). */
+  exchange?: string;
   ownerProposal?: OwnerContinuationProposal;
   /** Separate owner review of this version. A revoked proposal cannot be reopened. */
   ownerProposalReview?: "reviewed" | "revoked";
@@ -1058,6 +1068,8 @@ export interface TaskEntry extends ChatBase {
   settled?: QuestionSettled;
   /** B-144: a result of agent-requested work went back to this agent (its name); not unread here. */
   returnedTo?: string;
+  /** AGT-647: exchange id this work result returns to (stored alongside `returnedTo` on new entries, or read-model for history). */
+  exchange?: string;
   /**
    * AGT-448 (D-070): a result card shown as one line, because the front desk's
    * wake reply carries its content. Patch lines set it; null or unset: full.
@@ -1443,6 +1455,14 @@ export interface ExchangeItem extends RequestCore {
   /** AGT-577: the user's message behind this request; the request itself when there is none. */
   userRoot?: UserRoot;
   /** Local chat entry that began this group of requests, never an authority source. */
+  /**
+   * AGT-647: live exchange state/resolution from exchanges.json.
+   * Set on the page's copy only (lib/ops.ts withExchangeMeta), never stored.
+   */
+  exchangeMeta?: {
+    state: import("./requestLife.ts").RequestState;
+    resolution?: import("./requestLife.ts").Resolution;
+  };
   reportRoot?: string;
   text: string;
   depth: number;

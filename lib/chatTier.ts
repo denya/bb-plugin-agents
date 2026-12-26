@@ -11,9 +11,9 @@
 
 import { cardLive } from "./cardAsk.ts";
 import { chatNum } from "./chatNum.ts";
+import { type FeedInputItem, planFeed } from "./exchangeGroup.ts";
 import { shownLevel } from "./handoffPlan.ts";
 import { answeredAsks, duplicateReturnEntries, isRequestReturn, peerFold } from "./peerLine.ts";
-import { groupStacks } from "./peerStack.ts";
 import type { ChoiceView, PublicEntry, Task, TaskEntry } from "./types.ts";
 import { isMessageTask } from "./unread.ts";
 import { needsCardLive } from "./waiting.ts";
@@ -204,13 +204,17 @@ export function rowTiers(entries: readonly PublicEntry[]): (e: PublicEntry) => C
   };
 }
 
-export type FeedPart = { kind: "row"; id: string } | { kind: "block"; ids: string[] };
+export type FeedPart =
+  | { kind: "row"; id: string }
+  | { kind: "exchanges"; ids: string[] }
+  | { kind: "block"; ids: string[] };
 
 /**
- * The rows of the chat, in order: a talk row, or a block of activity rows. The
- * page draws exactly this (ui/Chat.tsx: chatTier per entry, groupStacks over the
- * rows); here without React, for the tests and for counting. A day change
- * breaks a block, as the day divider does on the page.
+ * The rows of the chat, in order: a talk row, an exchange group, or a block of
+ * non-exchange activity rows. The page draws exactly this (ui/Chat.tsx:
+ * chatTier per entry, planFeed over the rows); here without React, for the
+ * tests and for counting. A day change breaks a block, as the day divider does
+ * on the page.
  */
 export function feedPlan(
   entries: readonly PublicEntry[],
@@ -225,28 +229,21 @@ export function feedPlan(
   const latestOfTask = latestTaskEntries(entries);
   const answered = answeredAsks(entries);
   const duplicates = duplicateReturnEntries(entries);
-  const items: Array<{ kind: "member"; id: string; row: string } | { kind: "other"; row: string }> =
-    [];
-  let day = "";
+  const items: FeedInputItem[] = [];
   for (const raw of entries) {
     if (duplicates.has(raw.id)) continue;
     const e = page.now === undefined ? raw : settledReturn(raw, page.now);
-    const d = page.dayOf?.(e.ts) ?? "";
-    if (d && d !== day) {
-      day = d;
-      items.push({ kind: "other", row: "" });
-    }
     const tier = chatTier(e, tierContext(e, { ...page, latestOfTask, answered }));
     if (tier === "hidden") continue;
-    items.push(
-      tier === "activity" ? { kind: "member", id: e.id, row: e.id } : { kind: "other", row: e.id },
-    );
+    const day = page.dayOf?.(e.ts);
+    items.push({ entry: e, tier, ...(day !== undefined ? { day } : {}) });
   }
-  return groupStacks(items).flatMap((part): FeedPart[] =>
-    part.kind === "stack"
-      ? [{ kind: "block", ids: part.ids }]
-      : part.row
-        ? [{ kind: "row", id: part.row }]
-        : [],
-  );
+  return planFeed(items).flatMap((part): FeedPart[] => {
+    if (part.kind === "talk") return [{ kind: "row", id: part.entry.id }];
+    if (part.kind === "exchanges")
+      return [{ kind: "exchanges", ids: part.blocks.map((b) => b.segmentId) }];
+    const ids = part.entries.map((e) => e.id);
+    if (ids.length >= 2) return [{ kind: "block", ids }];
+    return ids.map((id) => ({ kind: "row" as const, id }));
+  });
 }

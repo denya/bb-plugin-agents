@@ -89,8 +89,8 @@ test("acceptance 15: the reply that holds the return in its details is the one a
     ret(3, "15:26"),
     reply(4, "15:27", { reportRoot: id(1), details: `Checked twice.\n\n${source(DRAFT)}` }),
   ];
-  // The message, the request as a line, the answer. The return is no row at all.
-  expect(plan(chain)).toEqual([row(1), row(2), row(4)]);
+  // The message, the exchange block, the answer. The return is no row at all.
+  expect(plan(chain)).toEqual([row(1), { kind: "exchanges", ids: ["x:x_1"] }, row(4)]);
   expect(shown(chain, 3)).toEqual({ as: "hidden", by: id(4) });
   // The log is the same: the mark is on the page's copy.
   expect(chain[2]).not.toHaveProperty("returnShown");
@@ -106,41 +106,45 @@ test("acceptance 15: the reply that holds the return in its details is the one a
     }),
   ];
   expect(shown(inline, 3)).toEqual({ as: "hidden", by: id(4) });
-  // A marked answer without the source in it but with substance: a line of the block.
+  // A marked answer without the source in it but with substance: grouped in the exchange block.
   const bare = [...chain.slice(0, 3), reply(4, "15:27", { reportRoot: id(1) })];
   expect(shown(bare, 3)).toEqual({ as: "line", by: id(4) });
-  expect(plan(bare)).toEqual([row(1), { kind: "block", ids: [id(2), id(3)] }, row(4)]);
+  expect(plan(bare)).toEqual([row(1), { kind: "exchanges", ids: ["x:x_1"] }, row(4)]);
   expect(peerFold(markCarried(bare, items)[2]!)?.tag).toBe("result");
 });
 
 test("acceptance 16: until the agent answers, the return is a quiet line, not a message", () => {
   const chain = [you(1, "15:24"), ask(2, "15:24"), ret(3, "15:29")];
   expect(shown(chain, 3)).toEqual({ as: "reading" });
-  expect(plan(chain)).toEqual([row(1), { kind: "block", ids: [id(2), id(3)] }]);
+  expect(plan(chain)).toEqual([row(1), { kind: "exchanges", ids: ["x:x_1"] }]);
   // The answer takes its place.
   const answered = [...chain, reply(4, "15:30", { reportRoot: id(1), details: source(DRAFT) })];
-  expect(plan(answered)).toEqual([row(1), row(2), row(4)]);
+  expect(plan(answered)).toEqual([row(1), { kind: "exchanges", ids: ["x:x_1"] }, row(4)]);
 });
 
 test("acceptance 17: a silent or failed desk never hides the result; a late answer leaves one", () => {
   // The desk's turn said nothing: the return is the answer, shown once.
   const silent = [you(1, "15:00"), ask(2, "15:00"), ret(3, "15:02", { forUser: true })];
   expect(shown(silent, 3)).toBeUndefined();
-  expect(plan(silent)).toEqual([row(1), row(2), row(3)]);
+  expect(plan(silent)).toEqual([row(1), { kind: "exchanges", ids: ["x:x_1"] }, row(3)]);
   // No answer within ten minutes: a full message.
   const stuck = [you(1, "15:00"), ask(2, "15:00"), ret(3, "15:02")];
   expect(plan(stuck, items, Date.parse(at("15:02")) + READING_MAX_MS - 1)).toEqual([
     row(1),
-    { kind: "block", ids: [id(2), id(3)] },
+    { kind: "exchanges", ids: ["x:x_1"] },
   ]);
   expect(plan(stuck, items, Date.parse(at("15:02")) + READING_MAX_MS)).toEqual([
     row(1),
-    row(2),
+    { kind: "exchanges", ids: ["x:x_1"] },
     row(3),
   ]);
   // The answer comes after all: only the answer stays in the conversation.
   const late = [...stuck, reply(4, "15:40", { reportRoot: id(1), details: source(DRAFT) })];
-  expect(plan(late, items, Date.parse(at("15:41")))).toEqual([row(1), row(2), row(4)]);
+  expect(plan(late, items, Date.parse(at("15:41")))).toEqual([
+    row(1),
+    { kind: "exchanges", ids: ["x:x_1"] },
+    row(4),
+  ]);
   // A second return after which the earlier answer was replaced in place: it
   // stands above the return and still carries it, ten minutes later too.
   const second = "The registry also needs the annex. ".repeat(20);
@@ -157,7 +161,11 @@ test("acceptance 17: a silent or failed desk never hides the result; a late answ
       },
     }),
   ];
-  expect(plan(replaced, items, Date.parse(at("16:00")))).toEqual([row(1), row(2), row(4)]);
+  expect(plan(replaced, items, Date.parse(at("16:00")))).toEqual([
+    row(1),
+    { kind: "exchanges", ids: ["x:x_1"] },
+    row(4),
+  ]);
 });
 
 test("a late result the earlier answer does not hold is never lost in the block", () => {
@@ -165,11 +173,16 @@ test("a late result the earlier answer does not hold is never lost in the block"
   const second = { text: "The registry also needs the annex. ".repeat(20) };
   const chain = [you(1, "15:00"), ask(2, "15:00"), ret(3, "15:02"), first, ret(5, "15:20", second)];
   const come = Date.parse(at("15:20"));
-  // The agent reads it, then its turn fails: the result is a message again.
+  // The agent reads it (merged into the exchange block), then if its turn fails it becomes a message again.
   expect(shown(chain, 5)).toEqual({ as: "reading" });
-  expect(plan(chain, items, come + 5_000).at(-1)).toEqual(row(5));
+  expect(plan(chain, items, come + 5_000)).toEqual([
+    row(1),
+    { kind: "exchanges", ids: ["x:x_1"] },
+    row(4),
+  ]);
   expect(tierAt(chain, 5, come + 5_000)).toBe("activity");
   expect(tierAt(chain, 5, come + READING_MAX_MS)).toBe("talk");
+  expect(plan(chain, items, come + READING_MAX_MS).at(-1)).toEqual(row(5));
 });
 
 test("a short result counts as held only as a source of its own", () => {
@@ -192,11 +205,16 @@ test("acceptance 18: an old log has no marks; a reply stands for the return only
   expect(long.kind === "agent" && long.text.length).toBeGreaterThan(600);
   const old = [you(1, "15:24"), ask(2, "15:24"), ret(3, "15:26"), long];
   expect(shown(old, 3, gone)).toEqual({ as: "line", by: id(4) });
-  expect(plan(old, gone)).toEqual([row(1), { kind: "block", ids: [id(2), id(3)] }, row(4)]);
+  expect(plan(old, gone)).toEqual([row(1), { kind: "exchanges", ids: ["x:x_1"] }, row(4)]);
   // 80 characters against 2 000: the content would leave the screen, so the return stays.
   const short = [...old.slice(0, 3), reply(4, "15:27", { text: "Done, see the draft above." })];
   expect(shown(short, 3, gone)).toBeUndefined();
-  expect(plan(short, gone, Date.parse(at("16:00")))).toEqual([row(1), row(2), row(3), row(4)]);
+  expect(plan(short, gone, Date.parse(at("16:00")))).toEqual([
+    row(1),
+    { kind: "exchanges", ids: ["x:x_1"] },
+    row(3),
+    row(4),
+  ]);
   // AGT-647: a compact 25% reply that carries the return's facts stands for it; a factless meta-reply does not.
   const numberedRet = ret(3, "15:26", {
     text: `Invoice 48 500 EUR due 28.12 for Northwind.\n\n${"Line details. ".repeat(40)}`,
@@ -218,11 +236,22 @@ test("acceptance 18: an old log has no marks; a reply stands for the return only
   ).toBeUndefined();
   // A step for the user is not a reply to the return.
   const step = [...old.slice(0, 3), reply(4, "15:27", { audience: "action" })];
-  expect(plan(step, gone, Date.parse(at("16:00")))).toEqual([row(1), row(2), row(3), row(4)]);
+  expect(plan(step, gone, Date.parse(at("16:00")))).toEqual([
+    row(1),
+    { kind: "exchanges", ids: ["x:x_1"] },
+    row(3),
+    row(4),
+  ]);
   // The user wrote on before the agent did: that reply answers them.
   const moved = [...old.slice(0, 3), you(4, "15:27"), reply(5, "15:28")];
   expect(shown(moved, 3, gone)).toBeUndefined();
-  expect(plan(moved, gone)).toEqual([row(1), row(2), row(3), row(4), row(5)]);
+  expect(plan(moved, gone)).toEqual([
+    row(1),
+    { kind: "exchanges", ids: ["x:x_1"] },
+    row(3),
+    row(4),
+    row(5),
+  ]);
   // With the request on record, a reply marked for another request is not this one's answer.
   const other = [...old.slice(0, 3), reply(4, "15:27", { reportRoot: "c_000099" })];
   expect(shown(other, 3)).toEqual({ as: "reading" });

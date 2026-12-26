@@ -163,30 +163,22 @@ test("acceptance 5: the screenshot window is 7 rows; the folded blocks keep all 
       t_int: "done",
     }),
   });
-  expect(plan.map((p) => (p.kind === "row" ? p.id : p.ids.length))).toEqual([
+  expect(plan.map((p) => (p.kind === "row" ? p.id : `${p.kind}:${p.ids.length}`))).toEqual([
     id(10),
     id(12),
     id(14),
-    2,
+    "exchanges:1",
     id(18),
     id(19),
-    16,
+    "block:4",
   ]);
   // D1: the 14:08 result and the 14:09 reply form their own block below the
   // user's messages; the 03:00 block did not change.
   expect(entries[0]?.parts?.map((p) => p.id)).toEqual([id(1), id(2)]);
   expect(entries.find((e) => e.id === id(14))?.parts?.map((p) => p.id)).toEqual([id(14), id(16)]);
   const blocks = plan.flatMap((p) => (p.kind === "block" ? [p.ids] : []));
-  expect(blocks[0]).toEqual([id(15), id(17)]);
-  // The restart line between two results of the same work is not a row at all.
-  expect(blocks[1]).toEqual([
-    ...Array.from({ length: 11 }, (_, i) => id(20 + i)),
-    id(31),
-    id(33),
-    id(34),
-    id(35),
-    id(36),
-  ]);
+  // All x_1 relays group into one exchange block above Activity; the 4 non-exchange activity rows form Activity.
+  expect(blocks[0]).toEqual([id(31), id(33), id(35), id(36)]);
 });
 
 test("acceptance 2: no spinner row for work that ended; running work is in the tray only", () => {
@@ -267,21 +259,16 @@ test("acceptance 6: what waits on the user or failed for them never folds, howev
     ["t_q", state("needs_you")],
   ]);
   const plan = feedPlan(entries, { tasks: t });
-  expect(plan.map((p) => (p.kind === "row" ? p.id : p.ids.length))).toEqual([
-    30,
+  // Every talk item (choice, card, step, error, failure, question) stays visible; surrounding x_1 relays group into one exchange block.
+  expect(plan.filter((p) => p.kind === "row").map((p) => p.id)).toEqual([
     id(200),
-    30,
     id(400),
-    30,
     id(600),
-    30,
     id(800),
-    30,
     id(1000),
-    30,
     id(1200),
-    30,
   ]);
+  expect(plan[0]).toEqual({ kind: "exchanges", ids: ["x:x_1"] });
   // Once the card is answered and the step done, both are quiet lines of the block.
   const later = new Map(t);
   later.set("t_card", state("running"));
@@ -438,15 +425,15 @@ test("a day change breaks a block, like the divider on the page", () => {
   const d = { ...relay(4, "00:02"), ts: "2026-12-17T00:02:00.000Z" } as PublicEntry;
   const dayOf = (ts: string) => ts.slice(0, 10);
   expect(feedPlan([a, b, c, d], { tasks: new Map(), dayOf })).toEqual([
-    { kind: "block", ids: [id(1), id(2)] },
-    { kind: "block", ids: [id(3), id(4)] },
+    { kind: "exchanges", ids: ["x:x_1"] },
+    { kind: "exchanges", ids: ["x:x_1:1"] },
   ]);
   expect(feedPlan([a, b, c, d], { tasks: new Map() })).toEqual([
-    { kind: "block", ids: [id(1), id(2), id(3), id(4)] },
+    { kind: "exchanges", ids: ["x:x_1"] },
   ]);
-  // One activity row alone is a row of its own, not a block of one.
+  // One exchange entry emits an exchanges group of one segment.
   expect(feedPlan([a, you(5, "23:59")], { tasks: new Map() })).toEqual([
-    { kind: "row", id: id(1) },
+    { kind: "exchanges", ids: ["x:x_1"] },
     { kind: "row", id: id(5) },
   ]);
 });

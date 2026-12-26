@@ -36,6 +36,7 @@ import {
   type AgentSkill,
   type Binding,
   charCount,
+  type ExchangeItem,
   FILE_LIMITS,
   NOTES_LIMIT_RANGE,
   OPEN_STATES,
@@ -1079,6 +1080,96 @@ function withoutFalseReturns(
   return hidden.size ? entries.filter((entry) => !hidden.has(entry.id)) : entries;
 }
 
+/**
+ * AGT-647 (SPEC v2): read-model enrichment for exchange blocks (page's copy
+ * only, never persisted). Attaches live `exchangeMeta` from `exchanges.json`
+ * and links historical receiver responses (`TaskEntry.returnedTo` and
+ * `AgentEntry.answers` / `answeredAsks`) to their exchange id.
+ */
+export function withExchangeMeta(
+  entries: readonly PublicEntry[],
+  ctx: {
+    selfSlug: string;
+    ownExchanges: readonly ExchangeItem[];
+    peerExchanges: (slug: string) => readonly ExchangeItem[] | undefined;
+    tasks: readonly Task[];
+  },
+): PublicEntry[] {
+  const ownById = new Map(ctx.ownExchanges.map((x) => [x.id, x]));
+  const peerBySlug = new Map<string, Map<string, ExchangeItem>>();
+  const findPeerItem = (asker: string, id: string): ExchangeItem | undefined => {
+    if (asker === ctx.selfSlug) return ownById.get(id);
+    let map = peerBySlug.get(asker);
+    if (!map) {
+      const list = ctx.peerExchanges(asker) ?? [];
+      map = new Map(list.map((x) => [x.id, x]));
+      peerBySlug.set(asker, map);
+    }
+    return map.get(id);
+  };
+  const taskByRef = new Map(ctx.tasks.map((t) => [t.ref, t]));
+  const answered = answeredAsks(entries);
+  const lastAskByPeer = new Map<string, string>();
+  let lastDay = "";
+
+  return entries.map((e) => {
+    const day = e.ts.slice(0, 10);
+    if (lastDay && day !== lastDay) lastAskByPeer.clear();
+    lastDay = day;
+
+    if (e.kind === "user" && e.sender.kind === "user") {
+      lastAskByPeer.clear();
+      return e;
+    }
+    if (e.kind === "user" && e.sender.kind === "agent" && !e.sender.returnOf) {
+      lastAskByPeer.set(e.sender.slug, e.sender.exchange.id);
+    }
+
+    let linkedExchange: string | undefined;
+    let exchangeId: string | undefined;
+    let asker: string | undefined;
+
+    if (e.kind === "relay") {
+      exchangeId = e.exchange;
+      asker = ctx.selfSlug;
+    } else if (e.kind === "user" && e.sender.kind === "agent") {
+      exchangeId = e.sender.exchange.id;
+      asker = e.sender.exchange.asker;
+    } else if (e.kind === "notice" && e.eventKey?.endsWith(":returned")) {
+      exchangeId = e.eventKey.slice(0, -":returned".length);
+      asker = ctx.selfSlug;
+    } else if (e.kind === "task") {
+      const task = taskByRef.get(e.task);
+      const ex = e.exchange ?? (e.returnedTo ? task?.exchange?.id : undefined);
+      if (ex) {
+        if (!e.exchange) linkedExchange = ex;
+        exchangeId = ex;
+        asker = task?.exchange?.asker;
+      }
+    } else if (e.kind === "agent") {
+      const peer = e.answers ?? answered.get(e.id);
+      const ex = e.exchange ?? (peer ? lastAskByPeer.get(peer) : undefined);
+      if (ex) {
+        if (!e.exchange) linkedExchange = ex;
+        exchangeId = ex;
+        asker = peer;
+      }
+    }
+
+    const item = exchangeId && asker ? findPeerItem(asker, exchangeId) : undefined;
+    const exchangeMeta = item
+      ? { state: item.state, ...(item.resolution ? { resolution: item.resolution } : {}) }
+      : undefined;
+
+    if (!linkedExchange && !exchangeMeta) return e;
+    return {
+      ...e,
+      ...(linkedExchange ? { exchange: linkedExchange } : {}),
+      ...(exchangeMeta ? { exchangeMeta } : {}),
+    };
+  });
+}
+
 /** The most entries a window grows by to reach `keep`. */
 const KEEP_MAX = 1000;
 
@@ -1104,13 +1195,22 @@ export function chatList(
 } {
   // AGT-556 (D8): after the earlier results of one work are marked, so only
   // the newest return of a work can still need the agent's answer.
-  const { items } = rt.store.require(input.slug).exchanges;
-  const raw = withUnsent(
-    markCarried(
-      markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug))),
+  const record = rt.store.require(input.slug);
+  const { items } = record.exchanges;
+  const raw = withExchangeMeta(
+    withUnsent(
+      markCarried(
+        markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug))),
+        items,
+      ),
       items,
     ),
-    items,
+    {
+      selfSlug: input.slug,
+      ownExchanges: items,
+      peerExchanges: (slug) => rt.store.get(slug)?.exchanges.items,
+      tasks: record.tasks.tasks,
+    },
   );
   const all = withReplyChain(answerPage(raw));
   let start: number;
@@ -1138,7 +1238,6 @@ export function chatList(
     stop = end < 0 ? all.length : end;
     start = Math.max(0, stop - input.limit);
   }
-  const record = rt.store.require(input.slug);
   const read = readStateOf(record.agent);
   const pending = all.find((entry) => entry.id === record.agent.frontDesk.turnEntryId);
   let deskPending: { at: string; first: boolean } | null = null;

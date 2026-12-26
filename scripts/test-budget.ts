@@ -333,7 +333,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-647 (Part 1): +4: carries() across 12 anonymized 22–28% duplicate shapes + meta-reply/ack
 // counter-examples (lib/wakeDup.test.ts), multi-card wake settlement + late full-card English
 // prompt (lib/wakeCompact.test.ts), and folded files/vis preservation (lib/chatOneAnswer.test.ts).
-const TEST_CEILING = 2520;
+// AGT-647 (Part 2): +5: inter-agent exchange grouping above Activity, live receipt -> working -> done,
+// incoming ask linking via withExchangeMeta, user/day barriers + answered-below, and all 8 statuses
+// (lib/exchangeGroup.test.ts).
+const TEST_CEILING = 2525;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
