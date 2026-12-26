@@ -21,6 +21,7 @@ import { constants } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { z } from "zod";
+import { scheduleApprovalExplain } from "./approvalExplain.ts";
 import { type ApprovalDetail, clipWords } from "./approvalFormat.ts";
 import {
   choiceKey,
@@ -855,8 +856,8 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
   const task = owner?.tasks.tasks.find((t) => t.ref === q.task);
   const ownerName = owner?.agent.name ?? q.owner;
   const title = r.title ?? task?.title ?? "";
-  const posted = await rt.store.run(fd, async () => {
-    if (!waitsOn(task, q) || task?.needsYou?.atDesk !== fd) return false;
+  const posted = await rt.store.run(fd, async (): Promise<Choice | null> => {
+    if (!waitsOn(task, q) || task?.needsYou?.atDesk !== fd) return null;
     const operation = operationOf(task);
     const since = task.needsYou.since;
     if (
@@ -864,7 +865,7 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
       (task.needsYou.action !== d.action ||
         JSON.stringify(task.needsYou.options) !== JSON.stringify(d.options))
     )
-      return false;
+      return null;
     const file = rt.store.require(fd).exchanges;
     const held = file.questions ?? [];
     let h = held.find((x) => x.id === q.id);
@@ -887,7 +888,7 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
       if (h.state !== "answered") h.state = "open";
     }
     await rt.store.saveExchanges(fd);
-    if (!waitsOn(task, h)) return false;
+    if (!waitsOn(task, h)) return null;
     const member = { task: q.task, id: q.id, revision: q.revision };
     const prior = list(rt, fd).find(
       (c) =>
@@ -904,7 +905,7 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
         prior.members.push(member);
         await rt.store.saveExchanges(fd);
       }
-      return false;
+      return null;
     }
     const options: ChoiceOption[] =
       d.type === "approval"
@@ -914,8 +915,18 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
           : optionList(d.options ?? [], d.action);
     // AGT-519: an approval card says what it approves in one clean line; the
     // whole command is the card's detail (never cut at 200/600 characters).
-    const approval = d.type === "approval" ? d.approval : undefined;
-    await postChoice(rt, fd, {
+    // AGT-651 (D-273): post immediately with summaryState "pending"; the explainer
+    // patches the plain-language summary asynchronously outside the store lock.
+    const approval =
+      d.type === "approval" && d.approval
+        ? {
+            ...d.approval,
+            ...(d.approval.summary || d.approval.summaryState
+              ? {}
+              : { summaryState: "pending" as const }),
+          }
+        : undefined;
+    return await postChoice(rt, fd, {
       operation,
       members: [member],
       question: approval ? firstLine(r.text) : questionLine(r.text),
@@ -927,8 +938,10 @@ export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<vo
       typed: d.type !== "approval",
       head: `${ownerName}${title ? ` · ${title}` : ""}`,
     });
-    return true;
   });
+  if (posted?.detail?.summaryState === "pending") {
+    scheduleApprovalExplain(rt, fd, posted.id, { taskTitle: title, ownerName });
+  }
   if (posted && task)
     await rt.notify(fd, task, d.approval ? firstLine(r.text) : r.text, "needs_you", {
       key: `${fd}:desk:${q.id}`,

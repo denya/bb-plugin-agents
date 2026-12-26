@@ -6,7 +6,7 @@
 // shows until when, and its buttons still work.
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { ApprovalDetail } from "../lib/approvalFormat.ts";
+import { type ApprovalDetail, deterministicEscalationLine } from "../lib/approvalFormat.ts";
 import type { CHAT_LABELS } from "../lib/chatLanguage.ts";
 import type { ChoiceView } from "../lib/types.ts";
 import { timeLabel } from "./format.ts";
@@ -133,31 +133,104 @@ export function ApprovalDetailBlock({
       // No clipboard access (an insecure origin): the text is selectable.
     }
   };
+  const hasSummary = !!detail.summary;
+  const banRisks = detail.escalation?.bans?.length
+    ? detail.escalation.bans.map((b) => labels.bans[b]).join(", ")
+    : "";
+  const escalationLine = deterministicEscalationLine(detail.escalation, detail.reason);
+  const showRawBlock = !hasSummary || expanded;
+  const showToggle = hasSummary ? !!body : !short;
   const tapTarget = "[@media(pointer:coarse)]:min-h-11";
   return (
     <div className="flex min-w-0 max-w-full flex-col gap-1.5" data-approval-detail="">
-      {detail.tool ? (
-        <div className="break-all font-mono text-[11px] text-muted-foreground">{detail.tool}</div>
-      ) : null}
-      {body ? (
-        <pre
-          className={`m-0 min-w-0 max-w-full whitespace-pre-wrap rounded-md border border-border bg-muted/50 p-2.5 font-mono text-xs leading-5 [overflow-wrap:anywhere] ${expanded ? "max-h-[360px] overflow-y-auto" : ""}`}
+      {hasSummary ? (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-md border border-border/70 bg-muted/30 p-2.5 text-sm"
+          data-approval-summary="ready"
         >
-          <code>
-            {shown}
-            {cut && shown.length < body.length ? "…" : ""}
-          </code>
-        </pre>
-      ) : null}
-      {detail.cwd ? (
-        <div className="break-all font-mono text-[11px] text-muted-foreground">
-          {labels.cwd} {detail.cwd}
+          <div className="min-w-0 break-words">
+            <span className="font-medium text-muted-foreground">{labels.whatLabel}</span>{" "}
+            <span className="whitespace-pre-wrap text-foreground">{detail.summary?.what}</span>
+          </div>
+          <div className="min-w-0 break-words">
+            <span className="font-medium text-muted-foreground">{labels.whyLabel}</span>{" "}
+            <span className="whitespace-pre-wrap text-foreground">{detail.summary?.why}</span>
+          </div>
+          {banRisks ? (
+            <div
+              className="min-w-0 break-words text-xs font-medium text-warning-text"
+              data-approval-risk=""
+            >
+              {labels.detectedRisk(banRisks)}
+            </div>
+          ) : null}
+          {detail.summary?.partial ? (
+            <div
+              className="min-w-0 break-words text-xs font-medium text-warning-text"
+              data-approval-partial=""
+            >
+              {labels.summaryPartial(groupNumber(lines))}
+            </div>
+          ) : null}
+        </div>
+      ) : detail.summaryState === "pending" || detail.summaryState === "failed" || banRisks ? (
+        <div
+          className="flex min-w-0 max-w-full flex-col gap-1"
+          data-approval-summary={detail.summaryState ?? "none"}
+        >
+          {detail.summaryState === "pending" ? (
+            <div className="min-w-0 break-words text-xs text-muted-foreground">
+              {labels.summarizing}
+            </div>
+          ) : detail.summaryState === "failed" ? (
+            <div className="min-w-0 break-words text-xs font-medium text-warning-text">
+              {labels.summaryFailed}
+            </div>
+          ) : null}
+          {escalationLine &&
+          (detail.summaryState === "pending" || detail.summaryState === "failed") ? (
+            <div className="min-w-0 break-words text-xs text-muted-foreground">
+              {escalationLine}
+            </div>
+          ) : null}
+          {banRisks ? (
+            <div
+              className="min-w-0 break-words text-xs font-medium text-warning-text"
+              data-approval-risk=""
+            >
+              {labels.detectedRisk(banRisks)}
+            </div>
+          ) : null}
         </div>
       ) : null}
-      {detail.reason ? (
-        <div className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-          {labels.reason} {detail.reason}
-        </div>
+      {showRawBlock || !body ? (
+        <>
+          {detail.tool ? (
+            <div className="break-all font-mono text-[11px] text-muted-foreground">
+              {detail.tool}
+            </div>
+          ) : null}
+          {body ? (
+            <pre
+              className={`m-0 min-w-0 max-w-full whitespace-pre-wrap rounded-md border border-border bg-muted/50 p-2.5 font-mono text-xs leading-5 [overflow-wrap:anywhere] ${expanded ? "max-h-[360px] overflow-y-auto" : ""}`}
+            >
+              <code>
+                {shown}
+                {cut && shown.length < body.length ? "…" : ""}
+              </code>
+            </pre>
+          ) : null}
+          {detail.cwd ? (
+            <div className="break-all font-mono text-[11px] text-muted-foreground">
+              {labels.cwd} {detail.cwd}
+            </div>
+          ) : null}
+          {detail.reason ? (
+            <div className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+              {labels.reason} {detail.reason}
+            </div>
+          ) : null}
+        </>
       ) : null}
       {state === "loading" ? (
         <div className="text-xs text-muted-foreground">{labels.loading}</div>
@@ -166,7 +239,7 @@ export function ApprovalDetailBlock({
       ) : null}
       {body ? (
         <div className="flex min-w-0 flex-wrap gap-2">
-          {short ? null : (
+          {showToggle ? (
             <Button
               size="sm"
               variant="outline"
@@ -180,9 +253,13 @@ export function ApprovalDetailBlock({
                 }
               }}
             >
-              {expanded ? labels.hideFull : labels.showFull(size)}
+              {expanded
+                ? labels.hideFull
+                : hasSummary
+                  ? labels.showCommand(size)
+                  : labels.showFull(size)}
             </Button>
-          )}
+          ) : null}
           <Button
             size="sm"
             variant="ghost"

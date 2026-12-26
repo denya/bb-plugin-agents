@@ -134,6 +134,8 @@ export async function fakeRuntime(
     model: "fake/check",
     ms: 0,
   });
+  // AGT-651: avoid spawning real verifier threads in unrelated tests; explainer tests override this.
+  rt.approvalExplainer = async () => null;
   rt.personalProjectId = "proj_personal";
   // Tests send at once; the hold-window tests set it themselves.
   rt.holdMs = 0;

@@ -653,6 +653,7 @@ export async function answerQuestion(
   let noBan = false;
   // The regular check refused the agent's own answer (a ban item).
   let agentBan: string | null = null;
+  let codeBans: ReturnType<typeof cardBans> | undefined;
   // D-090: the user's own words answer it (an approval card stays the old way).
   let byUser = false;
   const question = asked()?.needsYou?.text ?? "";
@@ -668,6 +669,7 @@ export async function answerQuestion(
       const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
       // Code first: a command on the card or in `backticks` (no model call on a hit).
       const code = card ? cardBans(record, work) : textBans(question);
+      if (card) codeBans = code;
       if (code === null) agentBan = "a step the plugin could not read";
       else {
         const hits = [...new Set([...code, ...textBans(reply)])];
@@ -738,13 +740,32 @@ export async function answerQuestion(
       if (ownerOnly) {
         // AGT-504 (D-100): only the user answers it: one card at the front desk,
         // at once; no agent above gets a turn. The answer is not given; the work waits.
-        if (t.needsYou) t.needsYou.ownerOnly = true;
+        if (t.needsYou) {
+          t.needsYou.ownerOnly = true;
+          if (t.needsYou.approval) {
+            const bans = codeBans === undefined ? t.needsYou.approval.escalation?.bans : codeBans;
+            t.needsYou.approval = {
+              ...t.needsYou.approval,
+              escalation:
+                bans === null
+                  ? { code: "unreadable", note: ownerOnly }
+                  : { code: "ban", ...(bans?.length ? { bans } : {}), note: ownerOnly },
+            };
+          }
+        }
         return { user: ownerOnly, desk: await toFrontDesk(rt, held.owner, t) };
       }
       if (args.pass) {
         if (internalQuestion(held.owner, t)) {
           await keepInternal(rt, held.owner, t);
           return { passed: t.needsYou?.askedOf ?? null };
+        }
+        if (t.needsYou?.approval) {
+          const bans = t.needsYou.approval.escalation?.bans;
+          t.needsYou.approval = {
+            ...t.needsYou.approval,
+            escalation: { code: "agent_passed", ...(bans?.length ? { bans } : {}) },
+          };
         }
         // AGT-504: a pass goes to the user at once (the front desk), never to another agent.
         return { user: "passed", desk: await toFrontDesk(rt, held.owner, t) };
@@ -768,6 +789,13 @@ export async function answerQuestion(
           rt.bb.log.warn(
             `card decide ${t.ref}: ${err instanceof Error ? err.message : String(err)}`,
           );
+          if (t.needsYou?.approval) {
+            const bans = t.needsYou.approval.escalation?.bans;
+            t.needsYou.approval = {
+              ...t.needsYou.approval,
+              escalation: { code: "decide_failed", ...(bans?.length ? { bans } : {}) },
+            };
+          }
           return {
             user: "the card could not be decided from here",
             desk: await toFrontDesk(rt, held.owner, t),

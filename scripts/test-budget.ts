@@ -336,7 +336,11 @@ import { testPlan } from "./test-area.ts";
 // AGT-647 (Part 2): +5: inter-agent exchange grouping above Activity, live receipt -> working -> done,
 // incoming ask linking via withExchangeMeta, user/day barriers + answered-below, and all 8 statuses
 // (lib/exchangeGroup.test.ts).
-const TEST_CEILING = 2525;
+// AGT-651: +10: approval card plain-language explainer pure core (sliceForExplain, parseApprovalSummary,
+// explainPrompt, deterministicEscalationLine), async delivery + chat language + ban preservation,
+// failure/closed-card/truncated-file handling, stale pending reconcile, and outage fallback
+// (lib/approvalExplain.test.ts).
+const TEST_CEILING = 2535;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -14,6 +14,12 @@ import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRu
 import { isHeldAsk, releaseWorks, stuckWakeLine, tellStuck } from "./after.ts";
 import { skillsBlock } from "./agentSkills.ts";
 import {
+  type ApprovalExplainer,
+  defaultApprovalExplainer,
+  reconcilePendingSummaries,
+} from "./approvalExplain.ts";
+import {
+  type ApprovalEscalation,
   approvalSummary,
   CARD_AGENT_MAX,
   CARD_COMMAND_MAX,
@@ -22,7 +28,7 @@ import {
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type BanChecker, threadBanChecker } from "./banCheck.ts";
-import { needsFullPath } from "./bans.ts";
+import { cardBans, needsFullPath } from "./bans.ts";
 import {
   blockedEnvelope,
   blockedKey,
@@ -838,6 +844,10 @@ export class Runtime {
   questionChecker: QuestionChecker = threadQuestionChecker;
   /** AGT-270 SPEC v4 (D-092): the ban-only check of free text; tests put a fake here. */
   banChecker: BanChecker = threadBanChecker;
+  /** AGT-651 (D-273): independent check-model explainer for approval cards; tests put a fake here. */
+  approvalExplainer: ApprovalExplainer = defaultApprovalExplainer;
+  /** AGT-651: in-flight approval summary jobs, keyed by choice.id. */
+  readonly explainingChoices = new Set<string>();
 
   constructor(
     readonly bb: BbPluginApi,
@@ -8990,6 +9000,15 @@ export class Runtime {
   ): Promise<Pick<NeedsYou, "approval" | "approvalFile">> {
     const got = extractApprovalDetail(interaction);
     if (!got) return {};
+    const work = await this.workFolderOf(task);
+    const bans = cardBans(got.detail, work);
+    const escalation: ApprovalEscalation = cardTooLong(interaction)
+      ? { code: "too_long", ...(bans?.length ? { bans } : {}) }
+      : bans === null &&
+          (got.detail.subjectKind === "command" || got.detail.subjectKind === "tool_use")
+        ? { code: "unreadable" }
+        : { code: "provider_gate", ...(bans?.length ? { bans } : {}) };
+    got.detail.escalation = escalation;
     if (!got.overflowText) return { approval: got.detail };
     const note = await this.store
       .handoffText(slug, got.overflowText, 0, task.ref)
@@ -9831,6 +9850,8 @@ export class Runtime {
     await escalateQuestions(this, slug);
     // AGT-504: a front-desk card whose work no longer waits on it closes.
     await closeDeskCards(this, slug);
+    // AGT-651: open approval cards left pending across a reload settle to failed.
+    await reconcilePendingSummaries(this, slug);
     await settleEdits(this, slug);
     await this.sweepQuestions(slug);
     // 5. Unconfirmed sends.

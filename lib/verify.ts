@@ -200,6 +200,7 @@ export async function runPrompt(
     pages?: readonly Page[];
     timeoutSec?: number;
   },
+  opts?: { timeoutSec?: number },
 ): Promise<PromptOutcome> {
   // AGT-260: a checker model may not have been resolved at plugin start.
   if (!pick && (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim()))
@@ -217,7 +218,7 @@ export async function runPrompt(
     return { outage: "no check model is available yet", model: "none", ms: 0, noModel: true };
   const model = `${s.verifierProvider}/${s.verifierModel}`;
   const start = Date.now();
-  const timeoutSec = pick?.timeoutSec ?? s.verifierTimeoutSec;
+  const timeoutSec = pick?.timeoutSec ?? opts?.timeoutSec ?? s.verifierTimeoutSec;
   const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
   /** The newest rows read that hold a usage report, and whether the turn ended in the newest read. */

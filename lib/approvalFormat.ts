@@ -22,6 +22,34 @@ export const CARD_AGENT_MAX = 7000;
 /** Longest reason carried on a card. */
 const REASON_MAX = 2_000;
 
+/** AGT-651 (D-273): why the plugin/provider escalated an approval card to the user. */
+export type ApprovalEscalationCode =
+  | "ban" // cardBans or itemBan flagged people / publish / destroy / unsure
+  | "too_long" // cardTooLong (D-134: > 6,000 chars command or > 7,000 chars card)
+  | "agent_passed" // asking agent or front desk called pass: true
+  | "unreadable" // cardBans returned null (truncated or unparseable)
+  | "decide_failed" // decideCard failed
+  | "provider_gate"; // provider/sandbox paused directly (routine, route, computer, or direct)
+
+export type ApprovalBanKind = "people" | "publish" | "destroy";
+
+export interface ApprovalEscalation {
+  code: ApprovalEscalationCode;
+  /** Code-detected bans from cardBans (never suppressible by the model). */
+  bans?: ApprovalBanKind[];
+  /** Short factual note from the plugin (e.g. itemBan reason). */
+  note?: string;
+}
+
+export interface ApprovalSummary {
+  /** Plain-language: what the command/action wants to do (<= 400 chars). */
+  what: string;
+  /** Plain-language: why user approval is needed (<= 400 chars). */
+  why: string;
+  /** True when the command exceeded the explainer read cap (head + tail only). */
+  partial?: true;
+}
+
 export interface ApprovalDetail {
   subjectKind: "command" | "file_change" | "plan" | "tool_use" | "permissions";
   /** The full command (or its first APPROVAL_INLINE_MAX code points when truncated). */
@@ -40,6 +68,54 @@ export interface ApprovalDetail {
   totalLines?: number;
   /** The full text is longer than the inline budget: the card loads the rest. */
   truncated?: true;
+  /** AGT-651: deterministic plugin-recorded reason this approval reached the user. */
+  escalation?: ApprovalEscalation;
+  /** AGT-651: plain-language summary generated asynchronously by the check model. */
+  summary?: ApprovalSummary;
+  /** AGT-651: lifecycle of the async summary generation. */
+  summaryState?: "pending" | "ready" | "failed";
+}
+
+const BAN_RISK_TEXT: Record<ApprovalBanKind, string> = {
+  people: "a message to a person or a payment",
+  publish: "a publication",
+  destroy: "deleting the user's data",
+};
+
+/**
+ * AGT-651 (D-273): English plugin fallback text explaining the factual escalation
+ * cause when the model summary is pending or failed. Pure: shared with the UI.
+ */
+export function deterministicEscalationLine(
+  escalation?: ApprovalEscalation,
+  providerReason?: string,
+): string {
+  const note = escalation?.note?.trim();
+  const bans = escalation?.bans?.length
+    ? escalation.bans.map((b) => BAN_RISK_TEXT[b]).join(", ")
+    : "";
+  switch (escalation?.code) {
+    case "too_long":
+      return "Command exceeds the automatic review limit (over 6,000 characters), so your approval is required.";
+    case "ban":
+      if (note) return `Requires your approval: ${clipWords(oneLine(note), 240)}.`;
+      if (bans) return `Flagged by safety rules (${bans}) — only you can approve this.`;
+      return "Flagged by safety rules — only you can approve this.";
+    case "agent_passed":
+      return "The agent passed this approval to you to decide.";
+    case "unreadable":
+      return "The plugin could not safely parse the full command, so your approval is required.";
+    case "decide_failed":
+      return "The agent could not resolve this approval automatically, so your approval is required.";
+    case "provider_gate":
+    case undefined: {
+      const r = providerReason?.trim();
+      if (r) return `Provider requires approval: ${clipWords(oneLine(r), 240)}`;
+      return escalation?.code === "provider_gate"
+        ? "The provider paused execution and requires your approval."
+        : "";
+    }
+  }
 }
 
 /** Code points, never half a surrogate pair. */
