@@ -330,7 +330,10 @@ import { testPlan } from "./test-area.ts";
 // (lib/languageCheck.test.ts, lib/routineCaseSteps.test.ts); a result in another script is published as it is.
 // AGT-645 (review): +2: an older build's retry answered with nothing, a held report published once
 // (lib/routineCaseSteps.test.ts).
-const TEST_CEILING = 2516;
+// AGT-647 (Part 1): +4: carries() across 12 anonymized 22–28% duplicate shapes + meta-reply/ack
+// counter-examples (lib/wakeDup.test.ts), multi-card wake settlement + late full-card English
+// prompt (lib/wakeCompact.test.ts), and folded files/vis preservation (lib/chatOneAnswer.test.ts).
+const TEST_CEILING = 2520;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

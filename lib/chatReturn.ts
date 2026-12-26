@@ -16,7 +16,7 @@ import { peerFold, withoutLate } from "./peerLine.ts";
 import { sourceText } from "./reportSources.ts";
 import { splitResultDetails } from "./turns.ts";
 import type { AgentEntry, ExchangeItem, PublicEntry } from "./types.ts";
-import { substantiveReply } from "./wakeDup.ts";
+import { carries } from "./wakeDup.ts";
 
 /**
  * What the front desk is told on the return of its own request, next to «one
@@ -137,14 +137,14 @@ export function markCarried(
     // not stand for a result (AGT-574: a request has several answers now).
     const report = (
       found.find((r) => holds(r.entry, e.text)) ??
-      found.find((r) => r.at > i && substantiveReply(r.entry.text, e.text))
+      found.find((r) => r.at > i && carries(r.entry.text, { text: e.text }))
     )?.entry;
     // A request whose record is gone has no root: the reply right after it.
     const reply = report ?? (root ? plain : any);
     let shown: PublicEntry["returnShown"];
     if (reply && (report || reply.reportRoot) && holds(reply, e.text))
       shown = { as: "hidden", by: reply.id };
-    else if (reply && (report || substantiveReply(reply.text, e.text)))
+    else if (reply && (report || carries(reply.text, { text: e.text })))
       shown = { as: "line", by: reply.id };
     // A short reply does not stand for the result: it stays a message.
     else if (!reply && !userAfter && !found.some((r) => r.at > i)) shown = { as: "reading" };

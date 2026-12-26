@@ -1,5 +1,11 @@
 import type { ReactNode } from "react";
-import { answerFiles, answerSources, type Part, visibleParts } from "../lib/oneAnswer.ts";
+import {
+  answerFiles,
+  answerSources,
+  answerVis,
+  type Part,
+  visibleParts,
+} from "../lib/oneAnswer.ts";
 import type { TaskEntry } from "../lib/types.ts";
 import { AnswerLink } from "./ReplyChain.tsx";
 
@@ -8,6 +14,7 @@ export function Answer({
   labels,
   body,
   files,
+  vis,
   open,
   actions,
   pending,
@@ -16,6 +23,7 @@ export function Answer({
   labels: { workers: string; original: string };
   body: (part: Part) => ReactNode;
   files: (part: TaskEntry) => ReactNode;
+  vis?: (id: string) => ReactNode;
   open: (part: TaskEntry) => void;
   actions: (part: Part) => ReactNode;
   pending: { ref: string; title: string; state: string }[];
@@ -43,6 +51,7 @@ export function Answer({
       {answerFiles(parts).map((p) => (
         <div key={p.id}>{files(p)}</div>
       ))}
+      {vis ? answerVis(parts, shown).map((id) => <div key={id}>{vis(id)}</div>) : null}
       {pending.map((t) => (
         <div key={t.ref} className="text-muted-foreground">
           {t.title} · {t.state}

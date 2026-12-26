@@ -260,3 +260,81 @@ test("AGT-556: a pending card the task moved past shows in full at once, with no
   await c.rt.taskEntry("s", v, "stopped", `${v.ref}:1:stopped`);
   expect(c.card()?.compact).toBe("pending");
 });
+
+test("AGT-647: multi-card wake and mismatched about settle each pending card independently via carries", async () => {
+  const a = await setup();
+  const t1 = a.task({ ref: "t_one001", title: "Invoice batch" });
+  const t2 = {
+    ...t1,
+    ref: "t_two002",
+    title: "Payment check",
+    threadId: "thr_t_two002",
+  } as Task;
+  a.rt.store.require("s").tasks.tasks = [t1, t2];
+
+  // Both cards are pending in the same wake turn.
+  await a.result(t1, `Invoices total 48 500 EUR due 28.12.\n\n${"Details. ".repeat(30)}`);
+  // Simulate second card already pending before wake turn completes.
+  const e2 = await a.rt.store.append("s", {
+    kind: "task",
+    task: t2.ref,
+    thread: t2.threadId,
+    event: "result",
+    title: t2.title,
+    model: "test",
+    audience: "user",
+    text: `Payment 1404 USDT confirmed on 25.12.\n\n${"Details. ".repeat(30)}`,
+    compact: "pending",
+    eventKey: `${t2.ref}:1:result`,
+  });
+  t2.resultCard = { entryId: e2!.id, revision: 1, compact: "pending" };
+  // Record both cards on turnActs (as beginTurn does when both are pending at wake start).
+  const acts = a.rt.turnActs.get("s")!;
+  acts.cards = [
+    { taskRef: t1.ref, revision: 1, entryId: t1.resultCard!.entryId },
+    { taskRef: t2.ref, revision: 1, entryId: t2.resultCard!.entryId },
+  ];
+
+  // Reply carries t1's facts (22% length, about !== t2.ref) and does NOT carry t2's facts.
+  await a.deskTurn("w1", "Invoices total 48 500 EUR, due 28.12.");
+  const cards = a.rt.store
+    .view("s")
+    .filter((e): e is TaskEntry => e.kind === "task" && e.event === "result");
+  expect(cards.find((e) => e.task === t1.ref)?.compact).toBe("on");
+  expect(cards.find((e) => e.task === t2.ref)?.compact).toBeNull();
+  expect(a.metrics).toContainEqual(
+    expect.objectContaining({
+      kind: "wake-reply",
+      compacted: true,
+      carries: true,
+      anchors: expect.any(Number),
+      covered: expect.any(Number),
+    }),
+  );
+  expect(a.metrics).toContainEqual(
+    expect.objectContaining({
+      kind: "wake-reply",
+      compacted: false,
+      carries: false,
+    }),
+  );
+  // turnActs is cleared after turn completion.
+  expect(a.rt.turnActs.has("s")).toBe(false);
+});
+
+test("AGT-647: already-full card never compacts retroactively and late wake gets English prompt line", async () => {
+  const a = await setup({ busy: true });
+  const t = a.task();
+  await a.result(t, `Totals.\n\n${TABLE}`);
+  expect(a.card()?.compact).toBeNull();
+  expect(t.resultCard?.compact).toBe("full");
+  a.setBusy(false);
+  await a.rt.drainOutbox("s");
+  expect(a.sends.at(-1)).toContain(
+    "The worker's full report is already shown to the user. Reply only if you have something new to add or a question to ask; otherwise reply [[silent]].",
+  );
+  // Even a fact-carrying reply with a question never compacts an already-full card.
+  await a.deskTurn("w1", "Item A is 1 351,75. Should we archive the March ledger?");
+  expect(a.card()?.compact).toBeNull();
+  expect(t.resultCard?.compact).toBe("full");
+});

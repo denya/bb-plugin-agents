@@ -176,7 +176,7 @@ import {
   useTasks,
 } from "./shared.ts";
 import { useDocumentVisible, useNow } from "./useNow.ts";
-import { inlineTasks, plainText, RichText } from "./Vis.tsx";
+import { inlineTasks, plainText, RichText, VisFrame } from "./Vis.tsx";
 import { watchRead } from "./watchRead.ts";
 
 /** Opens an entry's star in the Starred part of the Agent panel. */
@@ -3779,6 +3779,7 @@ export function AgentChat({
                 ) : null}
               </>
             )}
+            vis={(id) => <VisFrame slug={slug} id={id} />}
             open={(p) => open(p.task, p.title, p.thread)}
             actions={(p) => (
               <div className="flex flex-wrap gap-3">
@@ -4059,43 +4060,60 @@ export function AgentChat({
           onReply={() => replyTo(e)}
           header={{ title: "Front desk", tone: "desk", ts: e.ts }}
           footer={
-            e.ownerProposal ? (
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                {e.ownerProposal.files.map((file, index) => (
-                  <a
-                    className="text-brand underline"
-                    href={`/api/v1/plugins/agents/http/owner-proposal-file?slug=${encodeURIComponent(slug)}&entry=${encodeURIComponent(e.id)}&index=${index}`}
-                    key={file.source}
-                    download={file.name}
-                  >
-                    {file.name}
-                  </a>
+            e.carriedFiles?.length || e.carriedVis?.length || e.ownerProposal ? (
+              <>
+                {e.carriedFiles?.length ? (
+                  <FilesLine
+                    slug={slug}
+                    entryId={e.id}
+                    files={e.carriedFiles}
+                    onMore={onOpenFiles}
+                  />
+                ) : null}
+                {e.carriedVis?.map((id) => (
+                  <VisFrame key={id} slug={slug} id={id} />
                 ))}
-                {e.ownerProposalReview === "revoked" ? (
-                  <span className="text-muted-foreground">Proposal revoked</span>
-                ) : (
-                  <>
-                    {e.ownerProposalReview === "reviewed" ? (
-                      <span className="text-muted-foreground">Reviewed</span>
-                    ) : null}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        void act(() =>
-                          rpc.call("chat.ownerProposalReview", {
-                            slug,
-                            entryId: e.id,
-                            revoke: e.ownerProposalReview === "reviewed",
-                          }),
-                        )
-                      }
-                    >
-                      {e.ownerProposalReview === "reviewed" ? "Revoke proposal" : "Mark reviewed"}
-                    </Button>
-                  </>
-                )}
-              </div>
+                {e.ownerProposal ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                    {e.ownerProposal.files.map((file, index) => (
+                      <a
+                        className="text-brand underline"
+                        href={`/api/v1/plugins/agents/http/owner-proposal-file?slug=${encodeURIComponent(slug)}&entry=${encodeURIComponent(e.id)}&index=${index}`}
+                        key={file.source}
+                        download={file.name}
+                      >
+                        {file.name}
+                      </a>
+                    ))}
+                    {e.ownerProposalReview === "revoked" ? (
+                      <span className="text-muted-foreground">Proposal revoked</span>
+                    ) : (
+                      <>
+                        {e.ownerProposalReview === "reviewed" ? (
+                          <span className="text-muted-foreground">Reviewed</span>
+                        ) : null}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            void act(() =>
+                              rpc.call("chat.ownerProposalReview", {
+                                slug,
+                                entryId: e.id,
+                                revoke: e.ownerProposalReview === "reviewed",
+                              }),
+                            )
+                          }
+                        >
+                          {e.ownerProposalReview === "reviewed"
+                            ? "Revoke proposal"
+                            : "Mark reviewed"}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ) : null}
+              </>
             ) : null
           }
         />

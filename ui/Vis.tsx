@@ -22,7 +22,7 @@ function themeVars(): Record<string, string> {
   return out;
 }
 
-function VisFrame({ slug, id }: { slug: string; id: string }) {
+export function VisFrame({ slug, id }: { slug: string; id: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | null>(null);

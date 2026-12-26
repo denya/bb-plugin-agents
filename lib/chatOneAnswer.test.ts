@@ -6,6 +6,7 @@ import {
   answerLink,
   answerPage,
   answerSources,
+  answerVis,
   assignment,
   deskLink,
   markAnswers,
@@ -412,3 +413,47 @@ for (const [state, row] of [
     const order = page([ask, result, between, summary]).map((e) => e.id);
     expect(order.slice(-2)).toEqual([between.id, summary.id]);
   });
+
+test("AGT-647: folded card files and vis stay visible under standalone reply and AnswerMessage", () => {
+  const file1 = { url: "https://example.com/report.pdf", label: "Report" };
+  const file2 = { url: "https://example.com/sheet.xlsx", label: "Sheet" };
+  const link = { root, revision: 1 };
+  // Standalone carrying reply (compact: "on" separated by a card or standalone wake).
+  const folded: TaskEntry = {
+    ...a,
+    id: "c_000010",
+    compact: "on",
+    text: `Invoices 48 500 EUR due 28.12.\n\n${"Details. ".repeat(20)}`,
+    files: [file1, file2],
+    vis: ["v_chart1", "v_shared"],
+  };
+  const standaloneReply = say(11, "Invoices total 48 500 EUR, due 28.12.", {
+    about: folded.task,
+    vis: ["v_shared"],
+  });
+  const marked = markAnswers([folded, standaloneReply]);
+  const carrier = marked[1] as AgentEntry;
+  expect(carrier.carriedFiles).toEqual([file1, file2]);
+  expect(carrier.carriedVis).toEqual(["v_chart1"]);
+  // Stored entries are never mutated.
+  expect(standaloneReply.carriedFiles).toBeUndefined();
+  expect(standaloneReply.carriedVis).toBeUndefined();
+
+  // AnswerMessage path: answerVis preserves vis from summarized TaskEntry, deduplicated.
+  const linkedTask: TaskEntry = {
+    ...a,
+    id: "c_000020",
+    answer: link,
+    text: `Quarterly summary: 15 420 EUR on 23.12.\n\n${"Details. ".repeat(20)}`,
+    files: [file1],
+    vis: ["v_a", "v_b"],
+  };
+  const linkedReply = say(21, "Summary: 15 420 EUR on 23.12.", {
+    answer: { root, source: linkedTask.id },
+    vis: ["v_b"],
+  });
+  const parts = page([linkedTask, linkedReply])[0]!.parts!;
+  expect(visibleParts(parts).map((p) => p.id)).toEqual([linkedReply.id]);
+  expect(answerFiles(parts).flatMap((p) => p.files ?? [])).toEqual([file1]);
+  expect(answerVis(parts)).toEqual(["v_a"]);
+});

@@ -288,7 +288,7 @@ import { notesLimitOf, OPEN_STATES, type Unread } from "./types.ts";
 import { rootMetric, rootOfExchange } from "./userRoot.ts";
 import { verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
-import { repeatsCard, substantiveReply, tableRows, wakeRepeat } from "./wakeDup.ts";
+import { checkCarries, repeatsCard, tableRows, wakeRepeat } from "./wakeDup.ts";
 import {
   capsAllow,
   DENIAL_EVENT_TYPES,
@@ -745,7 +745,15 @@ export class Runtime {
    * agents_* tool succeeded in it. A turn that answered the user's message
    * with [[silent]] and did nothing leaves a notice (principle 3).
    */
-  readonly turnActs = new Map<string, { entryId: string; acted: boolean; stepped?: boolean }>();
+  readonly turnActs = new Map<
+    string,
+    {
+      entryId: string;
+      acted: boolean;
+      stepped?: boolean;
+      cards?: Array<{ taskRef: string; revision: number; entryId: string }>;
+    }
+  >();
   /** Agents with a front-desk turn the plugin started and not yet settled. */
   readonly awaiting = new Map<string, number>();
   private readonly limitWakes = new LimitWakes();
@@ -1456,6 +1464,14 @@ export class Runtime {
     const waits = opts.wakeRef && this.store.task(slug, opts.wakeRef);
     const stuck = waits ? stuckWakeLine(waits) : null;
     if (stuck) extra.push(stuck);
+    if (
+      opts.wakeRef &&
+      (this.wakeCardLine(slug, opts.key) === "full" ||
+        (waits && waits.resultCard?.compact === "full"))
+    )
+      extra.push(
+        "The worker's full report is already shown to the user. Reply only if you have something new to add or a question to ask; otherwise reply [[silent]].",
+      );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
       const asks = record.tasks.tasks.filter(
@@ -2025,10 +2041,24 @@ export class Runtime {
 
   /** The entry (or wake) whose turn runs and its pick, persisted. */
   private async beginTurn(slug: string, id: string, pick: ModelPick | null): Promise<void> {
-    const fd = this.store.require(slug).agent.frontDesk;
+    const record = this.store.require(slug);
+    const fd = record.agent.frontDesk;
     fd.turnEntryId = id;
     fd.turnPick = pick;
-    this.turnActs.set(slug, { entryId: id, acted: false });
+    let cards: Array<{ taskRef: string; revision: number; entryId: string }> | undefined;
+    if (id.startsWith("wake:")) {
+      const ownRef = wakeRefOf(id);
+      const pending = record.tasks.tasks
+        .filter((t) => t.resultCard?.compact === "pending")
+        .map((t) => ({
+          taskRef: t.ref,
+          revision: t.resultCard!.revision,
+          entryId: t.resultCard!.entryId,
+        }))
+        .sort((a, b) => Number(b.taskRef === ownRef) - Number(a.taskRef === ownRef));
+      if (pending.length) cards = pending;
+    }
+    this.turnActs.set(slug, { entryId: id, acted: false, ...(cards ? { cards } : {}) });
     await this.store.saveAgent(slug);
   }
 
@@ -2100,6 +2130,7 @@ export class Runtime {
   }
 
   private async endTurn(slug: string): Promise<void> {
+    this.turnActs.delete(slug);
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.turnEntryId === null && fd.turnPick === null) return;
     fd.turnEntryId = null;
@@ -4061,8 +4092,9 @@ export class Runtime {
         // A wake's turn, not a message of the user's: there is nothing of
         // theirs to retry. What the agent said is not published, so the
         // workers' questions the wake carried are shown as they are.
-        await this.settleResultCard(slug, mixedKey, "full");
+        await this.settleWakeCards(slug, mixedKey, "full", null);
         await this.afterWake(slug, mixedKey, null);
+        this.turnActs.delete(slug);
       } else if (who.mixed)
         await this.append(slug, {
           kind: "notice",
@@ -4079,8 +4111,9 @@ export class Runtime {
     }
     let said: string | null = null;
     const wakeKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-    // AGT-448: how this turn leaves a result card it woke on (null: untouched).
-    let card: "on" | "full" | null = o.status === "failed" ? null : "full";
+    // AGT-448 / AGT-647: how this turn leaves pending result cards it woke on (null: untouched).
+    let cardOutcomes: "full" | Map<string, "on" | "full"> | null =
+      o.status === "failed" ? null : "full";
     if (o.status === "completed") {
       const repeat = o.text.trim() === "[[silent]]" ? null : this.wakeRetells(slug, wakeKey, o);
       if (repeat) {
@@ -4270,10 +4303,10 @@ export class Runtime {
           said = withoutVis(text);
           // An answer to another agent folds to a peer row: the card keeps the content.
           // So does a reply the user does not see as a message (AGT-574).
-          card =
+          cardOutcomes =
             answers || target.audience !== "user"
               ? "full"
-              : this.wakeReplyCard(slug, wakeKey, about, said);
+              : this.wakeReplyCards(slug, wakeKey, said);
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, {
             kind: "answer",
@@ -4335,7 +4368,7 @@ export class Runtime {
       } else if (await this.deskFailover(slug, threadId, o, turnKey ?? null)) {
         return;
       } else {
-        card = "full";
+        cardOutcomes = "full";
         // AGT-122: a Retry that fails again shows a new line with its attempt,
         // not the same one (a retried turn may keep its id).
         const before = turnKey
@@ -4394,9 +4427,10 @@ export class Runtime {
     }
     // AGT-504 §4.3: the asker had its one turn on a worker's question.
     if (o.status !== "interrupted") this.questionTurnEnded(slug, turnKey ?? null);
-    if (turnKey?.startsWith("wake:") && card)
-      await this.settleResultCard(slug, turnKey, card, said);
+    if (turnKey?.startsWith("wake:") && cardOutcomes)
+      await this.settleWakeCards(slug, turnKey, cardOutcomes, said);
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
+    this.turnActs.delete(slug);
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
   }
@@ -4671,27 +4705,80 @@ export class Runtime {
     return { ...counts, chars: o.text.length };
   }
 
-  /** A published wake reply: the card folds to a line if the reply stands for it. */
-  private wakeReplyCard(
+  /** AGT-647: pending result cards tracked for this wake turn (its own plus any other pending card). */
+  private trackedWakeCards(
     slug: string,
     key: string | null | undefined,
-    about: string | null,
+  ): Array<{ taskRef: string; revision: number; entryId: string }> {
+    const out: Array<{ taskRef: string; revision: number; entryId: string }> = [];
+    const seen = new Set<string>();
+    const add = (c: { taskRef: string; revision: number; entryId: string }) => {
+      const k = `${c.taskRef}:${c.revision}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push(c);
+    };
+    const acts = this.turnActs.get(slug);
+    if (acts && acts.entryId === key && acts.cards) {
+      for (const c of acts.cards) add(c);
+    }
+    const own = this.wakeCard(slug, key);
+    if (own) add({ taskRef: own.task.ref, revision: own.card.revision, entryId: own.card.entryId });
+    return out;
+  }
+
+  /**
+   * AGT-647: evaluate every pending result card in this wake turn independently
+   * via checkCarries(said, card), without requiring about === at.task.ref.
+   */
+  private wakeReplyCards(
+    slug: string,
+    key: string | null | undefined,
     said: string,
-  ): "on" | "full" | null {
-    const at = this.wakeCard(slug, key);
-    if (!at) return "full";
-    const compacted =
-      at.card.compact === "pending" &&
-      about === at.task.ref &&
-      substantiveReply(said, at.entry.text ?? "");
-    const cardRows = new Set(tableRows(at.entry.text ?? "", true));
-    this.metric(slug, {
-      kind: "wake-reply",
-      compacted,
-      chars: said.length,
-      tableRowsFromCard: tableRows(said, false).filter((r) => cardRows.has(r)).length,
-    });
-    return compacted ? "on" : "full";
+  ): Map<string, "on" | "full"> {
+    const outcomes = new Map<string, "on" | "full">();
+    for (const c of this.trackedWakeCards(slug, key)) {
+      const task = this.store.task(slug, c.taskRef);
+      const card = task?.resultCard;
+      const entry = this.store.entry(slug, c.entryId);
+      if (!task || !card || card.revision !== c.revision || entry?.kind !== "task") continue;
+      const cardKey = `wake:${task.ref}:${card.revision}`;
+      const hardFull = entry.event === "failed" || entry.choice?.state === "open";
+      const fileRefs = entry.files?.map((f) =>
+        "url" in f ? `${f.label} ${f.url}` : `${f.label} ${f.target.path}`,
+      );
+      const check = checkCarries(said, { text: entry.text ?? "", files: fileRefs });
+      const compacted = !hardFull && card.compact === "pending" && check.carries;
+      const cardRows = new Set(tableRows(entry.text ?? "", true));
+      this.metric(slug, {
+        kind: "wake-reply",
+        compacted,
+        carries: check.carries,
+        anchors: check.anchors,
+        covered: check.covered,
+        chars: said.length,
+        tableRowsFromCard: tableRows(said, false).filter((r) => cardRows.has(r)).length,
+      });
+      outcomes.set(cardKey, compacted ? "on" : "full");
+    }
+    return outcomes;
+  }
+
+  /** AGT-647: settle every tracked pending card of a wake turn. */
+  private async settleWakeCards(
+    slug: string,
+    wakeKey: string,
+    outcomes: "full" | Map<string, "on" | "full">,
+    said: string | null,
+  ): Promise<void> {
+    const keys = new Set<string>([wakeKey]);
+    for (const c of this.trackedWakeCards(slug, wakeKey)) {
+      keys.add(`wake:${c.taskRef}:${c.revision}`);
+    }
+    for (const k of keys) {
+      const to = outcomes === "full" ? "full" : (outcomes.get(k) ?? "full");
+      await this.settleResultCard(slug, k, to, to === "on" ? said : null);
+    }
   }
 
   private async markResultCard(slug: string, task: Task, entryId: string): Promise<void> {

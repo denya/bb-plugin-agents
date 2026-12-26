@@ -197,6 +197,25 @@ test("acceptance 18: an old log has no marks; a reply stands for the return only
   const short = [...old.slice(0, 3), reply(4, "15:27", { text: "Done, see the draft above." })];
   expect(shown(short, 3, gone)).toBeUndefined();
   expect(plan(short, gone, Date.parse(at("16:00")))).toEqual([row(1), row(2), row(3), row(4)]);
+  // AGT-647: a compact 25% reply that carries the return's facts stands for it; a factless meta-reply does not.
+  const numberedRet = ret(3, "15:26", {
+    text: `Invoice 48 500 EUR due 28.12 for Northwind.\n\n${"Line details. ".repeat(40)}`,
+  });
+  const factSummary = reply(4, "15:27", {
+    audience: undefined,
+    text: "Northwind invoice is 48 500 EUR, due 28.12.",
+  });
+  expect(shown([you(1, "15:24"), ask(2, "15:24"), numberedRet, factSummary], 3, gone)).toEqual({
+    as: "line",
+    by: id(4),
+  });
+  const metaReply = reply(4, "15:27", {
+    audience: undefined,
+    text: "Forwarded to the thread for follow-up.",
+  });
+  expect(
+    shown([you(1, "15:24"), ask(2, "15:24"), numberedRet, metaReply], 3, gone),
+  ).toBeUndefined();
   // A step for the user is not a reply to the return.
   const step = [...old.slice(0, 3), reply(4, "15:27", { audience: "action" })];
   expect(plan(step, gone, Date.parse(at("16:00")))).toEqual([row(1), row(2), row(3), row(4)]);

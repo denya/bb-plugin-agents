@@ -1001,6 +1001,12 @@ export interface AgentEntry extends ChatBase {
   /** How the last of those cards ended; unset while one of them waits. */
   cardOutcome?: TaskEntry["cardOutcome"];
   cardSettledAt?: string;
+  /**
+   * AGT-647: files and visualizations carried over from folded TaskEntry cards
+   * that this reply stands for. Set on the page's copy only, never stored.
+   */
+  carriedFiles?: FileLinkRecord[];
+  carriedVis?: string[];
 }
 
 /** A replied message, kept on the reply so it shows and reaches the agent unchanged. */

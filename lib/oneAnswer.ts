@@ -2,8 +2,8 @@
 
 import { rowTiers } from "./chatTier.ts";
 import { peerFold } from "./peerLine.ts";
-import type { AgentEntry, PublicEntry, Task, TaskEntry } from "./types.ts";
-import { substantiveReply } from "./wakeDup.ts";
+import type { AgentEntry, FileLinkRecord, PublicEntry, Task, TaskEntry } from "./types.ts";
+import { carries } from "./wakeDup.ts";
 import { wakeRefOf } from "./wakeRef.ts";
 
 export interface AnswerLink {
@@ -165,9 +165,57 @@ function answerPart(e: PublicEntry): Part | null {
   return other ? null : e;
 }
 
+const fileRefs = (files: readonly FileLinkRecord[] | undefined): string[] | undefined =>
+  files?.map((f) => ("url" in f ? `${f.label} ${f.url}` : `${f.label} ${f.target.path}`));
+
+const fileKey = (f: FileLinkRecord): string =>
+  "url" in f
+    ? f.url
+    : JSON.stringify([
+        f.target.kind,
+        f.target.kind === "host"
+          ? f.target.hostId
+          : f.target.kind === "workspace"
+            ? f.target.environmentId
+            : f.target.threadId,
+        f.target.path,
+      ]);
+
 /** The agent's reply stands for the result it read: the result's text need not show again. */
 const stands = (reply: AgentEntry, result: TaskEntry): boolean =>
-  result.compact === "on" || substantiveReply(reply.text, result.text ?? "");
+  result.compact === "on" ||
+  carries(reply.text, { text: result.text ?? "", files: fileRefs(result.files) });
+
+const isUserReply = (e: PublicEntry): e is AgentEntry =>
+  e.kind === "agent" &&
+  (e.audience === "user" || !e.audience || !!e.ownNote) &&
+  !e.answers &&
+  !e.choice;
+
+/**
+ * AGT-647: find the standalone AgentEntry that carries a folded TaskEntry
+ * (compact === "on" or carriedBy) when not merged into the same AnswerMessage.
+ */
+function carrierOf(
+  entries: readonly PublicEntry[],
+  index: number,
+  task: TaskEntry,
+): AgentEntry | undefined {
+  if (task.carriedBy) {
+    const target = entries.find((e) => e.id === task.carriedBy);
+    return target?.kind === "agent" ? target : undefined;
+  }
+  if (task.compact !== "on") return undefined;
+  let fallback: AgentEntry | undefined;
+  for (let i = index + 1; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.kind === "user" && e.sender.kind === "user") break;
+    if (!isUserReply(e)) continue;
+    if (e.answer?.source === task.id || e.about === task.task) return e;
+    fallback ??= e;
+  }
+  return fallback;
+}
 
 // Keep the log, original ids, star targets and reply quotes intact. Collapse only
 // in the read model, before windowing. The first card owns the read cursor.
@@ -192,11 +240,66 @@ export function markAnswers(entries: readonly PublicEntry[], shown = entries) {
     if (together) inPlace.add(source.id);
     else carried.set(source.id, p.id);
   }
-  return entries.map((e) => {
+  const marked = entries.map((e) => {
     const answerAnchor = anchors.get(e.id);
     const carriedBy = inPlace.has(e.id) ? undefined : carried.get(e.id);
     if (!answerAnchor && !carriedBy) return e;
     return { ...e, ...(answerAnchor ? { answerAnchor } : {}), ...(carriedBy ? { carriedBy } : {}) };
+  });
+
+  // AGT-647: preserve files and vis from folded TaskEntry cards under their
+  // standalone carrying AgentEntry (read-model only, never stored).
+  const extraFiles = new Map<string, FileLinkRecord[]>();
+  const seenFiles = new Map<string, Set<string>>();
+  const extraVis = new Map<string, string[]>();
+  const seenVis = new Map<string, Set<string>>();
+  for (const [i, e] of marked.entries()) {
+    if (e.kind !== "task" || (!e.files?.length && !e.vis?.length)) continue;
+    if (e.compact !== "on" && !e.carriedBy) continue;
+    const carrier = carrierOf(marked, i, e);
+    if (!carrier) continue;
+    if (carrier.answerAnchor && carrier.answerAnchor === e.answerAnchor) continue;
+    if (e.files?.length) {
+      let seen = seenFiles.get(carrier.id);
+      if (!seen) {
+        seen = new Set<string>();
+        seenFiles.set(carrier.id, seen);
+      }
+      const list = extraFiles.get(carrier.id) ?? [];
+      for (const f of e.files) {
+        const key = fileKey(f);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push(f);
+      }
+      if (list.length) extraFiles.set(carrier.id, list);
+    }
+    if (e.vis?.length) {
+      let seen = seenVis.get(carrier.id);
+      if (!seen) {
+        seen = new Set<string>(carrier.vis ?? []);
+        seenVis.set(carrier.id, seen);
+      }
+      const list = extraVis.get(carrier.id) ?? [];
+      for (const id of e.vis) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        list.push(id);
+      }
+      if (list.length) extraVis.set(carrier.id, list);
+    }
+  }
+  if (!extraFiles.size && !extraVis.size) return marked;
+  return marked.map((e) => {
+    if (e.kind !== "agent") return e;
+    const carriedFiles = extraFiles.get(e.id);
+    const carriedVis = extraVis.get(e.id);
+    if (!carriedFiles && !carriedVis) return e;
+    return {
+      ...e,
+      ...(carriedFiles ? { carriedFiles } : {}),
+      ...(carriedVis ? { carriedVis } : {}),
+    };
   });
 }
 
@@ -239,18 +342,7 @@ export function answerFiles(parts: Part[]) {
   for (const p of [...parts].reverse()) {
     if (p.kind !== "task") continue;
     const files = p.files?.filter((f) => {
-      const key =
-        "url" in f
-          ? f.url
-          : JSON.stringify([
-              f.target.kind,
-              f.target.kind === "host"
-                ? f.target.hostId
-                : f.target.kind === "workspace"
-                  ? f.target.environmentId
-                  : f.target.threadId,
-              f.target.path,
-            ]);
+      const key = fileKey(f);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -258,6 +350,22 @@ export function answerFiles(parts: Part[]) {
     if (files?.length || p.event === "failed") out.push({ ...p, files });
   }
   return out.reverse();
+}
+
+/** AGT-647: visualizations from folded/summarized task parts not already shown in visible parts. */
+export function answerVis(parts: Part[], shown = visibleParts(parts)): string[] {
+  const visible = new Set<string>();
+  for (const p of shown) for (const id of p.vis ?? []) visible.add(id);
+  const out: string[] = [];
+  for (const p of parts) {
+    if (p.kind !== "task") continue;
+    for (const id of p.vis ?? []) {
+      if (visible.has(id)) continue;
+      visible.add(id);
+      out.push(id);
+    }
+  }
+  return out;
 }
 
 // Compare complete prose units only within an explicitly linked answer. Do not

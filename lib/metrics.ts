@@ -62,8 +62,16 @@ export type MetricEvent =
       numsCovered: number;
       chars: number;
     }
-  /** AGT-448: a published wake reply about a result card; copied table rows counted. */
-  | { kind: "wake-reply"; compacted: boolean; chars: number; tableRowsFromCard: number }
+  /** AGT-448 / AGT-647: a published wake reply about a result card; anchor coverage and copied table rows counted. */
+  | {
+      kind: "wake-reply";
+      compacted: boolean;
+      carries: boolean;
+      anchors: number;
+      covered: number;
+      chars: number;
+      tableRowsFromCard: number;
+    }
   | {
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
