@@ -1092,6 +1092,7 @@ export function withExchangeMeta(
     selfSlug: string;
     ownExchanges: readonly ExchangeItem[];
     peerExchanges: (slug: string) => readonly ExchangeItem[] | undefined;
+    peerName?: (slug: string) => string | undefined;
     tasks: readonly Task[];
   },
 ): PublicEntry[] {
@@ -1109,20 +1110,28 @@ export function withExchangeMeta(
   };
   const taskByRef = new Map(ctx.tasks.map((t) => [t.ref, t]));
   const answered = answeredAsks(entries);
-  const lastAskByPeer = new Map<string, string>();
+  const lastAskByPeer = new Map<string, { id: string; slug: string }>();
+  const lastAskByPeerName = new Map<string, { id: string; slug: string }>();
   let lastDay = "";
 
   return entries.map((e) => {
     const day = e.ts.slice(0, 10);
-    if (lastDay && day !== lastDay) lastAskByPeer.clear();
+    if (lastDay && day !== lastDay) {
+      lastAskByPeer.clear();
+      lastAskByPeerName.clear();
+    }
     lastDay = day;
 
     if (e.kind === "user" && e.sender.kind === "user") {
       lastAskByPeer.clear();
+      lastAskByPeerName.clear();
       return e;
     }
     if (e.kind === "user" && e.sender.kind === "agent" && !e.sender.returnOf) {
-      lastAskByPeer.set(e.sender.slug, e.sender.exchange.id);
+      const askInfo = { id: e.sender.exchange.id, slug: e.sender.slug };
+      lastAskByPeer.set(e.sender.slug, askInfo);
+      const name = ctx.peerName?.(e.sender.slug);
+      if (name) lastAskByPeerName.set(name, askInfo);
     }
 
     let linkedExchange: string | undefined;
@@ -1135,20 +1144,36 @@ export function withExchangeMeta(
     } else if (e.kind === "user" && e.sender.kind === "agent") {
       exchangeId = e.sender.exchange.id;
       asker = e.sender.exchange.asker;
-    } else if (e.kind === "notice" && e.eventKey?.endsWith(":returned")) {
-      exchangeId = e.eventKey.slice(0, -":returned".length);
-      asker = ctx.selfSlug;
+    } else if (e.kind === "notice" && e.eventKey) {
+      if (e.eventKey.endsWith(":returned")) {
+        exchangeId = e.eventKey.slice(0, -":returned".length);
+        asker = ctx.selfSlug;
+      } else {
+        const silentRead = /^([^:\s]+):answer(?::|$)/.exec(e.eventKey);
+        if (silentRead?.[1] && /read «.*» and did not reply\.?$/.test(e.text)) {
+          exchangeId = silentRead[1];
+          asker = ctx.selfSlug;
+        }
+      }
     } else if (e.kind === "task") {
-      const task = taskByRef.get(e.task);
-      const ex = e.exchange ?? (e.returnedTo ? task?.exchange?.id : undefined);
-      if (ex) {
-        if (!e.exchange) linkedExchange = ex;
-        exchangeId = ex;
-        asker = task?.exchange?.asker;
+      if (e.exchange) {
+        exchangeId = e.exchange;
+        asker = taskByRef.get(e.task)?.exchange?.asker;
+      } else if (e.returnedTo) {
+        // AGT-647 r1: never use task.exchange.id for historical TaskEntry without
+        // stored `exchange`, because tasks are reused across requests. Match only
+        // the latest preceding incoming ask from the same peer in this segment.
+        const matched = lastAskByPeer.get(e.returnedTo) ?? lastAskByPeerName.get(e.returnedTo);
+        if (matched) {
+          linkedExchange = matched.id;
+          exchangeId = matched.id;
+          asker = matched.slug;
+        }
       }
     } else if (e.kind === "agent") {
       const peer = e.answers ?? answered.get(e.id);
-      const ex = e.exchange ?? (peer ? lastAskByPeer.get(peer) : undefined);
+      const matched = peer ? lastAskByPeer.get(peer) : undefined;
+      const ex = e.exchange ?? matched?.id;
       if (ex) {
         if (!e.exchange) linkedExchange = ex;
         exchangeId = ex;
@@ -1209,6 +1234,7 @@ export function chatList(
       selfSlug: input.slug,
       ownExchanges: items,
       peerExchanges: (slug) => rt.store.get(slug)?.exchanges.items,
+      peerName: (slug) => rt.store.get(slug)?.agent.name,
       tasks: record.tasks.tasks,
     },
   );

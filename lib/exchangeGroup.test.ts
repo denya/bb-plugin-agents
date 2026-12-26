@@ -273,6 +273,67 @@ test("AGT-647: incoming asks link replies via withExchangeMeta and historical un
     askedBy: "peer",
     status: "done",
   });
+
+  // AGT-647 r1 (Finding 1): reused task must NOT pull older historical TaskEntry into a later peer's exchange.
+  const askAlpha = incomingAsk(20, "13:30", "x_alpha", "alpha", "Check invoice.");
+  const oldTaskRes: TaskEntry = {
+    id: id(21),
+    ts: at("13:34"),
+    kind: "task",
+    task: "t_reused",
+    thread: "thr_reused",
+    event: "result",
+    title: "Check invoice",
+    model: "",
+    audience: "internal",
+    returnedTo: "Alpha Desk",
+    text: "Invoice checked.",
+  };
+  const askBeta = incomingAsk(22, "14:54", "x_beta", "beta", "Check schedule.");
+  const reusedTasks = [
+    { ref: "t_reused", exchange: { id: "x_beta", asker: "beta" } },
+  ] as unknown as Task[];
+  const enrichedReused = withExchangeMeta([askAlpha, oldTaskRes, askBeta], {
+    selfSlug: "finance",
+    ownExchanges: [],
+    peerExchanges: () => [],
+    peerName: (s) => (s === "alpha" ? "Alpha Desk" : s === "beta" ? "Beta Desk" : s),
+    tasks: reusedTasks,
+  });
+  const reusedParts = plan(enrichedReused);
+  const reusedBlocks = (reusedParts[0] as { kind: "exchanges"; blocks: ExchangeBlockData[] })
+    .blocks;
+  expect(reusedBlocks.map((b) => [b.exchangeId, b.entryIds])).toEqual([
+    ["x_alpha", [id(20), id(21)]],
+    ["x_beta", [id(22)]],
+  ]);
+
+  // AGT-647 r1 (Finding 4): "read ... and did not reply." joins exchange as "read" -> done;
+  // pruned outgoing ask without exchangeMeta shows done (time only), never eternal Waiting.
+  const silentAsk = relayOut(30, "10:00", "x_silent", "pr", "FYI update.");
+  const silentNotice: PublicEntry = {
+    id: id(31),
+    ts: at("10:01"),
+    kind: "notice",
+    level: "info",
+    text: "«PR» read «FYI update.» and did not reply.",
+    eventKey: "x_silent:answer",
+  };
+  const prunedAsk = relayOut(32, "10:05", "x_pruned", "pr", "Old pruned ask.");
+  const silentParts = plan([silentAsk, silentNotice, prunedAsk]);
+  const silentBlocks = (silentParts[0] as { kind: "exchanges"; blocks: ExchangeBlockData[] })
+    .blocks;
+  expect(silentBlocks[0]).toMatchObject({
+    exchangeId: "x_silent",
+    status: "done",
+    summary: "Read, no reply",
+    entryIds: [id(30), id(31)],
+  });
+  expect(silentBlocks[0]?.steps.map((s) => s.kind)).toEqual(["ask", "read"]);
+  expect(silentBlocks[1]).toMatchObject({
+    exchangeId: "x_pruned",
+    status: "done",
+  });
 });
 
 test("AGT-647: user-message and day barriers create continuation segments and answered-below status", () => {

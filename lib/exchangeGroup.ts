@@ -27,6 +27,7 @@ export type ExchangeStatus =
 export type ExchangeStepKind =
   | "ask"
   | "receipt"
+  | "read"
   | "answer"
   | "result"
   | "question"
@@ -91,13 +92,22 @@ export function isPinnedExchange(status: ExchangeStatus): boolean {
 const isInternalTask = (e: TaskEntry): boolean =>
   e.audience === "internal" || !!e.returnedTo || e.askedBy === "agent";
 
+const SILENT_READ_RE = /read «.*» and did not reply\.?$/;
+
+function isSilentReadNotice(e: PublicEntry): string | null {
+  if (e.kind !== "notice" || !e.eventKey) return null;
+  const m = /^([^:\s]+):answer(?::|$)/.exec(e.eventKey);
+  return m?.[1] && SILENT_READ_RE.test(e.text) ? m[1] : null;
+}
+
 /** The exchange id an eligible activity entry belongs to, or null. */
 export function exchangeIdOf(e: PublicEntry): string | null {
   if (e.kind === "relay") return e.exchange || null;
   if (e.kind === "user" && e.sender.kind === "agent") return e.sender.exchange.id || null;
-  if (e.kind === "notice" && e.eventKey?.endsWith(":returned")) {
-    const id = e.eventKey.slice(0, -":returned".length);
-    return id || null;
+  if (e.kind === "notice" && e.eventKey) {
+    if (e.eventKey.endsWith(":returned")) return e.eventKey.slice(0, -":returned".length) || null;
+    const readEx = isSilentReadNotice(e);
+    if (readEx) return readEx;
   }
   if (e.kind === "agent" && e.exchange) return e.exchange;
   if (e.kind === "task" && e.exchange && isInternalTask(e)) return e.exchange;
@@ -126,6 +136,7 @@ function stepTitleOf(e: PublicEntry): string | null {
 }
 
 function stepSummaryOf(e: PublicEntry): string {
+  if (isSilentReadNotice(e)) return "Read, no reply";
   const cr = cardResult(e);
   if (cr) {
     const verdict =
@@ -160,6 +171,7 @@ function stepFailed(e: PublicEntry): boolean {
 
 function rawStepKind(e: PublicEntry): ExchangeStepKind {
   if (isRequestReturn(e)) return "returned";
+  if (isSilentReadNotice(e)) return "read";
   if (endedReturn(e)) return "ended";
   if (cardResult(e)) return "verdict";
   if (e.kind === "relay") {
@@ -246,9 +258,6 @@ function buildSegment(
 
   const hasFailedStep = steps.some((s) => s.failed);
   const lastStep = steps.at(-1);
-  const hasFinalResponse = steps.some(
-    (s) => s.kind === "answer" || s.kind === "result" || s.kind === "verdict" || s.kind === "ended",
-  );
   const isQuestion =
     lastStep?.kind === "question" &&
     !(
@@ -274,10 +283,11 @@ function buildSegment(
     status = "question";
   } else if (meta?.state === "accepted") {
     status = "working";
-  } else if (meta?.state === "resolved" || (!meta && (hasFinalResponse || askedBy === "peer"))) {
-    status = "done";
-  } else {
+  } else if (meta?.state === "sent") {
     status = "waiting";
+  } else {
+    // Resolved, or historical/pruned record with no live exchangeMeta: show time only, never eternal Waiting.
+    status = "done";
   }
 
   const summary = pickSummary(steps, status, waitsFor);
@@ -327,7 +337,8 @@ function pickSummary(
           s.kind === "result" ||
           s.kind === "answer" ||
           s.kind === "verdict" ||
-          s.kind === "question",
+          s.kind === "question" ||
+          s.kind === "read",
       )?.summary ||
     steps.at(-1)?.summary ||
     ""
@@ -407,6 +418,7 @@ export function planFeed(items: readonly FeedInputItem[]): PlannedFeedPart[] {
               s.kind === "answer" ||
               s.kind === "result" ||
               s.kind === "verdict" ||
+              s.kind === "read" ||
               s.kind === "ended",
           );
           if (

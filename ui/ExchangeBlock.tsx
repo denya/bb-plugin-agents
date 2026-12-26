@@ -43,8 +43,11 @@ const EXCHANGE_CSS = `
 .xb-hint{opacity:0;color:var(--foreground);pointer-events:none}
 .xb-chev{grid-area:chev;width:14px;height:14px;transition:transform .16s}
 .xb-item[data-open="1"] .xb-chev{transform:rotate(90deg)}
-@media(hover:hover){.xb-head:hover .xb-hint{opacity:1}.xb-head:hover .xb-hint+.xb-when{opacity:0}}
-.xb-head:focus-visible .xb-hint{opacity:1}.xb-head:focus-visible .xb-hint+.xb-when{opacity:0}
+@container(min-width:28.001rem){
+  @media(hover:hover){.xb-head:hover .xb-hint{opacity:1}.xb-head:hover .xb-hint+.xb-when{opacity:0}}
+  .xb-head:focus-visible .xb-hint{opacity:1}
+  .xb-head:focus-visible .xb-hint+.xb-when{opacity:0}
+}
 .xb-item[data-s=waiting] .xb-state,.xb-item[data-s=working] .xb-state,.xb-item[data-s=question] .xb-state{color:var(--timeline-accent,var(--brand))}
 .xb-item[data-s=failed] .xb-state{color:var(--destructive-text,var(--destructive))}
 .xb-state{font-weight:500}
@@ -59,7 +62,7 @@ const EXCHANGE_CSS = `
 .xb-link svg{position:relative;width:12px;height:12px}
 .xb-item[data-s=failed] .xb-link{color:var(--destructive-text,var(--destructive))}
 .xb-item[data-s=question] .xb-link{color:var(--timeline-accent,var(--brand))}
-@container(max-width:32rem){
+@container(max-width:28rem){
   .xb-head{min-height:52px;padding:7px 10px 7px 8px;row-gap:2px;grid-template-columns:auto minmax(0,1fr) auto 14px;grid-template-areas:"wire name meta chev" "wire sum sum chev"}
   .xb-hint{display:none}
   .xb-item[data-s=question] .xb-ago,.xb-item[data-s=unsent] .xb-ago,.xb-item[data-s=dropped] .xb-ago,.xb-item[data-s=answered-below] .xb-ago{display:none}
@@ -72,8 +75,8 @@ const EXCHANGE_CSS = `
 .xb-step-h span{white-space:nowrap}
 .xb-step-h time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
 .xb-step-t{margin-top:2px;font-size:13px;line-height:20px;color:var(--foreground);overflow-wrap:anywhere}
-.xb-step[data-k=ask] .xb-step-t{color:var(--muted-foreground)}
-.xb-step-t.xb-clamp-ask{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.xb-step[data-k=ask] .xb-step-t,.xb-step[data-k=ask] .xb-step-t [data-agents-text]{color:var(--muted-foreground)}
+.xb-step-t.xb-clamp-ask{max-height:60px;overflow:hidden;mask-image:linear-gradient(to bottom,#000 68%,transparent)}
 .xb-step-t.xb-clamp-ans{max-height:320px;overflow:hidden;mask-image:linear-gradient(to bottom,#000 82%,transparent)}
 .xb-step-all{display:inline-flex;align-items:center;padding:2px 0;color:var(--muted-foreground)}
 .xb-step-all:hover,.xb-open:hover{color:var(--foreground);text-decoration:underline}
@@ -82,6 +85,7 @@ const EXCHANGE_CSS = `
 .xb-footer{display:flex;flex-wrap:wrap;gap:12px;margin-left:28px;align-items:center}
 .xb-open{display:inline-flex;align-items:center;gap:2px;padding:0;min-height:24px;color:var(--muted-foreground)}
 .xb-more{display:grid;grid-template-columns:auto minmax(0,1fr) auto 14px;gap:8px;align-items:center;width:100%;min-height:36px;padding:0 10px 0 8px}
+.xb-more .xb-chev{grid-area:auto}
 .xb-more:hover{background:var(--state-hover)}
 .xb-more>span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .xb-faces{display:flex;align-items:center}
@@ -202,13 +206,33 @@ function ExchangeStepRow({
 
   const isAsk = step.kind === "ask";
   const isReceipt = step.kind === "receipt";
+  const isSilentRead = step.kind === "read";
 
   useEffect(() => {
-    if (isReceipt || expanded) return;
+    if (isReceipt || isSilentRead || expanded) return;
     const el = textRef.current;
     if (!el) return;
-    setOverflows(el.scrollHeight > el.clientHeight + 2);
-  }, [expanded, isReceipt]);
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 2);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [expanded, isReceipt, isSilentRead]);
+
+  if (isSilentRead) {
+    return (
+      <div className="xb-step" data-k="read" data-entry={step.entry.id}>
+        <div className="xb-dot" aria-hidden="true" />
+        <div className="min-w-0">
+          <div className="xb-step-h">
+            <strong>Read, no reply</strong>
+            <time>{fmtTime(step.ts)}</time>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (isReceipt) {
     const hasText = !!step.summary;
