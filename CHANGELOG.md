@@ -13,6 +13,15 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.11.4 — 2026-12-26
+
+- **Inter-agent exchanges in one compact block.** A request to another agent and its reply now stay together in a single quiet row with avatars and a status wire (single-line on desktop, two-line on phones), expanding in place into chronological steps without duplicate headers or disappearing into «Activity · N».
+- **Fewer duplicate worker and front-desk replies.** Concise front-desk summaries that carry the key facts now fold the worker's or routine's report automatically while keeping its files and visualizations visible under the reply; bare acknowledgements and factless notes leave the full report open.
+- **Chronological chat and reply chains.** Answers stay in the order they arrived with reply links back to the question, and front-desk threads link directly to their agent's chat.
+- **Overview work list, all threads, and all saved items.** The overview now shows running, waiting, and failed work across agents with Retry and Close actions, plus cross-agent lists of all threads and all saved items.
+- **Steadier routines, probes, and recovery.** Routines can send directly into approved threads with per-message outcome tracking; concurrent starts share quota reads; unread front-desk turns and provider errors recover cleanly; plugin reloads prevent older copies from overwriting newer state.
+- **Full per-turn token accounting.** Front-desk, worker, and independent-check turns now record complete token usage across providers once per turn.
+
 ## 0.11.3 — 2026-12-20
 
 - **Scheduled routines run with fewer interruptions.** An agent's own scheduled routines can now have routine technical steps approved automatically by the agent's front desk. External probes (Telegram, WhatsApp, email), cross-agent requests, and anything involving messages to people, money, publishing private data, or destructive deletes still wait for your approval.
