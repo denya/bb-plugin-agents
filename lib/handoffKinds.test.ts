@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { assignmentBlock, handoffKind, ownHeading } from "./assignment.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { userSourceOfTurn } from "./delegate.ts";
-import { ask } from "./exchange.ts";
+import { ask, drainReturns, returnFor, turnReadOutside } from "./exchange.ts";
 import { userTurn } from "./fakes.ts";
 import {
   ANSWER_FROM_FACTS,
@@ -28,7 +28,7 @@ import type { MetricEvent } from "./metrics.ts";
 import { peerSummary } from "./peerLine.ts";
 import { fence, WORKER_RULES } from "./seed.ts";
 import { startTask, tellTask } from "./tasks.ts";
-import type { Task } from "./types.ts";
+import type { Task, UserEntry } from "./types.ts";
 import { rootMetric } from "./userRoot.ts";
 import { boundWorkerBrief, verifyWorkHandoffs } from "./workBrief.ts";
 
@@ -527,4 +527,158 @@ test("no word in any text of a hand-off changes its blocks, headings or fields (
       expect(got).toContain("§");
       expect(got).toBe(expected);
     }
+});
+
+/** Every incoming agent message to `target` stays held in its outbox (busy desk). */
+function holdIncoming(w: Awaited<ReturnType<typeof handoffWorld>>, target?: string) {
+  const send = w.rt.chatSend;
+  w.rt.chatSend = (async (slug: string, input: Parameters<typeof send>[1]) => {
+    const entry = await send(slug, input);
+    if (!target || slug === target)
+      Object.assign(w.store.entry(slug, entry.id) as object, { held: true, delivery: "queued" });
+    return entry;
+  }) as typeof send;
+}
+
+test("a result notice never replaces a held incoming request on the same card (AGT-646)", async () => {
+  const w = await handoffWorld();
+  const { rt, store } = w;
+  await userTurn(store, A, "Check the draft on EX-1.");
+  await ask(rt, A, { agent: B, card: CARD, request: "Check the draft." });
+  const x1 = store.require(A).exchanges.items[0];
+  expect(x1).toBeDefined();
+  receive(w);
+  const bWork = await startTask(rt, B, { ...work, title: "Draft check" });
+  const bTask = store.task(B, bWork.ref) as Task;
+  bTask.state = "done";
+
+  // A is busy; B independently sends A a request on the same card carrying the user's instruction.
+  holdIncoming(w, A);
+  await userTurn(store, B, "Keep the receipts private.");
+  await ask(rt, B, { agent: A, card: CARD, request: "File the receipts." });
+  const heldReq = store
+    .view(A)
+    .filter((e): e is UserEntry => e.kind === "user" && e.sender.kind === "agent");
+  expect(heldReq).toHaveLength(1);
+  expect(heldReq[0]?.text).toContain("Keep the receipts private.");
+
+  // B returns an urgent blocked result for A's original request.
+  await store.run(B, () =>
+    returnFor(rt, B, {
+      kind: "result",
+      task: bTask,
+      text: "VERDICT: blocked\n1. [critical] a.ts:1 — blocker",
+    }),
+  );
+  await drainReturns(rt);
+
+  const inA = store
+    .view(A)
+    .filter((e): e is UserEntry => e.kind === "user" && e.sender.kind === "agent");
+  expect(inA).toHaveLength(2);
+  // B's held incoming request is untouched.
+  expect(inA[0]?.text).toContain("File the receipts.");
+  expect(inA[0]?.text).toContain("Keep the receipts private.");
+  expect(inA[0]?.text).not.toContain("BLOCKED");
+  // The urgent blocked result arrived as its own notice.
+  expect(inA[1]?.text).toContain("BLOCKED");
+  expect(inA[1]?.sender.kind === "agent" && inA[1].sender.returnOf?.kind).toBe("result");
+  expect(inA[1]?.sender.kind === "agent" && inA[1].sender.exchange?.id).toBe(x1?.id as string);
+
+  // Even after B's exchange record is pruned, A's worker gets the user's instruction.
+  store.require(B).exchanges.items = [];
+  store.require(A).agent.frontDesk.turnEntryId = inA[0]?.id ?? null;
+  const aWork = await startTask(rt, A, { ...work, title: "Receipts" });
+  const brief = store.task(A, aWork.ref)?.brief ?? "";
+  expect(brief).toContain("Keep the receipts private.");
+  expect(brief).toContain("File the receipts.");
+  expect(brief).not.toContain("a.ts:1 — blocker");
+});
+
+test("result notices on one card stay scoped to their exchange and carry full sender metadata (AGT-646)", async () => {
+  const w = await handoffWorld();
+  const { rt, store } = w;
+  await userTurn(store, A, "First check on EX-1.");
+  await ask(rt, A, { agent: B, card: CARD, request: "Check part 1." });
+  const x1 = store.require(A).exchanges.items[0];
+  const e1 = receive(w);
+  await userTurn(store, A, "Second check on EX-1.");
+  await ask(rt, A, { agent: B, card: CARD, request: "Check part 2." });
+  const x2 = store.require(A).exchanges.items[1];
+  const e2 = receive(w);
+  expect(x1?.id).toBeDefined();
+  expect(x2?.id).toBeDefined();
+  expect(x1?.id).not.toBe(x2?.id);
+
+  // A is busy; incoming result notices are held.
+  holdIncoming(w, A);
+  store.require(B).agent.frontDesk.turnEntryId = e1.id;
+  const w1 = store.task(B, (await startTask(rt, B, { ...work, title: "Work 1" })).ref) as Task;
+  w1.state = "done";
+  store.require(B).agent.frontDesk.turnEntryId = e2.id;
+  const w2 = store.task(
+    B,
+    (await startTask(rt, B, { ...work, title: "Work 2", separate: true, why: "second" })).ref,
+  ) as Task;
+  w2.startTainted = true;
+  w2.state = "done";
+
+  // First work returns a clean info result; second work (tainted) returns a blocked result.
+  await store.run(B, () =>
+    returnFor(rt, B, { kind: "result", task: w1, text: "VERDICT: info\nOk." }),
+  );
+  await drainReturns(rt);
+  await store.run(B, () =>
+    returnFor(rt, B, {
+      kind: "result",
+      task: w2,
+      text: "VERDICT: blocked\n1. [critical] b.ts:2 — leak",
+    }),
+  );
+  await drainReturns(rt);
+
+  const notices = () =>
+    store
+      .view(A)
+      .filter(
+        (e): e is UserEntry =>
+          e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf,
+      );
+  expect(notices()).toHaveLength(2);
+  const [n1, n2] = notices();
+  expect(n1?.sender.kind === "agent" && n1.sender.exchange?.id).toBe(x1?.id as string);
+  expect(n1?.sender.kind === "agent" && n1.sender.exchange?.tainted).toBeUndefined();
+  expect(n1?.sender.kind === "agent" && n1.sender.ping).toContain(`:${x1?.id}:note`);
+  expect(n2?.text).toContain("BLOCKED");
+  expect(n2?.sender.kind === "agent" && n2.sender.exchange?.id).toBe(x2?.id as string);
+  expect(n2?.sender.kind === "agent" && n2.sender.exchange?.tainted).toBe(true);
+  expect(n2?.sender.kind === "agent" && n2.sender.ping).toContain(`:${x2?.id}:urgent`);
+  store.require(A).agent.frontDesk.turnEntryId = n2?.id ?? null;
+  expect(turnReadOutside(rt, A)).toBe(true);
+
+  // Within the same exchange x1, an urgent tainted result replaces the held clean note and
+  // carries the incoming result's full sender metadata (including tainted and returnOf.title).
+  store.require(B).agent.frontDesk.turnEntryId = e1.id;
+  const w1b = store.task(
+    B,
+    (await startTask(rt, B, { ...work, title: "Work 1b", separate: true, why: "recheck" })).ref,
+  ) as Task;
+  w1b.startTainted = true;
+  w1b.state = "done";
+  await store.run(B, () =>
+    returnFor(rt, B, {
+      kind: "result",
+      task: w1b,
+      text: "VERDICT: blocked\n1. [critical] c.ts:3 — same exchange",
+    }),
+  );
+  await drainReturns(rt);
+  expect(notices()).toHaveLength(2);
+  const replaced = notices().find(
+    (e) => e.sender.kind === "agent" && e.sender.exchange?.id === x1?.id,
+  );
+  expect(replaced?.text).toContain("same exchange");
+  expect(replaced?.sender.kind === "agent" && replaced.sender.exchange?.tainted).toBe(true);
+  expect(replaced?.sender.kind === "agent" && replaced.sender.ping).toContain(`:${x1?.id}:urgent`);
+  expect(replaced?.sender.kind === "agent" && replaced.sender.returnOf?.title).toBe("Work 1b");
 });

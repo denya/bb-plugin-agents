@@ -341,7 +341,9 @@ import { testPlan } from "./test-area.ts";
 // failure/closed-card/truncated-file handling, stale pending reconcile, outage fallback,
 // and direct-owner CardAsk (routine + toDesk->toUser) explanation flow
 // (lib/approvalExplain.test.ts).
-const TEST_CEILING = 2537;
+// AGT-646: +2: result notices kept apart from held requests and scoped to their exchange with
+// full sender metadata (lib/handoffKinds.test.ts).
+const TEST_CEILING = 2539;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

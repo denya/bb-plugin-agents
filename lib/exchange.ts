@@ -1004,16 +1004,17 @@ export function cardOfTask(rt: Runtime, owner: string, task: Task): string | und
 export const cardPingKey = (from: string, to: string, card: string) => `card:${from}>${to}#${card}`;
 
 /**
- * AGT-333 §5: a result ping's key carries its class, `:urgent` (blocked, changes,
- * question) or `:note`; an unread note never swallows an urgent ping.
+ * AGT-333 §5: a result ping's key carries its exchange and class, `:urgent` (blocked, changes,
+ * question) or `:note`; an unread note never swallows an urgent ping, and separate exchanges
+ * (or incoming requests) on the same card never share a key.
  */
 export function resultPingKey(r: PendingReturn): string | null {
   if (!r.card || r.failed) return null;
   const cls = r.verdict && urgentVerdict(r.verdict) ? "urgent" : "note";
-  return `${cardPingKey(r.from, r.asker, r.card)}:${cls}`;
+  return `${cardPingKey(r.from, r.asker, r.card)}:${r.exchange}:${cls}`;
 }
 
-/** A result ping key without its class (`card:a>b#AGT-1`). */
+/** A result ping key without its class (`card:a>b#AGT-1:x_1`). */
 export const pingBase = (key: string) => key.replace(/:(urgent|note)$/, "");
 
 function shownFields(
@@ -2155,7 +2156,8 @@ async function mergeCardAsk(
             text: pointer,
           });
         if (running.length) return true;
-        const held = unreadPingEntry(rt, item.to, key);
+        // Two open requests on one card share the key: only this one's own message is rewritten.
+        const held = unreadPingEntry(rt, item.to, key, item.id);
         if (!held?.held) return false;
         await rt.store.patch(item.to, held.id, { text: pointer, sender: send.sender });
         return true;
@@ -2704,23 +2706,40 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     ))
   )
     return;
-  // AGT-295 §3.2: one unread ping per card; a later result only adds its comment.
-  // AGT-333 §5: an urgent ping replaces an unread one still held in the plugin's
-  // outbox (note or older urgent); one already in BB's queue stays and the urgent
-  // ping goes next to it, so a blocker is never merged away.
+  // AGT-295 §3.2: one unread result ping per exchange on a card; a later result only adds its
+  // comment. AGT-333 §5 / AGT-646: an urgent result ping replaces an unread result ping of the
+  // same exchange still held in the plugin's outbox (carrying the incoming result's full sender
+  // metadata), never an incoming request or another exchange's notice.
   const ping = resultPingKey(r);
+  const sender: UserEntry["sender"] = {
+    kind: "agent",
+    slug: r.from,
+    exchange: {
+      id: r.exchange,
+      asker: r.asker,
+      depth: decided.depth,
+      chain: decided.chain,
+      ...(r.origin ? { origin: r.origin } : {}),
+      ...(r.tainted ? { tainted: true } : {}),
+    },
+    ...(ping ? { ping } : {}),
+    returnOf: {
+      kind: r.kind === "result" ? "result" : "answer",
+      title: r.title,
+      ...(r.ended ? { ended: r.ended } : {}),
+    },
+  };
   if (ping) {
     const base = pingBase(ping);
     const old =
-      unreadPingEntry(rt, r.asker, `${base}:urgent`) ??
-      unreadPingEntry(rt, r.asker, `${base}:note`) ??
-      unreadPingEntry(rt, r.asker, base);
+      unreadPingEntry(rt, r.asker, `${base}:urgent`, r.exchange) ??
+      unreadPingEntry(rt, r.asker, `${base}:note`, r.exchange);
     if (!ping.endsWith(":urgent") && old) return;
-    if (old?.held) {
+    if (old?.held && old.sender.kind === "agent" && old.sender.returnOf) {
       await rt.store.run(r.asker, () =>
         rt.store.patch(r.asker, old.id, {
           text: decided.deskText,
-          sender: { ...old.sender, ping },
+          sender,
         }),
       );
       return;
@@ -2733,24 +2752,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     text: decided.deskText,
     attachments: [],
     replyTo: null,
-    sender: {
-      kind: "agent",
-      slug: r.from,
-      exchange: {
-        id: r.exchange,
-        asker: r.asker,
-        depth: decided.depth,
-        chain: decided.chain,
-        ...(r.origin ? { origin: r.origin } : {}),
-        ...(r.tainted ? { tainted: true } : {}),
-      },
-      ...(ping ? { ping } : {}),
-      returnOf: {
-        kind: r.kind === "result" ? "result" : "answer",
-        title: r.title,
-        ...(r.ended ? { ended: r.ended } : {}),
-      },
-    },
+    sender,
   });
 }
 
@@ -2759,8 +2761,13 @@ export function unreadPing(rt: Runtime, slug: string, key: string): boolean {
   return unreadPingEntry(rt, slug, key) !== null;
 }
 
-/** The newest unread message with this ping key, or null. */
-export function unreadPingEntry(rt: Runtime, slug: string, key: string): UserEntry | null {
+/** The newest unread message with this ping key (of this exchange, if named), or null. */
+export function unreadPingEntry(
+  rt: Runtime,
+  slug: string,
+  key: string,
+  exchange?: string,
+): UserEntry | null {
   const hits = rt.store
     .view(slug)
     .filter(
@@ -2768,6 +2775,7 @@ export function unreadPingEntry(rt: Runtime, slug: string, key: string): UserEnt
         e.kind === "user" &&
         e.sender.kind === "agent" &&
         e.sender.ping === key &&
+        (!exchange || e.sender.exchange?.id === exchange) &&
         (e.held === true ||
           e.delivery === "pending" ||
           e.delivery === "queued" ||

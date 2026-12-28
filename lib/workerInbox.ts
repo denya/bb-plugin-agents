@@ -24,9 +24,7 @@ export function holdLine(task: Task, line: InboxLine): void {
   const held = task.inbox ?? [];
   if (line.key.endsWith(":note") && held.some((l) => l.key === `${base}:urgent`)) return;
   const kept = held.filter(
-    (l) =>
-      l.key !== line.key &&
-      !(line.key.endsWith(":urgent") && (l.key === `${base}:note` || l.key === base)),
+    (l) => l.key !== line.key && !(line.key.endsWith(":urgent") && l.key === `${base}:note`),
   );
   kept.push(line);
   task.inbox = kept;
