@@ -348,3 +348,158 @@ test("defaultApprovalExplainer: returns null on outage/noModel without throwing"
   });
   expect(out).toBeNull();
 });
+
+test("CardAsk direct-owner routine approval: posts pending immediately, patches task entry to ready in chat language, and reconciles stale pending", async () => {
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
+    storageLocation: async () => ({ storageRootPath: "/nowhere" }),
+    send: async () => ({ delivery: "sent", messageSequence: 1 }),
+    interactions: { list: async () => [], resolve: async () => ({}) },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+  });
+  await userTurn(rt.store, "s", "Проверь, пожалуйста, статусы по ARM-легализациям");
+
+  let release: (() => void) | null = null;
+  const captured: ExplainPromptInput[] = [];
+  rt.approvalExplainer = async (_rt, input) => {
+    captured.push(input);
+    await new Promise<void>((r) => {
+      release = r;
+    });
+    return {
+      what: "Обновляет карточки клиентов в Notion через Python-скрипт.",
+      why: "Скрипт обращается к внешнему API Notion и меняет записи.",
+    };
+  };
+
+  // Routine task owned directly by agent "s" (fd === owner, like ARM legalization).
+  const task = {
+    ref: "t_arm651",
+    revision: 1,
+    title: "ARM legalization · будни",
+    kind: "scratch",
+    state: "running",
+    threadId: "thr_arm651",
+    environmentId: "env_x",
+    eventCursor: 0,
+    wake: false,
+    pick: null,
+    brief: "b",
+    model: "m",
+    modelLabel: "M",
+    provider: "antigravity-plus",
+    reasoning: null,
+    authorised: [],
+    needsYou: null,
+    result: null,
+    createdAt: new Date().toISOString(),
+    routine: { id: "rt_arm1", name: "ARM legalization", runId: "rr_arm1" },
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks.push(task);
+  await rt.store.saveTasks("s");
+  rt.roles.set("thr_arm651", { slug: "s", role: "worker", ref: task.ref });
+
+  const cmd = "python3 - <<'EOF'\nimport notion_edit as ne\nne.update_card('123')\nEOF";
+  rt.onInteractionPending(
+    { id: "thr_arm651" } as never,
+    makeCard(cmd, "pint_arm651", "Run python script") as never,
+  );
+  await rt.store.run("s", async () => undefined);
+
+  // Immediately posted to task entry with summaryState: "pending".
+  const entryId = task.needsYou?.entryId as string;
+  expect(entryId).toBeTruthy();
+  const pendingEntry = rt.store.entry("s", entryId);
+  expect(pendingEntry?.kind === "task" ? pendingEntry.approvalDetail?.summaryState : null).toBe(
+    "pending",
+  );
+  expect(task.needsYou?.approval?.summaryState).toBe("pending");
+
+  // Release explainer and verify both task.needsYou.approval and chat entry patch to ready.
+  await waitFor(() => release !== null);
+  release!();
+  await waitFor(() => task.needsYou?.approval?.summaryState === "ready");
+
+  expect(captured[0]?.targetLanguage).toBe("Russian");
+  const readyEntry = rt.store.entry("s", entryId);
+  expect(readyEntry?.kind === "task" ? readyEntry.approvalDetail?.summaryState : null).toBe(
+    "ready",
+  );
+  expect(readyEntry?.kind === "task" ? readyEntry.approvalDetail?.summary?.what : null).toContain(
+    "Notion",
+  );
+
+  // Simulate reload with stale pending (> 30 s old) -> reconcilePendingSummaries marks it failed.
+  task.needsYou!.approval = { ...task.needsYou!.approval!, summaryState: "pending" };
+  task.needsYou!.since = new Date(Date.now() - EXPLAIN_STALE_MS - 5_000).toISOString();
+  await rt.store.saveTasks("s");
+  await rt.store.run("s", () => reconcilePendingSummaries(rt, "s"));
+  expect(task.needsYou?.approval?.summaryState).toBe("failed");
+  const failedEntry = rt.store.entry("s", entryId);
+  expect(failedEntry?.kind === "task" ? failedEntry.approvalDetail?.summaryState : null).toBe(
+    "failed",
+  );
+});
+
+test("CardAsk escalated from own front desk (toDesk -> toUser on ban): attaches explanation and patches entry", async () => {
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
+    storageLocation: async () => ({ storageRootPath: "/nowhere" }),
+    send: async () => ({ delivery: "sent", messageSequence: 1 }),
+    interactions: { list: async () => [], resolve: async () => ({}) },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+  });
+  rt.approvalExplainer = async () => ({
+    what: "Deletes files in ~/Documents/clients.",
+    why: "Safety rules require your approval before deleting user data.",
+  });
+
+  // Own task (no exchange, not routine) -> goes to own front desk (toDesk) first.
+  const task = {
+    ref: "t_own651",
+    revision: 1,
+    title: "Own cleanup task",
+    kind: "scratch",
+    state: "running",
+    threadId: "thr_own651",
+    environmentId: "env_x",
+    eventCursor: 0,
+    wake: false,
+    pick: null,
+    brief: "b",
+    model: "m",
+    modelLabel: "M",
+    provider: "claude-code",
+    reasoning: null,
+    authorised: [],
+    needsYou: null,
+    result: null,
+    createdAt: new Date().toISOString(),
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks.push(task);
+  await rt.store.saveTasks("s");
+  rt.roles.set("thr_own651", { slug: "s", role: "worker", ref: task.ref });
+
+  rt.onInteractionPending(
+    { id: "thr_own651" } as never,
+    makeCard("rm -rf ~/Documents/clients", "pint_own651") as never,
+  );
+  await rt.store.run("s", async () => undefined);
+  const qId = task.needsYou?.questionId as string;
+  expect(qId).toBeTruthy();
+
+  // Front desk tries to allow -> refused by cardBans ("destroy") -> toFrontDesk -> toUser!
+  await answerQuestion(rt, "s", { id: qId, decision: "allow", answer: "ok" });
+  await waitFor(() => task.needsYou?.approval?.summaryState === "ready");
+
+  const entryId = task.needsYou?.entryId as string;
+  const entry = rt.store.entry("s", entryId);
+  expect(entry?.kind === "task" ? entry.approvalDetail?.summaryState : null).toBe("ready");
+  expect(entry?.kind === "task" ? entry.approvalDetail?.escalation?.code : null).toBe("ban");
+  expect(entry?.kind === "task" ? entry.approvalDetail?.escalation?.bans : null).toEqual([
+    "destroy",
+  ]);
+  expect(entry?.kind === "task" ? entry.approvalDetail?.summary?.what : null).toContain(
+    "~/Documents/clients",
+  );
+});

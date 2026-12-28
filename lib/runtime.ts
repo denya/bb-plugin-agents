@@ -17,8 +17,10 @@ import {
   type ApprovalExplainer,
   defaultApprovalExplainer,
   reconcilePendingSummaries,
+  scheduleTaskApprovalExplain,
 } from "./approvalExplain.ts";
 import {
+  type ApprovalDetail,
   type ApprovalEscalation,
   approvalSummary,
   CARD_AGENT_MAX,
@@ -4972,6 +4974,7 @@ export class Runtime {
       link?: { threadId: string; title: string };
       askedBy?: "agent";
       cardId?: string;
+      approvalDetail?: ApprovalDetail;
       askedOf?: string;
       compact?: "pending";
     } = {},
@@ -5042,6 +5045,7 @@ export class Runtime {
       ...(extra.link ? { link: extra.link } : {}),
       ...(extra.askedBy ? { askedBy: extra.askedBy } : {}),
       ...(extra.cardId ? { cardId: extra.cardId } : {}),
+      ...(extra.approvalDetail ? { approvalDetail: extra.approvalDetail } : {}),
       ...(extra.askedOf ? { askedOf: extra.askedOf } : {}),
       ...(extra.compact ? { compact: extra.compact } : {}),
       ...(event === "result" || event === "review" || event === "failed"
@@ -8875,11 +8879,24 @@ export class Runtime {
       // card at a front desk shows the full command (a long one: its head here,
       // the rest in a private handoff file the card loads).
       const approval = await this.approvalOf(info.slug, task, interaction);
+      // AGT-651: a direct-owner approval (agent's own task or routine where fd === owner)
+      // renders as CardAsk in this chat; post immediately with summaryState: "pending"
+      // and patch the plain-language explanation asynchronously outside the store lock.
+      const directToUser =
+        kind === "approval" &&
+        !toAgent &&
+        !toDesk &&
+        !(origin?.kind !== "plugin" && frontDeskOf(this, info.slug, task) !== info.slug);
+      const approvalDetail =
+        directToUser && approval.approval
+          ? { ...approval.approval, summaryState: "pending" as const }
+          : approval.approval;
       awaitCard(task, {
         type,
         // A routed card carries its full subject: the asker and the check decide on it.
         text: askedOf ? cardDetail(interaction) : text,
-        ...approval,
+        ...(approvalDetail ? { approval: approvalDetail } : {}),
+        ...(approval.approvalFile ? { approvalFile: approval.approvalFile } : {}),
         interactionId: interaction.id,
         since: nowIso(),
         ...(askedOf ? { questionId: newQuestionId() } : {}),
@@ -8901,11 +8918,18 @@ export class Runtime {
           text: ask,
           needsType: type,
           cardId: interaction.id,
+          ...(directToUser && approvalDetail ? { approvalDetail } : {}),
           ...(task.route ? { link: { threadId: thread.id, title: task.title } } : {}),
           ...(toAgent ? { askedOf: this.store.get(toAgent)?.agent.name ?? toAgent } : {}),
         },
       );
       if (entry && task.needsYou) task.needsYou.entryId = entry.id;
+      if (directToUser && approvalDetail && entry) {
+        const entryId = entry.id;
+        this.timers.after(0, () =>
+          scheduleTaskApprovalExplain(this, info.slug, task.ref, interaction.id, entryId),
+        );
+      }
       // An earlier card of the same task that is over gets its outcome.
       await this.settleCards(info.slug);
       this.signal(info.slug, "task");

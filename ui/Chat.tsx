@@ -144,7 +144,7 @@ import { shownResult } from "../lib/verdictLine.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { ChatRows, type RowAccess } from "./ChatRows.tsx";
-import { ChoiceCard } from "./ChoiceCard.tsx";
+import { ApprovalSummaryBlock, ChoiceCard } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { ExchangeGroup, type ResolvedExchangeBlock } from "./ExchangeBlock.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
@@ -2046,6 +2046,7 @@ function CardAsk({
   task,
   live,
   expanded,
+  labels,
   onToggle,
   onOpen,
 }: {
@@ -2053,6 +2054,7 @@ function CardAsk({
   task: TaskView | undefined;
   live: boolean;
   expanded: boolean;
+  labels: (typeof CHAT_LABELS)["choice"];
   onToggle: () => void;
   onOpen: () => void;
 }) {
@@ -2092,7 +2094,11 @@ function CardAsk({
       <div className="flex min-w-0 items-start gap-2">
         <Icon name="AlertCircle" className="mt-0.5 size-4 shrink-0 text-warning-text" />
         <div className="min-w-0 flex-1">
-          <p className="break-words text-sm text-foreground">{entry.text ?? entry.title}</p>
+          <p className="break-words text-sm text-foreground">
+            {entry.approvalDetail
+              ? labels.approval.asks(labels.approval.subject[entry.approvalDetail.subjectKind])
+              : (entry.text ?? entry.title)}
+          </p>
           <p
             className="break-words text-xs text-muted-foreground"
             title={
@@ -2113,6 +2119,11 @@ function CardAsk({
           ) : null}
         </span>
       </div>
+      {entry.approvalDetail ? (
+        <div className="mt-1.5 mr-1">
+          <ApprovalSummaryBlock detail={entry.approvalDetail} labels={labels} />
+        </div>
+      ) : null}
       {expanded && threadId ? (
         <div className="mt-1.5 mr-1 h-[min(420px,55vh)] overflow-hidden rounded-md border border-border bg-background">
           <ThreadChat threadId={threadId} variant="compact" />
@@ -4203,6 +4214,7 @@ export function AgentChat({
           task={task}
           live={waitsHere}
           expanded={waitsHere && (cardOpen[e.id] ?? e.id === newestLiveCard)}
+          labels={copy.choice}
           onToggle={() =>
             setCardOpen((m) => ({ ...m, [e.id]: !(m[e.id] ?? e.id === newestLiveCard) }))
           }

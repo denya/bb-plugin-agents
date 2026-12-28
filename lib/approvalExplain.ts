@@ -2,6 +2,9 @@
 // approval ChoiceCards. Pure core (sliceForExplain, explainPrompt, parseApprovalSummary)
 // plus a thin async runner that patches the card outside store locks.
 
+import { constants } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import {
   type ApprovalDetail,
   type ApprovalEscalation,
@@ -247,29 +250,151 @@ export function scheduleApprovalExplain(
 }
 
 /**
- * Reconcile hook (inside `slug`'s queue): marks any open choice stuck in
- * `summaryState: "pending"` for > 30 s with no in-flight explainer as `"failed"`
- * (handles plugin reloads cleanly).
+ * Reads a private handoff file safely (inside the plugin's handoff root, no symlink follow).
+ */
+async function readHandoffFile(rt: Runtime, file: string | undefined): Promise<string | null> {
+  if (!file) return null;
+  const root = `${resolve(rt.store.root)}-handoffs${sep}`;
+  const full = resolve(file);
+  if (!full.startsWith(root)) return null;
+  try {
+    return await readFile(full, {
+      encoding: "utf8",
+      flag: constants.O_RDONLY | constants.O_NOFOLLOW,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * AGT-651: runs the approval explainer asynchronously for a direct-owner CardAsk
+ * approval (an agent's own task or routine where fd === owner), outside store locks.
+ * Patches `task.needsYou.approval` and the task chat entry's `approvalDetail`.
+ */
+export function scheduleTaskApprovalExplain(
+  rt: Runtime,
+  slug: string,
+  taskRef: string,
+  interactionId: string,
+  entryId: string,
+): void {
+  const key = `task:${slug}:${interactionId}`;
+  if (rt.disposed || rt.explainingChoices.has(key)) return;
+  rt.explainingChoices.add(key);
+  void (async () => {
+    try {
+      const rec = rt.store.get(slug);
+      const initial = rec?.tasks.tasks.find((t) => t.ref === taskRef);
+      const q = initial?.needsYou;
+      if (
+        initial?.state !== "needs_you" ||
+        q?.type !== "approval" ||
+        q.interactionId !== interactionId ||
+        !q.approval
+      )
+        return;
+      const detail = q.approval;
+      let rawText = detail.command ?? detail.details ?? "";
+      let forcedPartial = false;
+      if (detail.truncated) {
+        const full = await readHandoffFile(rt, q.approvalFile);
+        if (full !== null) rawText = full;
+        else forcedPartial = true;
+      }
+      const sliced = sliceForExplain(rawText);
+      const input: ExplainPromptInput = {
+        subjectKind: detail.subjectKind,
+        body: sliced.text,
+        partial: sliced.partial || forcedPartial,
+        totalLines: detail.totalLines,
+        totalChars: detail.totalChars,
+        cwd: detail.cwd,
+        tool: detail.tool,
+        reason: detail.reason,
+        taskTitle: initial.title,
+        ownerName: rec?.agent.name ?? slug,
+        escalation: detail.escalation,
+        targetLanguage: rt.chatLanguage(slug),
+      };
+      const explainer = rt.approvalExplainer ?? defaultApprovalExplainer;
+      let summary: ApprovalSummary | null = null;
+      try {
+        summary = await explainer(rt, input);
+      } catch (err) {
+        rt.bb.log.warn(
+          `task approval summary failed (${taskRef}/${interactionId}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (rt.disposed) return;
+      await rt.store.run(slug, async () => {
+        if (rt.disposed) return;
+        const current = rt.store.task(slug, taskRef);
+        const curQ = current?.needsYou;
+        if (
+          current?.state !== "needs_you" ||
+          curQ?.type !== "approval" ||
+          curQ.interactionId !== interactionId ||
+          !curQ.approval
+        )
+          return;
+        curQ.approval = summary
+          ? { ...curQ.approval, summary, summaryState: "ready" }
+          : { ...curQ.approval, summaryState: "failed" };
+        await rt.store.saveTasks(slug);
+        await rt.store.patch(slug, entryId, { approvalDetail: curQ.approval });
+        rt.signal(slug, "chat");
+      });
+    } catch (err) {
+      rt.bb.log.warn(
+        `task approval summary patch failed (${taskRef}/${interactionId}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      rt.explainingChoices.delete(key);
+    }
+  })();
+}
+
+/**
+ * Reconcile hook (inside `slug`'s queue): marks any open choice or task CardAsk
+ * stuck in `summaryState: "pending"` for > 30 s with no in-flight explainer as
+ * `"failed"` (handles plugin reloads cleanly).
  */
 export async function reconcilePendingSummaries(
   rt: Runtime,
   slug: string,
   now = Date.now(),
 ): Promise<void> {
-  const ex = rt.store.get(slug)?.exchanges;
-  if (!ex?.choices?.length) return;
-  let changed = false;
-  for (const c of ex.choices) {
+  const rec = rt.store.get(slug);
+  if (!rec) return;
+  let choicesChanged = false;
+  for (const c of rec.exchanges.choices ?? []) {
     if (c.state !== "open" || c.detail?.summaryState !== "pending") continue;
     if (rt.explainingChoices.has(c.id)) continue;
     const at = Date.parse(c.at);
     if (!Number.isFinite(at) || now - at <= EXPLAIN_STALE_MS) continue;
     c.detail = { ...c.detail, summaryState: "failed" };
     await showView(rt, slug, c);
-    changed = true;
+    choicesChanged = true;
   }
-  if (changed) {
-    await rt.store.saveExchanges(slug);
-    rt.signal(slug, "chat");
+  let tasksChanged = false;
+  for (const t of rec.tasks.tasks) {
+    const q = t.needsYou;
+    if (
+      t.state !== "needs_you" ||
+      q?.type !== "approval" ||
+      !q.interactionId ||
+      q.approval?.summaryState !== "pending"
+    )
+      continue;
+    if (rt.explainingChoices.has(`task:${slug}:${q.interactionId}`)) continue;
+    const at = Date.parse(q.since ?? "");
+    if (!Number.isFinite(at) || now - at <= EXPLAIN_STALE_MS) continue;
+    q.approval = { ...q.approval, summaryState: "failed" };
+    if (q.entryId) await rt.store.patch(slug, q.entryId, { approvalDetail: q.approval });
+    tasksChanged = true;
   }
+  if (choicesChanged) await rt.store.saveExchanges(slug);
+  if (tasksChanged) await rt.store.saveTasks(slug);
+  if (choicesChanged || tasksChanged) rt.signal(slug, "chat");
 }

@@ -1056,6 +1056,8 @@ export interface TaskEntry extends ChatBase {
   askedBy?: "agent";
   /** A card in the worker's thread this line shows in the chat (B-078, lib/cardAsk.ts). */
   cardId?: string;
+  /** AGT-651: approval detail and async plain-language summary shown on CardAsk (never file paths). */
+  approvalDetail?: ApprovalDetail;
   /** How that card ended; unset while it waits. */
   cardOutcome?: "done" | "declined" | "cancelled" | "expired" | "closed" | "dismissed";
   /** AGT-636: when that was seen (ISO); missing on older lines. */

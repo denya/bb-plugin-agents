@@ -24,6 +24,7 @@ import { runText } from "./turnRun.ts";
 // store.run(y). The answer tool runs outside the queues and takes them one
 // after the other; routing up writes the owner's outbox inside the owner's queue.
 
+import { scheduleTaskApprovalExplain } from "./approvalExplain.ts";
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
 import { banLabel, cardBans, cardReadOnly, textBans } from "./bans.ts";
 import { answerBlockedTap, blockedTapOf } from "./blockedTap.ts";
@@ -187,8 +188,23 @@ async function toUser(rt: Runtime, owner: string, task: Task): Promise<void> {
   if (!q) return;
   delete q.askedOf;
   delete q.askedOfName;
+  const explainApproval = q.type === "approval" && !!q.interactionId && !!q.approval && !!q.entryId;
+  if (explainApproval && q.approval && !q.approval.summary && !q.approval.summaryState) {
+    q.approval = { ...q.approval, summaryState: "pending" };
+  }
   await rt.store.saveTasks(owner);
-  if (q.entryId) await rt.store.patch(owner, q.entryId, { askedOf: null });
+  if (q.entryId)
+    await rt.store.patch(owner, q.entryId, {
+      askedOf: null,
+      ...(explainApproval && q.approval ? { approvalDetail: q.approval } : {}),
+    });
+  if (explainApproval && q.approval?.summaryState === "pending" && q.interactionId && q.entryId) {
+    const interactionId = q.interactionId;
+    const entryId = q.entryId;
+    rt.timers.after(0, () =>
+      scheduleTaskApprovalExplain(rt, owner, task.ref, interactionId, entryId),
+    );
+  }
   // AGT-496: the worker's answer options become buttons on that card.
   await offerTaskChoice(rt, owner, task);
   rt.signal(owner, "task");

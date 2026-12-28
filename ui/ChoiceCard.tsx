@@ -80,6 +80,92 @@ async function loadFull(
 }
 
 /**
+ * AGT-651 (D-273): plain-language approval explanation block ("What it does" +
+ * "Why your approval is needed") plus independent plugin-controlled risk and
+ * partial-read warnings. Shared by ChoiceCard and CardAsk.
+ */
+export function ApprovalSummaryBlock({
+  detail,
+  labels,
+}: {
+  detail: ApprovalDetail;
+  labels: Labels;
+}) {
+  const body = detail.command ?? detail.details ?? "";
+  const lines = detail.totalLines ?? (body ? body.split("\n").length : 0);
+  const hasSummary = !!detail.summary;
+  const banRisks = detail.escalation?.bans?.length
+    ? detail.escalation.bans.map((b) => labels.bans[b]).join(", ")
+    : "";
+  const escalationLine = deterministicEscalationLine(detail.escalation, detail.reason);
+
+  if (hasSummary) {
+    return (
+      <div
+        className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-md border border-border/70 bg-muted/30 p-2.5 text-sm"
+        data-approval-summary="ready"
+      >
+        <div className="min-w-0 break-words">
+          <span className="font-medium text-muted-foreground">{labels.whatLabel}</span>{" "}
+          <span className="whitespace-pre-wrap text-foreground">{detail.summary?.what}</span>
+        </div>
+        <div className="min-w-0 break-words">
+          <span className="font-medium text-muted-foreground">{labels.whyLabel}</span>{" "}
+          <span className="whitespace-pre-wrap text-foreground">{detail.summary?.why}</span>
+        </div>
+        {banRisks ? (
+          <div
+            className="min-w-0 break-words text-xs font-medium text-warning-text"
+            data-approval-risk=""
+          >
+            {labels.detectedRisk(banRisks)}
+          </div>
+        ) : null}
+        {detail.summary?.partial ? (
+          <div
+            className="min-w-0 break-words text-xs font-medium text-warning-text"
+            data-approval-partial=""
+          >
+            {labels.summaryPartial(groupNumber(lines))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+  if (detail.summaryState === "pending" || detail.summaryState === "failed" || banRisks) {
+    return (
+      <div
+        className="flex min-w-0 max-w-full flex-col gap-1"
+        data-approval-summary={detail.summaryState ?? "none"}
+      >
+        {detail.summaryState === "pending" ? (
+          <div className="min-w-0 break-words text-xs text-muted-foreground">
+            {labels.summarizing}
+          </div>
+        ) : detail.summaryState === "failed" ? (
+          <div className="min-w-0 break-words text-xs font-medium text-warning-text">
+            {labels.summaryFailed}
+          </div>
+        ) : null}
+        {escalationLine &&
+        (detail.summaryState === "pending" || detail.summaryState === "failed") ? (
+          <div className="min-w-0 break-words text-xs text-muted-foreground">{escalationLine}</div>
+        ) : null}
+        {banRisks ? (
+          <div
+            className="min-w-0 break-words text-xs font-medium text-warning-text"
+            data-approval-risk=""
+          >
+            {labels.detectedRisk(banRisks)}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+  return null;
+}
+
+/**
  * AGT-519 (D-109): what an approval card approves, before and after the tap.
  * The command is a plain text node in <pre><code>, never Markdown: backticks,
  * fences and blank lines show as they are. Wraps at phone width.
@@ -134,75 +220,12 @@ export function ApprovalDetailBlock({
     }
   };
   const hasSummary = !!detail.summary;
-  const banRisks = detail.escalation?.bans?.length
-    ? detail.escalation.bans.map((b) => labels.bans[b]).join(", ")
-    : "";
-  const escalationLine = deterministicEscalationLine(detail.escalation, detail.reason);
   const showRawBlock = !hasSummary || expanded;
   const showToggle = hasSummary ? !!body : !short;
   const tapTarget = "[@media(pointer:coarse)]:min-h-11";
   return (
     <div className="flex min-w-0 max-w-full flex-col gap-1.5" data-approval-detail="">
-      {hasSummary ? (
-        <div
-          className="flex min-w-0 max-w-full flex-col gap-1.5 rounded-md border border-border/70 bg-muted/30 p-2.5 text-sm"
-          data-approval-summary="ready"
-        >
-          <div className="min-w-0 break-words">
-            <span className="font-medium text-muted-foreground">{labels.whatLabel}</span>{" "}
-            <span className="whitespace-pre-wrap text-foreground">{detail.summary?.what}</span>
-          </div>
-          <div className="min-w-0 break-words">
-            <span className="font-medium text-muted-foreground">{labels.whyLabel}</span>{" "}
-            <span className="whitespace-pre-wrap text-foreground">{detail.summary?.why}</span>
-          </div>
-          {banRisks ? (
-            <div
-              className="min-w-0 break-words text-xs font-medium text-warning-text"
-              data-approval-risk=""
-            >
-              {labels.detectedRisk(banRisks)}
-            </div>
-          ) : null}
-          {detail.summary?.partial ? (
-            <div
-              className="min-w-0 break-words text-xs font-medium text-warning-text"
-              data-approval-partial=""
-            >
-              {labels.summaryPartial(groupNumber(lines))}
-            </div>
-          ) : null}
-        </div>
-      ) : detail.summaryState === "pending" || detail.summaryState === "failed" || banRisks ? (
-        <div
-          className="flex min-w-0 max-w-full flex-col gap-1"
-          data-approval-summary={detail.summaryState ?? "none"}
-        >
-          {detail.summaryState === "pending" ? (
-            <div className="min-w-0 break-words text-xs text-muted-foreground">
-              {labels.summarizing}
-            </div>
-          ) : detail.summaryState === "failed" ? (
-            <div className="min-w-0 break-words text-xs font-medium text-warning-text">
-              {labels.summaryFailed}
-            </div>
-          ) : null}
-          {escalationLine &&
-          (detail.summaryState === "pending" || detail.summaryState === "failed") ? (
-            <div className="min-w-0 break-words text-xs text-muted-foreground">
-              {escalationLine}
-            </div>
-          ) : null}
-          {banRisks ? (
-            <div
-              className="min-w-0 break-words text-xs font-medium text-warning-text"
-              data-approval-risk=""
-            >
-              {labels.detectedRisk(banRisks)}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      <ApprovalSummaryBlock detail={detail} labels={labels} />
       {showRawBlock || !body ? (
         <>
           {detail.tool ? (
