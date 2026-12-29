@@ -85,7 +85,7 @@ test("the user's own agent gives its worker the user's words, then the desk's te
     expect(top(task.brief)).toBe(`${blocks}\n\n${card(2 * i + 1)}\n\n${shown}\n`);
     task.state = "queued";
     await tellTask(rt, A, { ref: carded.ref, message: desk, mode: "queue" });
-    expect(task.lastInstruction).toBe(`${blocks}\n\n${card(2 * i + 2)}`);
+    expect(plain(task.lastInstruction ?? "")).toBe(`${blocks}\n\n${card(2 * i + 2)}\n\n${shown}`);
     for (const c of comments.slice(-2))
       expect(plain(c)).toBe(`REQUEST\n${blocks}\n\n${shown}\n\n${behalf}`);
   }

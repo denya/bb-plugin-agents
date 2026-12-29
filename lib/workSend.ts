@@ -7,8 +7,8 @@ import { syncSessionMode } from "./permission.ts";
 import { browserHolder, type Runtime } from "./runtime.ts";
 import { change, hasSends, look, markLine } from "./sendStore.ts";
 import { newRevision } from "./taskLife.ts";
-import { workerText } from "./threadMessage.ts";
 import type { Task } from "./types.ts";
+import { planStartInput } from "./workBrief.ts";
 
 export type WorkRef = { slug: string; ref: string };
 /** What the work was before the revision: what it goes back to when nothing began. */
@@ -68,7 +68,7 @@ export function openRevision(task: Task, text: string): WorkBefore {
     "lastTellEarlierHashes",
   ] as const)
     delete task[k];
-  if (task.lastInstruction && task.lastInstruction !== text)
+  if (task.lastInstruction)
     task.instructions = [...(task.instructions ?? []), task.lastInstruction];
   task.lastInstruction = text;
   task.lastInstructionAt = new Date().toISOString();
@@ -88,18 +88,38 @@ export function closeUnbegun(task: Task, was: WorkBefore | undefined, now = Date
 }
 
 /** What the worker reads: the text, the language of the result and the mark of the delivery. */
-export const revisionInput = (rt: Runtime, task: Task, text: string, mark: string, shown: string) =>
-  workerText(
+export const planRevisionInput = (
+  rt: Runtime,
+  task: Task,
+  text: string,
+  mark: string,
+  shown: string,
+  /** The plugin's own line before the text; it stays in the message. */
+  lead = "",
+) =>
+  planStartInput(
     rt,
-    `${text}${task.language ? `\n\nResult language: ${task.language}` : ""}\n\n${mark}`,
-    shown,
+    task.projectId ?? rt.personalProjectId ?? "proj_personal",
+    [
+      ...(lead ? [{ kind: "technical" as const, text: lead }] : []),
+      { kind: "desk", text, ...(lead ? { join: "\n" as const } : {}) },
+      ...(task.language
+        ? [{ kind: "technical" as const, text: `Result language: ${task.language}` }]
+        : []),
+      { kind: "technical", text: mark },
+    ],
+    { shown, shownFrom: [], supplied: [] },
   );
 
 /** One message into the work's thread, on the work's own model. */
 export const sendToWorkThread = (
   rt: Runtime,
   task: Pick<Task, "model" | "reasoning">,
-  m: { threadId: string; sender?: string | null; input: ReturnType<typeof workerText> },
+  m: {
+    threadId: string;
+    sender?: string | null;
+    input: Awaited<ReturnType<typeof planStartInput>>["input"];
+  },
 ) =>
   rt.sdk.threads.send({
     threadId: m.threadId,

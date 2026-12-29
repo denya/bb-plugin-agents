@@ -502,12 +502,12 @@ export async function appendEarlierWork(
 }
 
 export async function appendEarlierWorkParts(
-  rt: Runtime,
-  slug: string,
-  ref: string,
+  _rt: Runtime,
+  _slug: string,
+  _ref: string,
   textParts: readonly BriefPart[],
   earlier: { text: string; parts?: readonly BriefPart[] },
-  hostId: string | null,
+  _hostId: string | null,
   staticBackground = "",
 ): Promise<{ text: string; parts: BriefPart[] }> {
   const text = renderBriefParts(textParts);
@@ -517,26 +517,7 @@ export async function appendEarlierWorkParts(
     ...textParts,
     ...(earlier.parts ?? (earlier.text ? [{ kind: "earlier" as const, text: earlier.text }] : [])),
   ];
-  if (full.length <= WORK_BRIEF_LIMIT) return { text: full, parts: whole };
-  if (!hostId || hostId !== rt.primaryHostId) return { text: full, parts: whole };
-  const combined = joinWorkBlocks(earlier.text, staticBackground);
-  const written = await writeHandoffRef(rt, slug, combined, ref);
-  const pointer = `Read the earlier work in this private file before working. ${written.pointer}`;
-  const bounded = joinWorkBlocks(text, pointer);
-  if (bounded.length > WORK_BRIEF_LIMIT)
-    throw new Error("Cannot deliver earlier work within the worker input limit.");
-  return {
-    text: bounded,
-    parts: [
-      ...textParts,
-      {
-        kind: "earlier",
-        text: pointer,
-        files: [written.file],
-        from: (earlier.parts ?? []).flatMap((p) => p.from ?? []),
-      },
-    ],
-  };
+  return { text: full, parts: whole };
 }
 
 /**
@@ -719,6 +700,8 @@ export async function planStartInput(
     shown: string | undefined;
     /** Entries the visible line repeats; it may give way only when parts carry them all. Absent: a record of an earlier build. */
     shownFrom?: readonly string[] | undefined;
+    /** Delivery correlation key kept inline and counted toward WORK_INPUT_BYTES. */
+    key?: string | undefined;
     relayText?: string | undefined;
     supplied: readonly WorkerFileItem[];
     previousDelivery?: BriefDelivery | undefined;
@@ -742,6 +725,16 @@ export async function planStartInput(
       : undefined;
   const prefix = choosePrefix(reusedPrefix);
   const pointer = overflowPointerLine(prefix);
+  const keyItems = opts.key
+    ? [
+        {
+          type: "text" as const,
+          text: `<agents-key>${opts.key}</agents-key>`,
+          mentions: [] as [],
+          visibility: "agent-only" as const,
+        },
+      ]
+    : [];
   const relayItems = opts.relayText
     ? [{ type: "text" as const, text: opts.relayText, mentions: [] as [] }]
     : [];
@@ -784,7 +777,7 @@ export async function planStartInput(
         movedIndices.length > 0
           ? renderBriefParts(insertPointerPart(kept, pointer))
           : renderBriefParts(kept);
-      const textItems = [...workerText(rt, inlineText, echo), ...relayItems];
+      const textItems = [...workerText(rt, inlineText, echo), ...keyItems, ...relayItems];
       if (textItemsBytes(textItems) <= WORK_INPUT_BYTES) {
         chosen = { inlineText, shown: echo, movedIndices, movedParts };
         break;
@@ -797,7 +790,12 @@ export async function planStartInput(
 
   if (!chosen.movedParts.length) {
     return {
-      input: [...workerText(rt, chosen.inlineText, chosen.shown), ...opts.supplied, ...relayItems],
+      input: [
+        ...workerText(rt, chosen.inlineText, chosen.shown),
+        ...keyItems,
+        ...opts.supplied,
+        ...relayItems,
+      ],
       delivery: undefined,
     };
   }
@@ -898,7 +896,12 @@ export async function planStartInput(
     visibility: "agent-only",
   };
   return {
-    input: [...workerText(rt, inlineText, chosen.shown, fileItem), ...opts.supplied, ...relayItems],
+    input: [
+      ...workerText(rt, inlineText, chosen.shown, fileItem),
+      ...keyItems,
+      ...opts.supplied,
+      ...relayItems,
+    ],
     delivery,
   };
 }

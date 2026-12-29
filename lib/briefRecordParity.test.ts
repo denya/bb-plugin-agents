@@ -135,29 +135,28 @@ const drop = (root: string) => {
   for (const f of n) unlinkSync(`${dir}/${f}`);
   return n.length;
 };
-test("F4 a restart whose follow-up text file is gone is refused, not sent with a dead pointer", async () => {
+test("F4 a restart whose legacy follow-up text file is gone is refused, not sent with a dead pointer", async () => {
   const w = await world();
   const t = await begin(w);
-  Object.assign(t, { state: "done", threadId: "thr_old" });
-  await userTurn(w.store, S, "L".repeat(40_000));
-  await tellTask(w.rt, S, { ref: t.ref, message: "Follow.", mode: "queue" });
-  expect(t.lastInstruction).toContain("private file");
-  t.state = "running";
+  const pointer = await w.store.handoffText(S, "L".repeat(40_000), 0, t.ref);
+  Object.assign(t, {
+    state: "running",
+    threadId: "thr_old",
+    lastInstruction: `The user's message\nRead the complete instruction in this private file before working. ${pointer}`,
+  });
   expect(drop(w.root)).toBeGreaterThan(0);
   w.spawns.length = 0;
   // biome-ignore lint: private
   await (w.rt as any).respawn(S, t, "error", { note: "again", reuseEnv: false });
   expect(w.spawns).toHaveLength(0);
 });
-test("F5 a long prerequisite result whose file is gone: as on main", async () => {
+test("F5 a long prerequisite result travels whole inline without a private handoff file", async () => {
   const w = await world();
   await w.rt.ensureContext();
   const t = await begin(w);
   Object.assign(t, { state: "queued", threadId: null });
   await giveResult(w.rt, S, t, { ref: "t_prev01", title: "Prev" }, { result: "r".repeat(60_000) });
-  const whole = await w.rt.planWorker(S, t);
-  expect(typeof whole).toBe("object");
-  expect(drop(w.root)).toBe(1);
+  expect(drop(w.root)).toBe(0);
   const p = await w.rt.planWorker(S, t);
   expect(typeof p).toBe("object");
 });

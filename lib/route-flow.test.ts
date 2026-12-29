@@ -500,13 +500,16 @@ test("AGT-515: a forwarded result arrives whole, also past the 18,000 characters
 
 test("AGT-515: past 30,000 characters the thread gets the start and the file with the whole text", async () => {
   const long = report(40_000);
-  const got = await forwarded(async (rt) => ({
-    text: cutResult(long),
-    fullText: await rt.store.handoffText("s", long, undefined, "t_rout02"),
-  }));
-  expect(got).toContain(cutResult(long));
-  const path = /Full text \(\d+ characters\): (\S+)/.exec(got)?.[1] ?? "";
-  expect(await readFile(path, "utf8")).toBe(long);
+  // A run keeps the whole text; one saved by an earlier build keeps the file's pointer.
+  for (const older of [false, true]) {
+    const got = await forwarded(async (rt) => ({
+      text: cutResult(long),
+      fullText: older ? await rt.store.handoffText("s", long, undefined, "t_rout02") : long,
+    }));
+    expect(got).toContain(cutResult(long));
+    const path = /Full text \(\d+ characters\): (\S+)/.exec(got)?.[1] ?? "";
+    expect(await readFile(path, "utf8")).toBe(long);
+  }
 });
 
 test("AGT-352: a probe wake forwards its stored result to a listed thread without asking or starting work", async () => {

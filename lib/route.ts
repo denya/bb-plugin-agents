@@ -801,7 +801,15 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   // user's threads; the plugin writes the text, the agent adds nothing.
   const forward = !turn && wakeRef ? routineSendTarget(rt, slug, threadId) : null;
   const forwardWork = forward ? routineWakeTask(rt, slug) : null;
-  const runResult = forwardText(forwardWork?.result);
+  const whole = forwardWork?.result?.fullText;
+  const runResult = forwardText(
+    forwardWork?.result && whole
+      ? {
+          ...forwardWork.result,
+          fullText: await rt.store.handoffText(slug, whole, undefined, forwardWork.ref),
+        }
+      : forwardWork?.result,
+  );
   if (forward && whyNot) return { refused: whyNot };
   const ownSend = forward ? ownSendProblem(rt, slug, forwardWork, thread) : null;
   if (ownSend) return { refused: ownSend };

@@ -29,11 +29,13 @@ const refusal = (status: number) => Object.assign(new Error("no"), { status });
 const words = (input: Input) => input.map((i) => i.text ?? "").join("\n");
 
 /** A running run of a routine that may open threads in one section; BB asks the real hook. */
-async function world() {
+async function world(text = "Blue signal") {
   setSystemTime(new Date("2026-03-10T12:00:00Z"));
   const space = await mkdtemp(join(tmpdir(), "work-"));
   const file = join(space, "text.txt");
-  await writeFile(file, "Blue signal");
+  await writeFile(file, text);
+  const uploads = new Map<string, Uint8Array>();
+  const files = { down: false };
   const threads = new Map<string, Record<string, unknown>>();
   const notes = new Map<string, Record<string, unknown>>();
   const rows = new Map<string, EventRowLike[]>();
@@ -136,6 +138,25 @@ async function world() {
       },
     },
     {
+      projects: {
+        list: async () => [
+          { id: "proj_personal", name: "Personal", kind: "personal", sources: [] },
+        ],
+        attachments: {
+          upload: async (a: { projectId: string; filename: string; clientFile: Uint8Array }) => {
+            if (files.down) throw new Error("down");
+            uploads.set(a.filename, new Uint8Array(a.clientFile));
+            return {
+              type: "localFile",
+              name: a.filename,
+              path: a.filename,
+              sourceProjectId: a.projectId,
+              sizeBytes: a.clientFile.length,
+            };
+          },
+          read: async (a: { path: string }) => ({ bytes: uploads.get(a.path) }),
+        },
+      },
       threadSections: { list: async () => [{ id: "sec_blue", name: "Blue" }] },
       environments: {
         get: async () => ({ id: "env_1", hostId: "host_1", path: space, status: "ready" }),
@@ -212,6 +233,8 @@ async function world() {
     on,
     add,
     sent,
+    uploads,
+    files,
     spawned,
     queue,
     threads,
@@ -413,4 +436,25 @@ test("P11: work with no send and no revision number has no mark, also once the s
   await w.sweep();
   const bare = { ...task, revision: undefined, sentUpdate: undefined } as unknown as Task;
   expect(sendMark(w.rt, bare)).toBe("");
+});
+
+test("work: a text over the budget goes whole with an attachment; refused storage leaves the work as it was", async () => {
+  const text = `Blue signal ${"x".repeat(120_000)}`;
+  const w = await world(text);
+  const task = await w.work();
+  const before = structuredClone(task);
+  w.files.down = true;
+  await w.to(T);
+  await w.sweep();
+  expect(w.sent).toHaveLength(0);
+  expect(task).toEqual(before);
+  expect(w.status()).toMatchObject({ state: "queued", attempts: 0 });
+  expect(w.status().reason).toContain("could not save");
+  w.files.down = false;
+  later(2);
+  await w.sweep();
+  await w.sweep();
+  expect(w.status()).toMatchObject({ state: "delivered", attempts: 1 });
+  expect(words((w.sent[0] as Call).input).length).toBeLessThan(98_304);
+  expect([...w.uploads.values()].map((b) => new TextDecoder().decode(b))).toEqual([text]);
 });

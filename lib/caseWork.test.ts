@@ -401,3 +401,44 @@ test("AGT-585: an unknown outcome closes none of them", async () => {
   });
   expect(w.sends).toHaveLength(1);
 });
+
+test("a refused plan restores the case step and delivers once storage returns", async () => {
+  const w = await caseWorld();
+  const task = w.work("thr_work", { authorised: ["keep"], state: "done" });
+  const uploads = new Map<string, Uint8Array>();
+  let down = true;
+  Object.assign(w.rt.sdk.projects, {
+    attachments: {
+      upload: async (a: { projectId: string; filename: string; clientFile: Uint8Array }) => {
+        if (down) throw new Error("down");
+        uploads.set(a.filename, new Uint8Array(a.clientFile));
+        return {
+          type: "localFile",
+          name: a.filename,
+          path: a.filename,
+          sourceProjectId: a.projectId,
+          sizeBytes: a.clientFile.length,
+        };
+      },
+      read: async (a: { path: string }) => ({ bytes: uploads.get(a.path) }),
+    },
+  });
+  await w.save(["thr_work"]);
+  const big = `Case update ${"x".repeat(120_000)}`;
+  w.journal((j) => {
+    for (const c of Object.values(j.cases)) if (c.pending[0]) c.pending[0].text = big;
+  });
+  await w.drive();
+  expect(w.sends).toHaveLength(0);
+  expect(task).toMatchObject({ state: "done", revision: 1, authorised: ["keep"] });
+  expect(task.caseUpdate).toBeUndefined();
+  expect(w.state().flight).toBeUndefined();
+  expect(w.state().pending).toHaveLength(1);
+  expect(w.state().wait).toContain("could not save");
+  down = false;
+  w.later();
+  await w.drive();
+  expect(w.sends).toHaveLength(1);
+  expect(w.state().wait).toBeUndefined();
+  expect([...uploads.values()].map((b) => new TextDecoder().decode(b))[0]).toContain(big);
+});

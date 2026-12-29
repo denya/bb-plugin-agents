@@ -40,7 +40,7 @@ import {
   whyNotSendable,
 } from "./route.ts";
 import { blockedReason, internalThreadIds, unapproved, usesThreadSend } from "./routines.ts";
-import { errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
+import { errMessage, httpStatus, type Runtime, type Sdk, type WorkerFileItem } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import {
   type AttemptRow,
@@ -59,12 +59,13 @@ import type { TextItem } from "./stateblock.ts";
 import { StoreClosedError } from "./store.ts";
 import { askLine } from "./threadMessage.ts";
 import type { Routine, Task } from "./types.ts";
+import { DeliveryError } from "./workBrief.ts";
 import {
   closeUnbegun,
   holdsRevision,
   openRevision,
+  planRevisionInput,
   restoreWork,
-  revisionInput,
   sendToWorkThread,
   syncWorkMode,
   type WorkRef,
@@ -756,7 +757,7 @@ function nextToOpen(db: DeliveryDb, { slug, key }: Opening, none: boolean): { se
   return next && (first?.state === "failed" || first?.state === "dropped") ? { send: next } : {};
 }
 
-type Input = TextItem[];
+type Input = (TextItem | WorkerFileItem)[];
 interface Flight {
   send: SendRow;
   n: number;
@@ -843,6 +844,8 @@ function commitAttempt(
     intentSeq: number;
     expect: Omit<Expected, "payload">;
     input: (text: string, mark: string) => Input;
+    /** An input made before the commit, for exactly this line about missing messages. */
+    planned?: { mark: string; lead: string; input: Input };
     also?: (db: DeliveryDb) => void;
   },
 ): Flight | "again" {
@@ -856,15 +859,10 @@ function commitAttempt(
     if (a.next(db)?.id !== s.id) return "again";
     const n = db.attempts(s.id).length + 1;
     if (n > SEND_LIMITS.attempts) return fail(db, `${SEND_LIMITS.attempts} tries were used up.`);
-    const mark = randomUUID();
-    const missing = cur.thread ? db.missing(cur.thread, s.id) : [];
-    const text = [
-      ...(missing.length
-        ? [`An earlier message to this thread may be missing (send ${missing.join(", ")}).`]
-        : []),
-      cur.text,
-    ].join("\n");
-    const input = a.input(text, mark);
+    const mark = a.planned?.mark ?? randomUUID();
+    const lead = missingLine(db, cur);
+    if (a.planned && a.planned.lead !== lead) return "again";
+    const input = a.planned?.input ?? a.input([...(lead ? [lead] : []), cur.text].join("\n"), mark);
     const expect: Expected = { ...a.expect, payload: payloadOf(textOf(input)) };
     const now = Date.now();
     a.also?.(db);
@@ -874,6 +872,12 @@ function commitAttempt(
     db.setLooks(s.id, 0);
     return { send: cur, n, input, sender: expect.sender };
   });
+}
+function missingLine(db: DeliveryDb, s: SendRow): string {
+  const missing = s.thread ? db.missing(s.thread, s.id) : [];
+  return missing.length
+    ? `An earlier message to this thread may be missing (send ${missing.join(", ")}).`
+    : "";
 }
 const plainInput = (text: string, mark: string): Input => [
   { type: "text", text: `${text}\n\n${markLine(mark)}`, mentions: [] },
@@ -909,6 +913,31 @@ async function claim(rt: Runtime, s: SendRow, thread: string): Promise<Flight | 
   const sender = await senderNow(rt, s);
 
   const take = async (task?: Task): Promise<Flight | "again" | null> => {
+    let planned: { mark: string; lead: string; input: Input } | undefined;
+    if (work && task) {
+      // Made before the commit: a long text is uploaded, and nothing may be awaited in there.
+      const mark = randomUUID();
+      const lead = look(rt.store.root, (db) => missingLine(db, s));
+      const name = rt.store.get(slug)?.agent.name ?? slug;
+      try {
+        const { input } = await planRevisionInput(
+          rt,
+          task,
+          s.text,
+          markLine(mark),
+          askLine(name, s.text),
+          lead,
+        );
+        planned = { mark, lead, input };
+      } catch (err) {
+        if (!(err instanceof DeliveryError)) throw err;
+        return wait(
+          `Could not send the update to «${scrub(task.title)}» because ${err.reason}.`,
+          SEND_LIMITS.retry,
+          0,
+        );
+      }
+    }
     const intentSeq = await rt.newestSeq(thread);
     const target = await threadNow(rt, thread);
     if (intentSeq === null || target === undefined || sender === undefined)
@@ -926,13 +955,8 @@ async function claim(rt: Runtime, s: SendRow, thread: string): Promise<Flight | 
         model: model ?? null,
         mode: options?.permissionMode ?? null,
       },
-      input:
-        work && task
-          ? (text, mark) => {
-              const name = rt.store.get(slug)?.agent.name ?? slug;
-              return revisionInput(rt, task, text, markLine(mark), askLine(name, s.text));
-            }
-          : plainInput,
+      input: plainInput,
+      ...(planned ? { planned } : {}),
       ...(work && task ? { also: (db) => db.setWork(s.id, work, task.revision + 1) } : {}),
     });
   };

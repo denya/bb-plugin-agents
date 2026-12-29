@@ -238,13 +238,11 @@ test("the receiving desk's worker gets the card pointer; a follow-up posts its o
   expect(comments[3]).toContain(TABLE_A);
 });
 
-test("without a card a worker gets the table verbatim; instructions keep the 30,000 tool boundary", async () => {
+test("without a card a worker gets the table verbatim; instructions accept past 30,000", async () => {
   const { rt, store } = await world();
   const brief = workInstructionText.parse("B".repeat(29_999));
   expect(brief).toHaveLength(29_999);
-  expect(workInstructionText.safeParse("B".repeat(30_001)).error?.message).toContain(
-    "Put it in a file",
-  );
+  expect(workInstructionText.safeParse("B".repeat(30_001)).success).toBe(true);
   const { ref } = await startTask(rt, "s", { ...work, brief });
   const packet = store.task("s", ref)?.brief ?? "";
   expect(packet).toContain(brief);

@@ -131,7 +131,7 @@ test("over the limit the background goes to the verified attachment, and the use
   expect(body).toContain("N".repeat(100_000));
 });
 
-test("a continuation puts the background before the text and earlier work; over the limit it moves to the file", async () => {
+test("a continuation puts the background before the text and earlier work", async () => {
   const { rt } = await world();
   const bg = await workerBackground(rt, "s");
   const earlier = "Earlier work (reference):\nIt ran.";
@@ -139,11 +139,7 @@ test("a continuation puts the background before the text and earlier work; over 
   expect(fits).toBe(`${bg}\n\nTEXT\n\n${earlier}`);
   const long = "E".repeat(WORK_BRIEF_LIMIT);
   const over = await appendEarlierWork(rt, "s", "t_x", "TEXT", long, rt.primaryHostId, bg);
-  expect(over).toStartWith("TEXT\n\nRead the earlier work in this private file");
-  const path = over.match(/Full text \(\d+ characters\): (.+)$/)?.[1];
-  const file = await Bun.file(path as string).text();
-  expect(file).toContain(long);
-  expect(file).toContain(bg);
+  expect(over).toBe(`${bg}\n\nTEXT\n\n${long}`);
 });
 
 test("notes with the same time sort by id, whatever order they were stored in", () => {

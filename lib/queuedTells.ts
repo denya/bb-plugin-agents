@@ -17,8 +17,20 @@ export function queuedContentHash(content: unknown): string | null {
   )
     return null;
   try {
+    const normalized = content.map((item) => {
+      if (
+        item &&
+        typeof item === "object" &&
+        ((item as { type?: unknown }).type === "localFile" ||
+          (item as { type?: unknown }).type === "localImage")
+      ) {
+        const { sourceProjectId: _consumed, ...rest } = item as Record<string, unknown>;
+        return rest;
+      }
+      return item;
+    });
     return sha256(
-      JSON.stringify(content, (_, value: unknown) =>
+      JSON.stringify(normalized, (_, value: unknown) =>
         value && typeof value === "object" && !Array.isArray(value)
           ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
           : value,

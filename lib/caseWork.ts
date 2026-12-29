@@ -20,13 +20,15 @@ import { openProblem } from "./caseSteps.ts";
 import { denial } from "./quota.ts";
 import { bindRoute, definiteRefusal } from "./route.ts";
 import { httpStatus, isLive, type Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
 import { askLine } from "./threadMessage.ts";
 import { type EventRowLike, reduceTurns } from "./turns.ts";
+import { DeliveryError } from "./workBrief.ts";
 import {
   closeUnbegun,
   openRevision,
+  planRevisionInput,
   restoreWork,
-  revisionInput,
   sendToWorkThread,
   syncWorkMode,
   workBusy,
@@ -83,6 +85,26 @@ export async function sendToWork(
     const proof =
       fact.begun === "elsewhere" ? await rt.store.handoffText(fact.slug, c.history.join("\n")) : "";
     const text = [guidance, proof, fact.text, stepsText(rt, fact)].filter(Boolean).join("\n\n");
+    let planned: Awaited<ReturnType<typeof planRevisionInput>>;
+    try {
+      planned = await planRevisionInput(
+        rt,
+        task,
+        text,
+        markOf(flight.key),
+        askLine(rt.store.get(fact.slug)?.agent.name ?? fact.slug, fact.original ?? fact.text),
+      );
+    } catch (err) {
+      if (!(err instanceof DeliveryError)) throw err;
+      // Nothing went out: the step waits and is tried again.
+      update(root, key, token, (s) => {
+        if (s.flight?.key !== flight.key) return;
+        delete s.flight;
+        s.wait = `Could not send the update to «${scrub(task.title)}» because ${err.reason}.`;
+        defer(s, Date.now());
+      });
+      return;
+    }
     const before = structuredClone(task);
     const was = openRevision(task, text);
     task.caseUpdate = { revision: task.revision, flight: flight.key, was };
@@ -90,13 +112,7 @@ export async function sendToWork(
     try {
       const sent = await sendToWorkThread(rt, task, {
         threadId: c.root,
-        input: revisionInput(
-          rt,
-          task,
-          text,
-          markOf(flight.key),
-          askLine(rt.store.get(fact.slug)?.agent.name ?? fact.slug, fact.original ?? fact.text),
-        ),
+        input: planned.input,
       });
       update(root, key, token, (s) => {
         if (s.flight?.key !== flight.key) return;

@@ -5326,16 +5326,7 @@ export class Runtime {
         task.result = {
           ...was,
           text: withoutVis(merged),
-          ...(cut
-            ? {
-                fullText: await this.store.handoffText(
-                  slug,
-                  replaces ? added : `${earlier}\n\n${added}`,
-                  undefined,
-                  task.ref,
-                ),
-              }
-            : {}),
+          ...(cut ? { fullText: replaces ? added : `${earlier}\n\n${added}` } : {}),
         };
         this.signal(slug, "task");
       }
@@ -5601,12 +5592,7 @@ export class Runtime {
         r.whole = `${r.whole}\n\n${line}`;
         task.recoveryNote = null;
       }
-      const fullResult = async () =>
-        r.whole === r.plain
-          ? {}
-          : {
-              fullText: await this.store.handoffText(slug, r.whole, undefined, task.ref),
-            };
+      const fullResult = async () => (r.whole === r.plain ? {} : { fullText: r.whole });
       const details = env.details ? cutResult(maskSecrets(env.details)) : undefined;
       if (details && (env.status === "done" || env.status === "failed" || env.status === null)) {
         r.plain = withResultDetails(r.plain, details);
@@ -7039,9 +7025,7 @@ export class Runtime {
       `This work started in an earlier thread, which stopped (${why}). Go on with it here, in the same workspace.`,
 
       "",
-      last
-        ? `The earlier thread's last message:\n${await this.store.handoffText(slug, last, undefined, task.ref)}`
-        : "The earlier thread left no message.",
+      last ? `The earlier thread's last message:\n${last}` : "The earlier thread left no message.",
       ...(steps.done.length
         ? ["", "Steps that finished there (newest last):", ...steps.done.map((l) => `- ${l}`)]
         : []),

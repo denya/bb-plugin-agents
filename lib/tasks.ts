@@ -175,7 +175,7 @@ import {
   briefPartsOf,
   briefPartsRecord,
   changeUnstarted,
-  EARLIER_ROOM,
+  DeliveryError,
   expandDialogueParts,
   joinWorkBlocks,
   planStartInput,
@@ -186,7 +186,6 @@ import {
   verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
   withoutBackgroundOf,
-  withTaskDialogue,
   workerBackground,
   workerPlanHost,
 } from "./workBrief.ts";
@@ -2591,9 +2590,8 @@ async function tellTaskInner(
     return { state: task.state, note: "The same follow-up is already saved and waiting." };
   if (
     !review &&
-    (task.lastTellHash
-      ? task.lastTellHash === tellHash || task.lastTellEarlierHashes?.includes(tellHash)
-      : !ctx.userSource && task.lastInstruction === args.message) &&
+    task.lastTellHash &&
+    (task.lastTellHash === tellHash || task.lastTellEarlierHashes?.includes(tellHash)) &&
     repeatMs >= 0 &&
     repeatMs < TELL_REPEAT_MS
   )
@@ -2696,9 +2694,7 @@ async function tellTaskInner(
     ],
     hostId,
     receipt: { task, hash: tellHash },
-    // A worker that has not started, or a new one for this work, gets the earlier work too.
-    // Only one on this machine can read it in a file.
-    room: hostId && hostId === rt.primaryHostId ? EARLIER_ROOM : 0,
+    unbounded: true,
   });
   if (card && card !== cardOfTask(rt, slug, task)) args = { ...args, card };
   // AGT-642: a retry sends the instruction again without its footer; the plugin's own line stays.
@@ -2966,7 +2962,14 @@ async function tellTaskInner(
   try {
     ({ delivery } = await sendWorkerFollowup(rt, slug, task, threadId, choice, sending, args.mode));
   } catch (err) {
-    if (sending.submitted)
+    if (err instanceof DeliveryError) {
+      await rt.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: `Could not send the update to «${scrub(task.title)}» because ${err.reason}.`,
+        eventKey: `${task.ref}:${task.revision}:tell-failed:${tellHash}`,
+      });
+    } else if (sending.submitted)
       await continuationNotice(rt, slug, task, "confirmation of delivery has not arrived");
     // AGT-339: only a confirmed compaction refusal can safely start a successor.
     else if (compactFirst && rejectedFollowup(err)) throw new CompactFailed(errMessage(err));
@@ -3163,7 +3166,7 @@ function keepWorkerOrigin(task: Task, instruction: NonNullable<PendingTell["inst
 }
 
 function rememberInstruction(task: Task, text: string) {
-  if (task.lastInstruction && task.lastInstruction !== text)
+  if (task.lastInstruction)
     task.instructions = [...(task.instructions ?? []), task.lastInstruction];
   task.lastInstruction = text;
 }
@@ -3215,6 +3218,7 @@ function rejectedFollowup(err: unknown): boolean {
 }
 
 function workerFollowupInput(rt: Runtime, p: PendingTell, key: string) {
+  if (p.submitted?.input) return p.submitted.input;
   return [
     // The owner's verified continuation keeps its exact shape (ownerContinuationDispatchRefusal).
     ...workerText(
@@ -3244,13 +3248,6 @@ async function sendWorkerFollowup(
   p: PendingTell,
   mode: "queue" | "steer",
 ) {
-  await syncSessionMode(
-    rt,
-    threadId,
-    choice.provider,
-    choice.model,
-    rt.settings.workerPermissionMode,
-  );
   const parts = validBriefParts(p);
   if (parts)
     await verifyWorkHandoffParts(rt, slug, parts, async () => task.hostId ?? rt.primaryHostId);
@@ -3259,10 +3256,32 @@ async function sendWorkerFollowup(
   const key = p.ownerContinuation ? `oc_${p.ownerContinuation.key}` : newClientKey();
   if (p.ownerContinuation && !ownerContinuationText(rt, slug, task, p.ownerContinuation))
     throw new Error("The verified owner continuation expired before delivery.");
+  const projectId = task.projectId ?? rt.personalProjectId ?? "proj_personal";
+  // The owner's verified words are the proof the dispatch check reads: they never leave the message.
+  const sendParts = p.ownerContinuation
+    ? [{ kind: "technical" as const, text: p.text }]
+    : briefPartsOf(p);
+  const planned = await planStartInput(rt, projectId, sendParts, {
+    shown: p.ownerContinuation ? undefined : p.words,
+    shownFrom: p.ownerContinuation ? undefined : p.wordsFrom,
+    key,
+    supplied: p.files,
+    previousDelivery: p.briefDelivery,
+  });
+  await syncSessionMode(
+    rt,
+    threadId,
+    choice.provider,
+    choice.model,
+    rt.settings.workerPermissionMode,
+  );
+  if (planned.delivery) p.briefDelivery = planned.delivery;
+  else delete p.briefDelivery;
   p.submitted = {
     threadId,
     key,
     afterSeq: task.eventCursor ?? 0,
+    input: planned.input,
     ...(p.instruction?.review ? { choice } : {}),
   };
   task.pendingTell = p;
@@ -3288,7 +3307,7 @@ async function sendWorkerFollowup(
       model: choice.model,
       ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
       ...(p.compactFirst ? { compactFirst: true as const } : {}),
-      input: workerFollowupInput(rt, p, key),
+      input: planned.input,
     });
     return { delivery, key };
   } catch (err) {
@@ -3568,6 +3587,15 @@ export async function deliverHeld(
     applyWorkerChoice(task, choice, p.modelOverride);
     rememberTellTurn(task, delivery, p.instruction?.turn ?? null);
   } catch (err) {
+    if (err instanceof DeliveryError) {
+      await rt.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: `Could not send the update to «${scrub(task.title)}» because ${err.reason}.`,
+        eventKey: `${task.ref}:${task.revision}:held-failed:${p.at}`,
+      });
+      return false;
+    }
     if (review && !p.submitted && rejectedFollowup(err)) {
       await declineQueuedReview(rt, slug, task, p, "the worker rejected the follow-up");
       return true;
@@ -3618,6 +3646,30 @@ export async function answerWorkQuestion(
   await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
   const out = withHeld(task, full, [], words, fullParts);
+  const threadId = task.threadId;
+  const key = held ? newClientKey() : null;
+  const projectId = task.projectId ?? rt.personalProjectId ?? "proj_personal";
+  let planned: Awaited<ReturnType<typeof planStartInput>>;
+  try {
+    planned = await planStartInput(rt, projectId, out.briefParts, {
+      shown: out.words,
+      // The answer itself always stands in the parts; only held words need their entries there.
+      shownFrom: held?.words ? held.wordsFrom : [],
+      ...(key ? { key } : {}),
+      supplied: out.files,
+      previousDelivery: held?.briefDelivery,
+    });
+  } catch (err) {
+    if (err instanceof DeliveryError) {
+      await rt.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: `Could not send the update to «${scrub(task.title)}» because ${err.reason}.`,
+        eventKey: `${task.ref}:${task.revision}:answer-failed:${held?.at ?? text.slice(0, 24)}`,
+      });
+    }
+    throw err;
+  }
   await syncSessionMode(
     rt,
     task.threadId,
@@ -3627,17 +3679,17 @@ export async function answerWorkQuestion(
   );
   // AGT-376 (4): a held note goes out marked as submitted and saved first, like
   // sendWorkerFollowup, so an uncertain send is reconciled, never sent twice.
-  const threadId = task.threadId;
-  const key = held ? newClientKey() : null;
   const sending: PendingTell | null =
     held && key
       ? {
           ...held,
           text: out.text,
           ...briefPartsRecord(out.text, out.briefParts),
+          ...(planned.delivery ? { briefDelivery: planned.delivery } : {}),
           ...(out.words ? { words: out.words } : {}),
+          ...(out.wordsFrom ? { wordsFrom: out.wordsFrom } : {}),
           files: out.files,
-          submitted: { threadId, key, afterSeq: task.eventCursor ?? 0 },
+          submitted: { threadId, key, afterSeq: task.eventCursor ?? 0, input: planned.input },
         }
       : null;
   if (sending) {
@@ -3656,10 +3708,7 @@ export async function answerWorkQuestion(
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
       ...(held?.compactFirst ? { compactFirst: true as const } : {}),
-      input:
-        sending && key
-          ? workerFollowupInput(rt, sending, key)
-          : [...workerText(rt, out.text, out.words), ...out.files],
+      input: planned.input,
     });
     rememberTellTurn(task, delivery, null);
     task.pendingTell = null;
@@ -4279,38 +4328,36 @@ export async function retryTask(
     return { state: task.state };
   }
   if (thread.status === "idle") {
-    const retryParts = validBriefParts(task);
-    const base = `Try again: ${task.lastInstruction ?? (retryParts ? renderBriefParts(retryParts) : task.brief)}`;
-    // A start is no longer bounded at 30,000: such a brief is sized here too.
-    const long =
-      !task.lastInstruction && base.length > WORK_BRIEF_LIMIT
-        ? await planStartInput(
-            rt,
-            thread.projectId,
-            expandDialogueParts(
-              briefPartsOf(task).map((p, i) =>
-                i === 0 ? { ...p, text: `Try again: ${p.text ?? ""}` } : p,
-              ),
-              slug,
-              task,
-              true,
-            ),
-            { shown: CHAT_LABELS.retry, shownFrom: [], supplied: [] },
-          )
-        : null;
-    const text =
-      !long && !task.lastInstruction && task.dialogue?.detached
-        ? await withTaskDialogue(
-            rt,
-            slug,
-            task,
-            base,
-            task.hostId ??
-              (thread.environmentId
-                ? await workerPlanHost(rt, { type: "reuse", environmentId: thread.environmentId })
-                : null),
-          )
-        : base;
+    const retryParts: BriefPart[] = task.lastInstruction
+      ? [{ kind: "legacy", text: `Try again: ${task.lastInstruction}` }]
+      : (() => {
+          const base = briefPartsOf(task);
+          const first = base.findIndex((p) => !!p.text);
+          const prefixed =
+            first >= 0
+              ? base.map((p, i) => (i === first ? { ...p, text: `Try again: ${p.text}` } : p))
+              : [{ kind: "legacy" as const, text: "Try again: " }];
+          return expandDialogueParts(prefixed, slug, task, true);
+        })();
+    let planned: Awaited<ReturnType<typeof planStartInput>>;
+    try {
+      planned = await planStartInput(
+        rt,
+        thread.projectId ?? task.projectId ?? rt.personalProjectId ?? "proj_personal",
+        retryParts,
+        { shown: CHAT_LABELS.retry, shownFrom: [], supplied: [] },
+      );
+    } catch (err) {
+      if (err instanceof DeliveryError) {
+        await rt.append(slug, {
+          kind: "notice",
+          level: "info",
+          text: `Could not send the update to «${scrub(task.title)}» because ${err.reason}.`,
+          eventKey: `${task.ref}:${task.revision}:retry-failed`,
+        });
+      }
+      throw err;
+    }
     // A model passed once stays the thread's model, so the retry names the task's own.
     await syncSessionMode(
       rt,
@@ -4324,7 +4371,7 @@ export async function retryTask(
       mode: "auto",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: long?.input ?? workerText(rt, text, CHAT_LABELS.retry),
+      input: planned.input,
     });
     await markRevived(rt, slug, task);
     return { state: task.state };

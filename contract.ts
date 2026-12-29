@@ -26,7 +26,7 @@ import {
 import { VIS_ID } from "./lib/visId.ts";
 
 export const agentRequestText = z.string().min(1);
-export const workInstructionText = z.string().max(30_000, "Put it in a file and pass the path.");
+export const workInstructionText = z.string();
 
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");

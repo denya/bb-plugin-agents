@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { readdirSync, unlinkSync } from "node:fs";
 import { cardIo, setCardIo } from "./cardComment.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { fireRoutine, saveRoutine } from "./routines.ts";
 import { answerWorkQuestion, startTask, tellTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
+import { briefPartsRecord } from "./workBrief.ts";
 
 const io = cardIo();
 afterEach(() => setCardIo(io));
@@ -85,8 +85,6 @@ test("F12 an earlier answer with an open code fence: a restart is accepted or re
   await userTurn(w.store, S, "L".repeat(40_000));
   t.state = "done";
   await tellTask(w.rt, S, { ref, message: "Follow.", mode: "queue" });
-  const dir = `${w.root}-handoffs/${S}`;
-  for (const f of readdirSync(dir)) unlinkSync(`${dir}/${f}`);
   t.state = "running";
   w.spawns.length = 0;
   await (w.rt as unknown as { respawn: (...a: unknown[]) => Promise<unknown> }).respawn(
@@ -96,4 +94,44 @@ test("F12 an earlier answer with an open code fence: a restart is accepted or re
     { note: "again", reuseEnv: false },
   );
   expect(w.spawns).toHaveLength(1);
+});
+
+test("an answer goes out with a held user message too long to be shown as well", async () => {
+  const w = await world();
+  await userTurn(w.store, S, "Start.");
+  const { ref } = await startTask(w.rt, S, {
+    title: "Example",
+    brief: "Note.",
+    kind: "other",
+    where: { mode: "scratch" },
+  });
+  const t = w.store.task(S, ref) as Task;
+  const long = "w".repeat(100_000);
+  let file = new Uint8Array();
+  Object.assign(w.rt.sdk.projects, {
+    attachments: {
+      upload: async (a: { filename: string; clientFile: Uint8Array }) => {
+        file = new Uint8Array(a.clientFile);
+        return { type: "localFile", name: a.filename, path: a.filename };
+      },
+      read: async () => ({ bytes: file }),
+    },
+  });
+  const from = await userTurn(w.store, S, long);
+  Object.assign(t, {
+    state: "done",
+    threadId: "thr_old",
+    pendingTell: {
+      text: long,
+      ...briefPartsRecord(long, [{ kind: "user", text: long, from: [from] }]),
+      words: long,
+      wordsFrom: [from],
+      files: [],
+      from: S,
+      at: new Date().toISOString(),
+    },
+  });
+  await answerWorkQuestion(w.rt, S, t, "The answer.", { fromUser: true });
+  expect(t.pendingTell).toBeNull();
+  expect(new TextDecoder().decode(file)).toContain(long);
 });

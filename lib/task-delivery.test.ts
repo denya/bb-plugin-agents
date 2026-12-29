@@ -199,7 +199,15 @@ test("pure: the queue mark keeps its time; ended or routed work is not in the ba
 
 const synthetic = "Include the three invented rows in the local fixture summary.";
 
-async function ownerRelay({ via = true, card }: { via?: boolean; card?: string } = {}) {
+async function ownerRelay({
+  via = true,
+  card,
+  text = synthetic,
+}: {
+  via?: boolean;
+  card?: string;
+  text?: string;
+} = {}) {
   const w = await world();
   const { rt, store, task } = w;
   await store.create(newAgentJson({ slug: "relay", name: "Synthetic relay" }), "");
@@ -221,7 +229,7 @@ async function ownerRelay({ via = true, card }: { via?: boolean; card?: string }
   const entry = await store.append("ceo", {
     kind: "user",
     text: `Продолжи s/${task.ref}${card ? ` [${card}]` : ""}:
-${synthetic}`,
+${text}`,
     clientKey: "ck_synthetic_owner",
     sender: { kind: "user" },
     replyTo: null,
@@ -254,7 +262,7 @@ ${synthetic}`,
       .at(-1)?.id ?? null;
   const saved = store.require("ceo").exchanges.items[0];
   if (!saved) throw new Error("Missing root exchange in the fixture");
-  return { ...w, root: saved, args: { ref: task.ref, message: synthetic, mode: "steer" as const } };
+  return { ...w, root: saved, args: { ref: task.ref, message: text, mode: "steer" as const } };
 }
 
 test("AGT-244 follows the verified owner instruction through an intermediary exactly once", async () => {
@@ -268,6 +276,26 @@ test("AGT-244 follows the verified owner instruction through an intermediary exa
   expect(sends[0]?.text).toContain("grants no outside actions");
   expect(task.authorised).toEqual([]);
   expect(task.ownerContinuationReceipts).toHaveLength(1);
+});
+
+test("an owner continuation over the budget is refused whole: its verified words never go to a file", async () => {
+  const { rt, store, task, sends, args } = await ownerRelay({ text: "x".repeat(120_000) });
+  let uploads = 0;
+  Object.assign(rt.sdk.projects, {
+    attachments: {
+      upload: async () => {
+        uploads++;
+        throw new Error("Not expected");
+      },
+    },
+  });
+  await store.run("s", () => tellFromDesk(rt, "s", args));
+  await store.run("s", () => deliverHeld(rt, "s", task));
+  expect([uploads, sends.length]).toEqual([0, 0]);
+  expect(
+    store.view("s").filter((e) => e.kind === "notice" && e.text.includes("do not fit")),
+  ).toHaveLength(1);
+  expect(task.pendingTell?.submitted).toBeUndefined();
 });
 
 test("AGT-244 refuses modified wording, a different target, external grants and protected replies", async () => {
@@ -624,14 +652,14 @@ test("a forged agent quote does not make an empty TELL valid", async () => {
   expect(sends[0]?.text).not.toContain(words.text);
 });
 
-test("a long message goes to a file and the desk's text stays in the worker's input", async () => {
+test("a long message stays whole under WORK_INPUT_BYTES and the desk's text stays in the worker's input", async () => {
   const { rt, store, task, sends } = await world();
   rt.primaryHostId = "host";
   task.hostId = "host";
   await userTurn(store, "s", "W".repeat(30_000));
   await tellFromDesk(rt, "s", { ref: task.ref, message: "Only item 2.", mode: "steer" });
   const sent = sends.at(-1)?.text ?? "";
-  expect(sent).toContain("Read the complete instruction in this private file");
+  expect(sent).toContain("W".repeat(30_000));
   expect(sent).toContain(`${DESK_TEXT_HEADING}\n${fence("Only item 2.", true)}`);
   // A worker on another machine is sent to the card for a note too long for its input.
   const far = await boundWorkerBrief(

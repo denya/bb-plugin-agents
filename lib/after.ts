@@ -220,17 +220,25 @@ export async function giveResult(
   after: After,
   end: { result: string; dirty?: Dirty },
 ): Promise<void> {
-  const block = await resultOf(rt, slug, after, end.result, fileRef(rt, task));
+  const block = await resultOf(rt, slug, after, end.result, null);
+  const part: BriefPart = {
+    kind: "found",
+    text: block,
+    source: { after: after.ref },
+  };
   const valid = validBriefParts(task);
   task.brief = `${task.brief}\n\n${block}`;
-  if (valid) {
-    const part: BriefPart = {
-      kind: "found",
-      text: block,
-      source: { after: after.ref },
-    };
-    Object.assign(task, briefPartsRecord(task.brief, appendBeforeDialogue(valid, part)));
+  if (valid) Object.assign(task, briefPartsRecord(task.brief, appendBeforeDialogue(valid, part)));
+  if (task.handover) {
+    const hValid = validBriefParts(task.handover);
+    task.handover.brief = `${task.handover.brief}\n\n${block}`;
+    if (hValid)
+      Object.assign(
+        task.handover,
+        briefPartsRecord(task.handover.brief, appendBeforeDialogue(hValid, part)),
+      );
   }
+  delete task.briefDelivery;
   if (!end.dirty) return;
   task.startTainted = true;
   const origin = narrowest(task.startOrigin, end.dirty.origin);

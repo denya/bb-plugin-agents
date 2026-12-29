@@ -2115,6 +2115,8 @@ export interface PendingTell {
   text: string;
   briefParts?: BriefPart[];
   briefPartsDigest?: string;
+  /** AGT-666 S3: verified overflow attachment descriptor for a planned continuation. */
+  briefDelivery?: BriefDelivery;
   /** AGT-557: what the thread shows of it; absent on a row saved by an earlier build. */
   words?: string;
   wordsFrom?: string[] | undefined;
@@ -2149,6 +2151,8 @@ export interface PendingTell {
     threadId: string;
     key: string;
     afterSeq: number;
+    /** Exact planned BB input persisted before send for reconciliation without re-upload. */
+    input?: Array<import("./stateblock.ts").TextItem | import("./runtime.ts").WorkerFileItem>;
     choice?: {
       provider: string;
       model: string;

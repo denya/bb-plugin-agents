@@ -19,9 +19,8 @@ import { CARD_DENY_MS, hopsAbove, relayedQuestionAnswer } from "./questionRoute.
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import { fence } from "./seed.ts";
-import { workerText } from "./threadMessage.ts";
 import type { HeldQuestion, ProposedEdit, Task, TaskState } from "./types.ts";
-import { appendBeforeDialogue, changeUnstarted } from "./workBrief.ts";
+import { appendBeforeDialogue, changeUnstarted, planStartInput } from "./workBrief.ts";
 
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
 export const EDITS_OPEN_MAX = 3;
@@ -256,6 +255,19 @@ async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit
     )();
     return;
   }
+  const planned = await planStartInput(
+    rt,
+    task.projectId ?? rt.personalProjectId ?? "proj_personal",
+    [
+      { kind: "technical", text: head },
+      { kind: "desk", text: e.message },
+    ],
+    {
+      shown: `${nameOf(rt, e.from)}: ${e.message}`,
+      shownFrom: [],
+      supplied: [],
+    },
+  );
   await syncSessionMode(
     rt,
     task.threadId,
@@ -268,7 +280,7 @@ async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit
     mode: e.mode === "steer" ? "steer-if-active" : "queue-if-active",
     model: task.model,
     ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-    input: workerText(rt, `${head}\n\n${e.message}`, `${nameOf(rt, e.from)}: ${e.message}`),
+    input: planned.input,
   });
   task.lastInstruction = e.message;
 }

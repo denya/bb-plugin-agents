@@ -1021,10 +1021,8 @@ test("a long follow-up to work that has not started keeps room for the earlier w
     await tellTask(rt, "s", { ref: task.ref, message: desk, mode: "queue" });
     if (!calls.spawn.length) await rt.spawnWorker("s", task);
     const text = (calls.spawn[0]?.input as Array<{ text?: string }> | undefined)?.[0]?.text ?? "";
-    expect(text.length).toBeLessThanOrEqual(30_000);
-    const files = [...text.matchAll(/Full text \(\d+ characters\): (.+)/g)].map((m) => m[1] ?? "");
-    const all = [text, ...(await Promise.all(files.map((f) => Bun.file(f).text())))].join("\n");
-    for (const whole of [words, desk, earlier]) expect(all).toContain(whole);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(98_304);
+    for (const whole of [words, desk, earlier]) expect(text).toContain(whole);
   }
 });
 

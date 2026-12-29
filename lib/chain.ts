@@ -11,8 +11,8 @@ import { queueReturn } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { markRevived } from "./tasks.ts";
-import { workerText } from "./threadMessage.ts";
 import type { Task } from "./types.ts";
+import { planStartInput } from "./workBrief.ts";
 
 /** Waits after the 1st and 2nd run in a row that finished nothing; the 3rd pauses. */
 export const CHAIN_BACKOFF_MS = [30 * 60_000, 2 * 3_600_000] as const;
@@ -111,6 +111,18 @@ export async function continueChain(rt: Runtime, slug: string, task: Task): Prom
   if (!c || !task.threadId) return false;
   const text = chainContinueText(c);
   try {
+    const planned = await planStartInput(
+      rt,
+      task.projectId ?? rt.personalProjectId ?? "proj_personal",
+      [
+        { kind: "desk", text },
+        {
+          kind: "technical",
+          text: `Result language: ${task.language ?? "the language of the brief"}`,
+        },
+      ],
+      { shown: "", supplied: [] },
+    );
     await syncSessionMode(
       rt,
       task.threadId,
@@ -123,11 +135,7 @@ export async function continueChain(rt: Runtime, slug: string, task: Task): Prom
       mode: "queue-if-active",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: workerText(
-        rt,
-        `${text}\n\nResult language: ${task.language ?? "the language of the brief"}`,
-        "",
-      ),
+      input: planned.input,
     });
   } catch (err) {
     rt.bb.log.warn(`chain continue ${task.ref}: ${String(err)}`);
