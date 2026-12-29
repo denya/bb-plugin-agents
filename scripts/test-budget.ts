@@ -365,7 +365,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-655 S1: +4 for worker quote headings after a prerequisite and on direct requests.
 // AGT-655 S2: +4 for named results, older records and additions on a card.
 // AGT-655 fix: +2 for clean worker asks (plain and card) keeping the approval heading.
-const TEST_CEILING = 2692;
+// AGT-663 S1: +12 for refused probe stops, prior flags, stop ownership and provider fallback.
+const TEST_CEILING = 2704;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

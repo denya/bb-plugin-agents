@@ -3577,7 +3577,7 @@ export async function stopTask(
     // Work that waits for a new start has no turn to stop in its old thread.
     if (!missing && !(idle && task.state === "queued")) {
       clearStop();
-      if (probeWaiting) {
+      if (probeWaiting || (probeStop && task.state === "running")) {
         task.stoppedByPlugin = prevStoppedByPlugin;
         if (prevStoppedBy) task.stoppedBy = prevStoppedBy;
         else delete task.stoppedBy;
