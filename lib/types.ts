@@ -467,6 +467,9 @@ export interface TaskDialogue {
   agent: string;
   turn: string;
   entries: Array<{ entryId: string; text: string }>;
+  detached?: true;
+  card?: string;
+  pointer?: string;
 }
 
 export interface Task {

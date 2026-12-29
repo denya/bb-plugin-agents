@@ -1,5 +1,6 @@
 import { lstat, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { cardOfTask, postRequest } from "./exchange.ts";
 import { sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
@@ -61,6 +62,7 @@ export function snapshotWorkerDialogue(
   slug: string,
   currentId: string | undefined,
   shownId: string | undefined,
+  card?: string,
 ): TaskDialogue | undefined {
   const entries = rt.store.view(slug);
   const at = entries.findIndex((e) => e.id === currentId);
@@ -79,8 +81,16 @@ export function snapshotWorkerDialogue(
   }
   if (!chain.length) return undefined;
   chain.reverse();
-  return { agent: slug, turn: current.id, entries: chain };
+  return {
+    agent: slug,
+    turn: current.id,
+    entries: chain,
+    detached: true,
+    ...(card ? { card } : {}),
+  };
 }
+
+const DIALOGUE_HEADING = "Recent dialogue (reference):";
 
 export function renderRecentDialogue(dialogue: TaskDialogue | undefined): string {
   if (!dialogue?.entries.length) return "";
@@ -94,16 +104,90 @@ export function renderRecentDialogue(dialogue: TaskDialogue | undefined): string
   }
   if (!lines.length) return "";
   lines.reverse();
-  return `Recent dialogue (reference):\n${lines.map((text) => fence(text, true)).join("\n\n")}`;
+  return `${DIALOGUE_HEADING}\n${lines.map((text) => fence(text, true)).join("\n\n")}`;
 }
 
-export function recentWorkerDialogue(
+/** Place a detached dialogue snapshot back before the technical footer for the second check. */
+export function briefForCheck(task: Pick<Task, "brief" | "dialogue">): string {
+  const base = withoutBackground(task.brief);
+  const block = task.dialogue?.detached ? renderRecentDialogue(task.dialogue) : "";
+  if (!block) return base;
+  let placed = false;
+  const out = mapUnfencedLines(base, (line) => {
+    if (!placed && line === "---") {
+      placed = true;
+      return `${block}\n\n${line}`;
+    }
+    return line;
+  });
+  return placed ? out : joinWorkBlocks(base, block);
+}
+
+/** Compose a task's detached linked dialogue onto its final worker base without mutating saved briefs. */
+export async function withTaskDialogue(
   rt: Runtime,
   slug: string,
-  currentId: string | undefined,
-  shownId: string | undefined,
-): string {
-  return renderRecentDialogue(snapshotWorkerDialogue(rt, slug, currentId, shownId));
+  task: Task,
+  base: string,
+  hostId: string | null,
+): Promise<string> {
+  const d = task.dialogue;
+  if (!d?.detached || d.agent !== slug || !d.entries.length) return base;
+  const block = `${DIALOGUE_HEADING}\n${d.entries.map((e) => fence(e.text, true)).join("\n\n")}`;
+  const inline = joinWorkBlocks(base, block);
+  if (inline.length <= WORK_BRIEF_LIMIT) return inline;
+  const local = !!hostId && hostId === rt.primaryHostId;
+  if (local) {
+    if (base.length < WORK_BRIEF_LIMIT) {
+      try {
+        const file = await rt.store.handoffText(slug, block, 0, task.ref);
+        const line = `Read the full reference context from this private file if needed. ${file}`;
+        const candidate = joinWorkBlocks(base, line);
+        if (candidate.length <= WORK_BRIEF_LIMIT) {
+          await verifyWorkHandoffs(rt, slug, line, async () => hostId);
+          return candidate;
+        }
+      } catch (err) {
+        rt.bb.log.warn(
+          `dialogue file ${task.ref} (${d.agent}/${d.turn}, ${d.entries.length}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  } else if (d.card && cardOfTask(rt, slug, task) === d.card) {
+    const by = rt.store.require(slug).agent.name;
+    let pointer = d.pointer;
+    if (!pointer) {
+      const min = joinWorkBlocks(
+        base,
+        `${DIALOGUE_HEADING}\nCard ${d.card}, comment 1 (REQUEST) by «${by}»: bb tasks show ${d.card}`,
+      );
+      if (min.length <= WORK_BRIEF_LIMIT) {
+        try {
+          const posted = await postRequest(d.card, `REQUEST\n${block}`, by);
+          d.pointer = posted.pointer;
+          await rt.store.saveTasks(slug);
+          pointer = posted.pointer;
+        } catch (err) {
+          rt.bb.log.warn(
+            `dialogue card ${task.ref} (${d.agent}/${d.turn}, ${d.card}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+    if (pointer) {
+      const candidate = joinWorkBlocks(base, `${DIALOGUE_HEADING}\n${pointer}`);
+      if (candidate.length <= WORK_BRIEF_LIMIT) return candidate;
+    }
+  }
+  const location = joinWorkBlocks(
+    base,
+    `Earlier user messages are linked from ${d.agent}/${d.turn} in the original chat.`,
+  );
+  if (location.length <= WORK_BRIEF_LIMIT) return location;
+  rt.bb.log.warn(
+    `dialogue ${task.ref} (${d.agent}/${d.turn}, ${d.entries.length} entries) omitted: base ${base.length}/${WORK_BRIEF_LIMIT}`,
+  );
+  return base;
 }
 
 export const joinWorkBlocks = (...blocks: string[]) => blocks.filter(Boolean).join("\n\n");

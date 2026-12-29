@@ -5,7 +5,7 @@
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
-import { withoutBackground } from "./workBrief.ts";
+import { briefForCheck } from "./workBrief.ts";
 
 export interface ResultCheckContext {
   title: string;
@@ -57,7 +57,7 @@ export async function resultCheckLine(rt: Runtime, task: Task, result: string): 
   if (task.verifyNote?.rev === task.revision) return task.verifyNote.line;
   const o = await rt.resultChecker(rt, {
     title: task.title,
-    brief: task.lastInstruction ?? withoutBackground(task.brief),
+    brief: task.lastInstruction ?? briefForCheck(task),
     result,
   });
   rt.bb.log.info(

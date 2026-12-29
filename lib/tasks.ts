@@ -173,11 +173,11 @@ import {
   changeUnstarted,
   EARLIER_ROOM,
   joinWorkBlocks,
-  renderRecentDialogue,
   snapshotWorkerDialogue,
   verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
   withoutBackground,
+  withTaskDialogue,
   workerBackground,
   workerPlanHost,
 } from "./workBrief.ts";
@@ -1695,7 +1695,7 @@ async function startTaskInner(
       `Not started: «${unknownStart.title}» (${unknownStart.ref}) already waits in the queue for this same message, and the plugin cannot tell whether it is this work. If it is, nothing more is needed; add what is missing with agents_task_tell. If this is other work, start it with separate: true.`,
     );
   const dialogue = !key
-    ? snapshotWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId)
+    ? snapshotWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId, boardCard)
     : undefined;
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
@@ -1705,7 +1705,6 @@ async function startTaskInner(
     technical,
     hostId: await workerPlanHost(rt, where.environment),
     staticBackground: await workerBackground(rt, slug),
-    background: renderRecentDialogue(dialogue),
   });
   const now = new Date().toISOString();
   const task: Task = {
@@ -4037,7 +4036,20 @@ export async function retryTask(
     return { state: task.state };
   }
   if (thread.status === "idle") {
-    const text = `Try again: ${task.lastInstruction ?? task.brief}`;
+    const base = `Try again: ${task.lastInstruction ?? task.brief}`;
+    const text =
+      !task.lastInstruction && task.dialogue?.detached
+        ? await withTaskDialogue(
+            rt,
+            slug,
+            task,
+            base,
+            task.hostId ??
+              (thread.environmentId
+                ? await workerPlanHost(rt, { type: "reuse", environmentId: thread.environmentId })
+                : null),
+          )
+        : base;
     // A model passed once stays the thread's model, so the retry names the task's own.
     await syncSessionMode(
       rt,

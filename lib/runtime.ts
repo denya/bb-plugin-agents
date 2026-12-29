@@ -316,7 +316,12 @@ import {
   type ThreadRead,
   turnFacts,
 } from "./watchdog.ts";
-import { agentSnapshot, verifyWorkHandoffs, workerPlanHost } from "./workBrief.ts";
+import {
+  agentSnapshot,
+  verifyWorkHandoffs,
+  withTaskDialogue,
+  workerPlanHost,
+} from "./workBrief.ts";
 import { flushInbox, workerBusy } from "./workerInbox.ts";
 import { resolveDeskModel } from "./workerModel.ts";
 import { rememberRevealed } from "./workerVisibility.ts";
@@ -8306,16 +8311,17 @@ export class Runtime {
       }
     }
     const brief = split ? split.lead : (override.brief ?? h?.brief ?? task.brief);
+    let text = home ? withHomeLine(brief, home.path) : brief;
     try {
-      await verifyWorkHandoffs(this, slug, brief, () => workerPlanHost(this, where.environment));
+      let host: Promise<string | null> | undefined;
+      const planHost = () => (host ??= workerPlanHost(this, where.environment));
+      await verifyWorkHandoffs(this, slug, brief, planHost);
+      if (!split && !override.brief && task.dialogue?.detached)
+        text = await withTaskDialogue(this, slug, task, text, await planHost());
     } catch (err) {
       return errMessage(err);
     }
-    const input: WorkerPlan["input"] = workerText(
-      this,
-      home ? withHomeLine(brief, home.path) : brief,
-      taskWords(task),
-    );
+    const input: WorkerPlan["input"] = workerText(this, text, taskWords(task));
     if (h?.files) return { ...where, ...fit, input: [...input, ...h.files] };
     const records = this.attachmentRecords(slug);
     for (const handle of task.attachments) {
