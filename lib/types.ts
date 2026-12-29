@@ -876,6 +876,10 @@ interface ChatBase {
   eventKey?: string;
 }
 
+export interface InlineEvidence {
+  words?: true;
+}
+
 export interface UserEntry extends ChatBase {
   kind: "user";
   text: string;
@@ -925,6 +929,8 @@ export interface UserEntry extends ChatBase {
          * with `userWords` (AGT-231); it counts though the ask may be tainted.
          */
         userSourceWork?: true;
+        /** AGT-646 S2: certifies which complete blocks stand inline in this exact body. */
+        inline?: InlineEvidence;
       };
   /** The task ref this message continues (from the replied message or a task card). */
   replyTo: string | null;
@@ -1456,6 +1462,8 @@ export interface UserRoot {
 export interface ExchangeItem extends RequestCore {
   /** AGT-577: the user's message behind this request; the request itself when there is none. */
   userRoot?: UserRoot;
+  /** AGT-646 S1: canonical ordered distinct user records for request identity ([] = none, null = unknown). */
+  userRecords?: UserRoot[] | null;
   /** Local chat entry that began this group of requests, never an authority source. */
   /**
    * AGT-647: live exchange state/resolution from exchanges.json.
@@ -1489,6 +1497,8 @@ export interface ExchangeItem extends RequestCore {
    * the request no approval by them. Never read as consent.
    */
   userReference?: { text: string; ts: string; entryId?: string };
+  /** AGT-646 S2: distinct current user message rendered beside pointed words (rendering only). */
+  currentWords?: string;
   shown?: ShownReply;
   /** AGT-P0: `userSource` is the user's message that started the asking worker's work. */
   userSourceWork?: true;
@@ -1527,6 +1537,8 @@ export interface ExchangeItem extends RequestCore {
   pingKey?: string;
   /** AGT-295 §3.6: the message as first composed, for a rebuilt one with the updates. */
   sentText?: string;
+  /** AGT-646 S2: inline evidence for `sentText`. */
+  sentInline?: InlineEvidence;
   /**
    * AGT-295 §3.7: over a volume cap the request waits here and goes out by
    * itself at `until` (requestTimers); after 24 h it is returned (cap).
@@ -1534,9 +1546,15 @@ export interface ExchangeItem extends RequestCore {
   deferred?: { until: number; dueSpan: number; send: unknown; after?: After };
   /** The latest REQUEST pointer and card updates waiting to reach the receiver. */
   cardPointer?: string;
-  pendingCardUpdates?: { n: number; pointer: string; until: number }[];
+  pendingCardUpdates?: { n: number; pointer: string; until: number; inline?: InlineEvidence }[];
   /** The first delivery remains recoverable until the receiver keeps its copy. */
-  pendingDelivery?: { text: string; until: number; ping?: string; urgent?: true };
+  pendingDelivery?: {
+    text: string;
+    until: number;
+    ping?: string;
+    urgent?: true;
+    inline?: InlineEvidence;
+  };
   /**
    * AGT-209: what came back on this request (answers, results, a return), in
    * full, for `bb agents asks`. The newest REPLIES_KEPT are kept.

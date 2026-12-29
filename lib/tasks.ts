@@ -724,13 +724,19 @@ function assignmentOfTurn(rt: Runtime, slug: string) {
   const raw = !item && entry?.sender.kind === "agent" && !entry.sender.returnOf ? entry.text : "";
   const request = item ? assignmentText(item) : raw;
   if (!request.trim()) return null;
+  const inline =
+    !item && entry?.sender.kind === "agent" && !entry.sender.returnOf
+      ? entry.sender.inline
+      : undefined;
   return {
     asker: rt.store.get(x.asker)?.agent.name ?? x.asker,
     request,
     raw: !!raw,
+    inlineWords: !!raw && !!inline?.words,
     card: item?.boardCard,
     /** The user's words that came along, for a turn whose own rules give none. */
     said: item?.userReference ?? item?.userSource,
+    currentWords: item?.currentWords,
     /** The plugin's own record of the request, not only its message. */
     stored: !!item,
     found: item
@@ -782,7 +788,12 @@ async function workHandoff(
       ? ownHeading(ctx, note)
       : joinWorkBlocks(origin, DESK_ONLY_HEADING);
   const primary = task
-    ? wordsBlock({ userSource: said }, peerHeading)
+    ? task.inlineWords
+      ? ""
+      : joinWorkBlocks(
+          wordsBlock({ userSource: said }, peerHeading),
+          task.currentWords ? textBlock(USER_REFERENCE_HEADING, task.currentWords) : "",
+        )
     : source
       ? wordsBlock(ctx, heading)
       : joinWorkBlocks(textBlock(DESK_ONLY_HEADING, note), origin);
