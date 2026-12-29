@@ -362,7 +362,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-662 review: +4 regressions for say/thread relays, tainted same-id relay, numeric userRecords id and remote say relay.
 // AGT-662 recheck: +2 for a relay of a relay whose chats share a local id.
 // AGT-658: +7 for native questions on routine follow-ups (lib/nativeQuestionFollowUp.test.ts).
-const TEST_CEILING = 2682;
+// AGT-655 S1: +4 for worker quote headings after a prerequisite and on direct requests.
+// AGT-655 S2: +4 for named results, older records and additions on a card.
+// AGT-655 fix: +2 for clean worker asks (plain and card) keeping the approval heading.
+const TEST_CEILING = 2692;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

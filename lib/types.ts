@@ -1501,6 +1501,8 @@ export interface ExchangeItem extends RequestCore {
     /** AGT-577: only the label goes on: the quote already stands in the request or the user's words. */
     line?: true;
   };
+  /** AGT-655: display-only trust class for stored work results; never feeds taint or grants. */
+  resultTrust?: "clean" | "reference";
   userSource?: { text: string; ts: string; entryId?: string };
   /**
    * AGT-577: the user's words that go along for their meaning only, where the rules give

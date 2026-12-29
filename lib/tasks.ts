@@ -66,6 +66,7 @@ import {
   exchangeBriefLine,
   exchangeOfTurn,
   handoffContext,
+  hasStoredResult,
   postRequest,
   RETURN_TEXT_MAX,
   requestBlock,
@@ -75,6 +76,7 @@ import {
   routineLineage,
   turnEntry,
   turnOrigin,
+  turnReadOutside,
   turnRoutineRoot,
   userMayApprove,
   wakeTask,
@@ -805,6 +807,12 @@ function assignmentOfTurn(rt: Runtime, slug: string, ctxSource?: HandoffContext[
     /** The user's words that came along, for a turn whose own rules give none. */
     said,
     extraWords,
+    /** Display-only veto on the approval heading when the item, its results, or turn read outside. */
+    vetoApproval:
+      !!item &&
+      ((!item.forTask && (!!item.tainted || turnReadOutside(rt, slug))) ||
+        item.resultTrust === "reference" ||
+        (hasStoredResult(item) && item.resultTrust !== "clean")),
     /** The plugin's own record of the request, not only its message. */
     stored: !!item,
     found: item ? foundBlocks({ ...item, source }) : "",
@@ -848,7 +856,7 @@ async function workHandoff(
     : task.raw
       ? task.request
       : assignmentBlock(task.asker, task.request, !!(said?.text || extraWords.length));
-  const peerHeading = source ? USER_SOURCE_HEADING : USER_REFERENCE_HEADING;
+  const peerHeading = source && !task?.vetoApproval ? USER_SOURCE_HEADING : USER_REFERENCE_HEADING;
   const heading = task
     ? peerHeading
     : source

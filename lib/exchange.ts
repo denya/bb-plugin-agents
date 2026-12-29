@@ -811,12 +811,37 @@ export const technicalOrigin = (x: { origin?: ExchangeRef["origin"]; tainted?: b
 export const delegateOrigin = (x: { origin?: ExchangeRef["origin"] }) =>
   x.origin === undefined || x.origin === "user" || x.origin === "agent" || x.origin === "wake";
 
+type ResultTrust = NonNullable<ExchangeItem["resultTrust"]>;
+
 type AskSource = NonNullable<ExchangeItem["source"]> & {
   user?: { text: string; ts: string; entryId?: string };
   /** The user's words shown beside a passed result; they approve nothing here. */
   said?: { text: string; ts: string; entryId?: string };
   shown?: ShownReply;
+  resultTrust?: ResultTrust;
 };
+
+/** AGT-655: display-only trust class of a task's result from its stored start/routine provenance. */
+function taskResultTrust(t: Task): ResultTrust {
+  return t.startTainted ||
+    t.exchange?.tainted ||
+    narrowest(t.startOrigin, t.exchange?.origin) ||
+    routineOrigin(t)
+    ? "reference"
+    : "clean";
+}
+
+/** AGT-655: whether an exchange item stores a work result (in source or any update). */
+export const hasStoredResult = (item: Pick<ExchangeItem, "source" | "updates">): boolean =>
+  Boolean(item.source?.found || item.updates?.some((u) => u.found !== undefined));
+
+/** Fold a new result's trust into an item before appending it; reference or unknown dominates. */
+function foldResultTrust(item: ExchangeItem, next: ResultTrust | undefined): void {
+  if (item.resultTrust === "reference") return;
+  if (next === "reference") item.resultTrust = "reference";
+  else if (!next) delete item.resultTrust;
+  else if (!item.resultTrust && !hasStoredResult(item)) item.resultTrust = "clean";
+}
 
 /** Source of an ask: what the user or the work actually said, labelled by who wrote it. */
 function sourceOf(
@@ -826,14 +851,17 @@ function sourceOf(
   direct: string | null,
 ): AskSource | null {
   const name = rt.store.require(from).agent.name;
-  const result = (t: Task | undefined): AskSource | null =>
-    (t?.result?.fullText ?? t?.result?.text)
+  const result = (t: Task | undefined): AskSource | null => {
+    const quote = t?.result?.fullText ?? t?.result?.text;
+    return t && quote
       ? {
           label: `the result of the work «${t.title}» of «${name}»`,
-          quote: t?.result?.fullText ?? t?.result?.text ?? "",
+          quote,
           found: true,
+          resultTrust: taskResultTrust(t),
         }
       : null;
+  };
   const e = turnEntry(rt, from);
   if (about) {
     const found = result(rt.store.require(from).tasks.tasks.find((t) => t.ref === about));
@@ -873,6 +901,7 @@ function sourceOf(
             ...back.source,
             ...(back.userSource ? { user: back.userSource } : {}),
             ...(back.shown ? { shown: back.shown } : {}),
+            ...(back.resultTrust ? { resultTrust: back.resultTrust } : {}),
           };
       }
       if (e.sender.returnOf)
@@ -1804,6 +1833,7 @@ async function askOnce(
         const posted = item.boardCard
           ? (await postRequest(item.boardCard, await commentBody(), me.name)).pointer
           : null;
+        if (source.found) foldResultTrust(item, "resultTrust" in src ? src.resultTrust : undefined);
         addUpdate(item, args.request, now, source.found ? sourceBlock(source) : undefined);
         const apartNote = apart ?? item.apart;
         const updSource = [
@@ -2102,6 +2132,7 @@ async function askOnce(
         ...(plainKey ? { pingKey: plainKey } : {}),
         ...(errand && errandEntry ? { userErrand: errandEntry } : {}),
         source,
+        ...("resultTrust" in src && src.resultTrust ? { resultTrust: src.resultTrust } : {}),
         ...context,
         ...(said && !context.userSource ? { userReference: said } : {}),
         ...(currentWords ? { currentWords } : {}),
@@ -2719,6 +2750,7 @@ async function carryResult(
   const send = item.deferred?.send as Parameters<Runtime["chatSend"]>[1] | null;
   const found = await resultOf(rt, owner, after, end.result, null);
   const before = item.updates;
+  foldResultTrust(item, end.dirty ? "reference" : "clean");
   addUpdate(item, `«${after.title}» has ended; its result came with this request.`, now, found);
   // A result from a turn that read other text takes the approval off what carries it.
   if (end.dirty) {
