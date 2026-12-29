@@ -1102,7 +1102,7 @@ test("provider authentication takes priority over credit text and does not book 
     ])[0]?.status,
   ).toBe("completed");
 });
-test("all booked models keep one queued worker across restart and resume only once", async () => {
+test("[S1] red booked models wait quietly across restart and push only the eventual result", async () => {
   const { rt, store, task, calls } = await setup({ status: "idle" });
   rt.settings.fallbackChain = "claude-code/claude-opus-5-5,codex/gpt-6.3-astra";
   const pushes: string[] = [];
@@ -1128,16 +1128,17 @@ test("all booked models keep one queued worker across restart and resume only on
   await fresh.loadAll();
   const next = new Runtime(rt.bb, fresh, new Roles(), rt.settings);
   await next.drain("s");
-  expect(pushes).toHaveLength(1);
-  expect(pushes[0]).toContain("resume automatically");
-  expect(fresh.view("s").filter((e) => e.kind === "notice")).toHaveLength(1);
+  const notices = fresh.view("s").filter((e) => e.kind === "notice");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.text).toContain("resume automatically");
+  expect(pushes).toHaveLength(0);
   expect(fresh.task("s", task.ref)?.brief).toBe(task.brief);
   await Bun.write(path, JSON.stringify({ "claude-code": until }));
   await Promise.all([fresh.run("s", () => next.drain("s")), fresh.run("s", () => next.drain("s"))]);
   expect(calls.spawn.map((x) => x.model)).toEqual(["gpt-6.3-astra"]);
   const restored = fresh.task("s", task.ref)!;
   await next.notify("s", restored, "One confirmed result", "result");
-  expect(pushes).toHaveLength(2);
+  expect(pushes).toEqual(["One confirmed result"]);
   next.dispose();
 });
 
@@ -1284,7 +1285,7 @@ test("AGT-627: Retry from a list sends nothing to work that ended well meanwhile
   rt.dispose();
 });
 
-test("14:00 sign-in failure fences cached usage across reload and resumes once after confirmed login", async () => {
+test("[S1] keep expired sign-in alerts once and resumes only after confirmed login", async () => {
   const { rt, task, store, calls } = await setup({ status: "idle", queuedMessageCount: 0 });
   rt.settings.fallbackChain = "claude-code/claude-opus-5-5";
   const pushes: string[] = [];

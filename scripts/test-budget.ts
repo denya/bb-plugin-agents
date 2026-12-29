@@ -379,7 +379,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-628 S3: +2 for a credit retry after another request and a standing order that stays put.
 // AGT-628 S4: +1 for a retired failure that led its answer block.
 // AGT-514: +13 for routine browser startup, compatibility and outage recovery.
-const TEST_CEILING = 2866;
+// AGT-525/526: +14 for push audience, event identity and routed turns.
+// AGT-525/526 S1: +1 for an expired sign-in after a quiet model wait.
+// AGT-525/526 S2: +1 for a pause after its own question's push.
+const TEST_CEILING = 2882;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

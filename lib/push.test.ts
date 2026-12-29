@@ -11,10 +11,11 @@ import { chatList } from "./ops.ts";
 import { notForUser, pushBody, pushTemplate } from "./push.ts";
 import { addSources, promptSources, reportSources } from "./reportSources.ts";
 import { Roles } from "./roles.ts";
+import { ROUTINE_QUESTION_MS, settleRun } from "./routines.ts";
 import { Runtime } from "./runtime.ts";
 import { Store } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
-import type { Task } from "./types.ts";
+import type { Routine, RoutineRun, Task } from "./types.ts";
 
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 type Push = { title: string; body: string; threadId?: string };
@@ -1306,4 +1307,50 @@ test("START and TELL keep an already published progress row before the final sto
             next.dispose();
           }
         }
+});
+
+test("AGT-526: a quiet wait for a model never hides a later expired sign-in", async () => {
+  const { rt, pushes, task } = await setup();
+  const t = task();
+  const wait = (cause: "limit" | "auth") => {
+    t.recovery = { ...t.recovery, cause } as Task["recovery"];
+    return (
+      rt as unknown as { availabilityNotice: (s: string, t: Task) => Promise<void> }
+    ).availabilityNotice("s", t);
+  };
+  await wait("limit");
+  await wait("limit");
+  expect(pushes).toEqual([]);
+  await wait("auth");
+  await wait("auth");
+  await wait("limit");
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]?.body).toContain("Sign-in expired");
+  rt.dispose();
+});
+
+test("AGT-526: a routine paused by its own question pushes the pause after the question", async () => {
+  for (const dismissed of [false, true]) {
+    const { rt, pushes, task, result } = await setup();
+    const file = rt.store.require("s").routines;
+    const paused = { id: "rt_1", rev: 1, title: "Check", failures: 2, paused: null };
+    const run = { id: "rr_1", routine: "rt_1", status: "running", cause: "schedule" };
+    file.routines.push(paused as unknown as Routine);
+    file.runs.push(run as unknown as RoutineRun);
+    // The dismissed one still owes the outcomes of its events.
+    const owes = dismissed ? { probe: true, owesOutcomes: true } : {};
+    const t = task({
+      title: "Check",
+      wake: false,
+      routine: { id: "rt_1", run: "rr_1", rev: 1, title: "Check", report: "always", ...owes },
+    } as unknown as Partial<Task>);
+    await result(t, "STATUS: question\nWhich version?");
+    expect(pushes.map((p) => p.body)).toEqual(["Which version?"]);
+    if (dismissed && t.needsYou) t.needsYou.dismissedAt = new Date().toISOString();
+    const later = Date.now() + (dismissed ? 0 : ROUTINE_QUESTION_MS + 60_000);
+    await rt.store.run("s", () => settleRun(rt, "s", t, later));
+    expect([run.status, paused.paused as string | null]).toEqual(["failed", "failures"]);
+    expect(pushes.map((p) => p.body)).toEqual(["Which version?", "Routine paused: “Check”"]);
+    rt.dispose();
+  }
 });

@@ -534,6 +534,20 @@ export function httpStatus(err: unknown): number | null {
 }
 
 /**
+ * AGT-526: the record a push is about, never its words. A decision is its card or its
+ * question; a question asked while a card still waits is a decision of its own, and so is
+ * what the plugin tells of the work itself (its template), whatever still waits.
+ */
+function eventRecord(task: Task, kind: string, template = ""): string {
+  if (kind !== "needs_you") return task.result?.turnId ?? "";
+  const q = task.needsYou;
+  if (!q) return `${template}:${task.finishedAt ?? ""}`;
+  const id =
+    q.type === "question" ? (q.questionId ?? q.interactionId) : (q.interactionId ?? q.questionId);
+  return `${template}:${id ?? q.entryId ?? q.since ?? ""}`;
+}
+
+/**
  * A start error that a retry of the same start does not fix (B-053): a bad
  * request, missing rights or object, or a checkout with no git branch. A busy
  * conflict (409), a timeout (408), a rate limit (429) and server errors pass.
@@ -7706,17 +7720,22 @@ export class Runtime {
 
   private async availabilityNotice(slug: string, task: Task) {
     if (task.routine || task.fromRoutine || internalWork(task, this.store.require(slug))) return;
-    const eventKey = `${task.ref}:${task.revision}:waiting-for-model`;
-    if (this.store.hasKey(slug, eventKey)) return;
     const auth = task.recovery?.cause === "auth";
+    const base = `${task.ref}:${task.revision}`;
+    const authKey = `${base}:auth:waiting-for-model`;
+    const eventKey = auth ? authKey : `${base}:waiting-for-model`;
+    // A quiet wait never hides a sign-in the user must renew; after that alert nothing repeats.
+    if (this.store.hasKey(slug, eventKey) || this.store.hasKey(slug, authKey)) return;
     const title = scrub(task.title, this.titleOf(slug), this.noteIdOf(slug));
     const text = `“${title}” is pending. ${auth ? "Sign-in expired and no fallback is available." : "No model is available."} I’ll resume automatically when access returns.`;
     const waiting = this.store.view(slug).find((e) => e.eventKey === this.waitKey(task));
     if (waiting?.kind === "notice" && !waiting.settled)
       await this.store.patch(slug, waiting.id, { settled: true });
     const added = await this.appendEntry(slug, { kind: "notice", level: "info", text, eventKey });
+    // AGT-526: a wait that ends by itself stays in the chat; an expired sign-in needs the user.
     // A waiting alert must not consume the eventual answer's push key.
-    if (added) await this.notify(slug, task, text, "waiting", { key: `${slug}:${eventKey}` });
+    if (added && auth)
+      await this.notify(slug, task, text, "waiting", { key: `${slug}:${eventKey}` });
   }
 
   /**
@@ -7764,7 +7783,7 @@ export class Runtime {
       (kind !== "needs_you" && kind !== "waiting" && answerLink(task)
         ? `${slug}:answer:${answerLink(task)?.root}`
         : opts.key) ??
-        `${slug}:${task.ref}:${task.revision}:${kind}:${task.needsYou?.since ?? task.finishedAt ?? ""}:${textKey(body)}`,
+        `${slug}:${task.ref}:${task.revision}:${kind}:${eventRecord(task, kind, opts.template)}`,
       body,
     );
   }
