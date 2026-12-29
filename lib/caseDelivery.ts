@@ -6,12 +6,14 @@ import { existsSync } from "node:fs";
 import { z } from "zod";
 import {
   applyPlace,
+  competingWorks,
   emptyCase,
   locate,
   normHandle,
   type Outcome,
   resolvePlace,
   threadKind,
+  workIds,
 } from "./caseBinding.ts";
 import {
   AMBIGUOUS,
@@ -416,8 +418,9 @@ async function saveByCandidates(
   });
   if (known === "held") return { state: "held" };
   const c = known?.c ?? emptyCase(a.caseKey, a.section, sectionName);
+  const candidates = [...new Set([...(a.candidates ?? []), ...workIds(rt, c)])];
   c.handles = a.handles;
-  c.candidates = a.candidates;
+  c.candidates = candidates;
   if (!c.root) {
     c.section = a.section;
     c.sectionName = sectionName;
@@ -439,7 +442,7 @@ async function saveByCandidates(
     c.project ||
     (at?.kind === "bound"
       ? at.found.place.project
-      : (await rt.sdk.threads.get({ threadId: a.candidates![0]! })).projectId);
+      : (await rt.sdk.threads.get({ threadId: candidates[0]! })).projectId);
   const key = known?.key ?? keyFor(project, a.caseKey);
   for (const need of a.steps ?? [])
     if (need.files) need.files = await checkPages(rt, t.threadId!, need.files);
@@ -448,7 +451,7 @@ async function saveByCandidates(
     j.cases[key] = live;
     live.caseKey = a.caseKey;
     live.handles = a.handles;
-    live.candidates = a.candidates;
+    live.candidates = [...new Set([...candidates, ...workIds(rt, live)])];
     if (at) applyPlace(j, key, live, at);
     return take(j, key, slug, t, a, r, proof);
   });
@@ -669,11 +672,24 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
       s.due = Date.now() + 60000;
     });
   if (!senderReady(rt, fact)) return void waits("The routine is off or its approval changed.");
+  const stampOf = (s: CaseState) =>
+    JSON.stringify([
+      s.generation,
+      s.root,
+      s.work?.slug ?? "",
+      s.work?.ref ?? "",
+      s.candidates ?? [],
+    ]);
+  const before = stampOf(c);
   const at = await resolvePlace(rt, key, c, fact);
-  c = update(root, key, token, (s, j) => {
+  const applied = update(root, key, token, (s, j) => {
+    if (stampOf(s) !== before) return null;
     applyPlace(j, key, s, at);
     return s;
   });
+  if (!applied) return;
+  c = applied;
+  const after = stampOf(c);
   if (at.kind === "wait") return void waits(at.reason);
   if (c.hold || at.kind !== "bound") return;
   const original = at.found;
@@ -836,7 +852,7 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
       const k = keyFor(res.account, model);
       if (
         s.hold ||
-        s.generation !== c.generation ||
+        stampOf(s) !== after ||
         s.flight ||
         s.pending[0]?.id !== fact.id ||
         j.claims[res.account] ||
@@ -1026,7 +1042,10 @@ export async function caseDispatch(
   if (matches.length !== 1 || ctx.attempt !== "start-turn") return refused;
   const id = matches[0];
   const root = rt.store.root;
-  const c = transaction(root, (j) => Object.values(j.cases).find((s) => s.flight?.key === id));
+  const hit = transaction(root, (j) =>
+    Object.entries(j.cases).find(([, s]) => s.flight?.key === id),
+  );
+  const [key, c] = hit ?? [null, undefined];
   // A work's own recovery message whose update was confirmed in the meantime.
   if (
     !c &&
@@ -1045,6 +1064,7 @@ export async function caseDispatch(
     !f ||
     !id ||
     c.hold ||
+    c.work ||
     f.generation !== c.generation ||
     fact.id !== f.fact ||
     (f.dest.thread && ctx.thread.id !== f.dest.thread) ||
@@ -1056,6 +1076,7 @@ export async function caseDispatch(
     (ctx.environment && ctx.environment.id !== c.env)
   )
     return refused;
+  if ((await competingWorks(rt, key, c, fact)).length > 0) return refused;
   const wait = {
     action: "wait" as const,
     reason: "Waiting for a fresh case quota and active approval.",

@@ -347,7 +347,10 @@ import { testPlan } from "./test-area.ts";
 // user Stop unchanged, corrupt delivery.sqlite fallback, no count after settlement or on non-probe
 // work (lib/probeUnfinished.test.ts).
 // AGT-657: +7 for approval settlement on routine follow-ups and reload (lib/cardNotice.test.ts).
-const TEST_CEILING = 2551;
+// AGT-654 S1: +9 case ownership, ambiguity and queued dispatch checks.
+// AGT-654 S2: +8 explicit retry and hold protection checks.
+// AGT-654 S1 review: +3 regression checks for skipping non-work candidate reads on bound manual cases.
+const TEST_CEILING = 2571;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -18,6 +18,7 @@ import {
   STOP,
   type StopCode,
   transaction,
+  UNCONFIRMED,
   unbound,
 } from "./caseJournal.ts";
 import { outsideThreadCircle } from "./circles.ts";
@@ -37,8 +38,22 @@ export type From = Pick<Fact, "slug" | "routine" | "probe">;
 export type Outcome =
   | { kind: "bound"; found: Found }
   | { kind: "wait"; reason: string }
-  | { kind: "several" }
+  | { kind: "several"; found: Found[] }
   | { kind: "stop"; code: StopCode; reasons: { thread: string; code: StopCode }[] };
+
+const threadBusy = (t: Pick<Thread, "status" | "queuedMessageCount">) =>
+  !["idle", "error"].includes(t.status) || t.queuedMessageCount > 0;
+const sameWork = (a: CaseWork | undefined, b: CaseWork | undefined) =>
+  !!a && !!b && a.slug === b.slug && a.ref === b.ref;
+function workActive(
+  task: Task | undefined,
+  t: Pick<Thread, "status" | "queuedMessageCount"> | null,
+) {
+  if (!task) return false;
+  if (["queued", "starting", "running", "needs_you"].includes(task.state)) return true;
+  if (task.recovery || task.pendingTell || task.reviewQueue?.length) return true;
+  return !!t && threadBusy(t);
+}
 
 /** Work that may hold a case's thread: its current thread, not a run, not ended for good. */
 function workFit(
@@ -250,8 +265,32 @@ export async function choose(
     if (place) found.push(place);
     else reasons.push({ thread: id, code: holder && holder !== key ? "taken" : "settings" });
   }
-  const plain = found.filter((x) => !x.place.work);
-  return { fit: plain.length ? plain : found, reasons };
+  const works = found.filter((x) => !!x.place.work);
+  return { fit: works.length ? works : found, reasons };
+}
+
+/** Known current work thread IDs on a case record (never historical ordinary roots). */
+export function workIds(rt: Runtime, c: Pick<CaseState, "candidates" | "work" | "root">): string[] {
+  const ids: string[] = [];
+  const add = (id: string | null | undefined) => {
+    if (!id) return;
+    const role = rt.roles.get(id);
+    if (role?.ref && !workFit(rt, role.slug, rt.store.task(role.slug, role.ref), id)) ids.push(id);
+  };
+  if (c.work) add(rt.store.task(c.work.slug, c.work.ref)?.threadId);
+  add(c.root);
+  for (const id of c.candidates ?? []) add(id);
+  return [...new Set(ids)];
+}
+
+/** Fitting current works among the case's other candidates and opened thread. */
+export async function competingWorks(rt: Runtime, key: string | null, c: CaseState, f: From) {
+  const ids = workIds(rt, { ...c, work: undefined, root: c.opened?.thread ?? "" }).filter(
+    (id) => id !== c.root,
+  );
+  if (!ids.length) return [];
+  const { fit } = await choose(rt, key, f, c, ids);
+  return fit.filter((x) => !!x.place.work);
 }
 
 /** The bound thread while it fits; else the only fitting successor; else why there is none. */
@@ -262,23 +301,39 @@ export async function resolvePlace(
   f: From,
 ): Promise<Outcome> {
   let code: StopCode | null = null;
+  let bound: Found | null = null;
   if (c.root) {
     const at = await locate(rt, c, f);
-    if ("place" in at) return { kind: "bound", found: at };
     if ("wait" in at) return { kind: "wait", reason: at.wait };
-    code = at.stop;
+    if ("place" in at) bound = at;
+    else code = at.stop;
   }
-  const { fit, reasons } = await choose(
-    rt,
-    key,
-    f,
-    c,
-    [...(c.candidates ?? []), ...(c.opened?.thread ? [c.opened.thread] : [])].filter(
-      (id) => id !== c.root,
-    ),
+  if (bound) {
+    const otherWorks = (await competingWorks(rt, key, c, f)).filter(
+      (x) => x.t.id !== bound.t.id && !sameWork(x.place.work, bound.place.work),
+    );
+    if (bound.place.work) {
+      if (
+        otherWorks.some((x) =>
+          workActive(rt.store.task(x.place.work!.slug, x.place.work!.ref), x.t),
+        )
+      )
+        return { kind: "wait", reason: "Another work thread is active for this case." };
+      return { kind: "bound", found: bound };
+    }
+    if (otherWorks.length === 1)
+      return threadBusy(bound.t)
+        ? { kind: "wait", reason: "The previous thread is still busy." }
+        : { kind: "bound", found: otherWorks[0]! };
+    if (otherWorks.length > 1) return { kind: "several", found: otherWorks };
+    return { kind: "bound", found: bound };
+  }
+  const ids = [...(c.candidates ?? []), ...(c.opened?.thread ? [c.opened.thread] : [])].filter(
+    (id) => id !== c.root,
   );
+  const { fit, reasons } = await choose(rt, key, f, c, ids);
   if (fit.length === 1) return { kind: "bound", found: fit[0]! };
-  if (fit.length > 1) return { kind: "several" };
+  if (fit.length > 1) return { kind: "several", found: fit };
   return { kind: "stop", code: code ?? reasons[0]?.code ?? "settings", reasons };
 }
 
@@ -400,29 +455,85 @@ export async function nameClient(rt: Runtime, c: CaseState, username: string | u
   }
 }
 
+const UNCONFIRMED_MISMATCH = "No matching unconfirmed update. Check the first pending update ID.";
+function checkRetry(c: CaseState, id: string, now: number) {
+  if (c.flight || (c.lease?.until ?? 0) > now)
+    throw new Error("An update is being delivered now. Try again after it ends.");
+  if (c.hold !== UNCONFIRMED || !id || c.pending[0]?.id !== id)
+    throw new Error(UNCONFIRMED_MISMATCH);
+}
+
 /** `bb agents routine case-bind`: the agent names the thread; every check stays the same. */
 export async function bindCase(
   rt: Runtime,
   slug: string,
-  a: { caseKey: string; thread: string; username?: string | undefined },
+  a: {
+    caseKey: string;
+    thread: string;
+    username?: string | undefined;
+    retryUnconfirmed?: string | undefined;
+  },
 ) {
   const root = rt.store.root;
-  const { key, c, from } = readCase(rt, slug, a.caseKey);
+  const retry = a.retryUnconfirmed;
+  const wanted = a.caseKey;
+  const { key, c, from } =
+    retry === undefined
+      ? readCase(rt, slug, wanted)
+      : transaction(root, (j) => {
+          const got = ownedCase(rt, j, slug, wanted);
+          checkRetry(got.c, retry, Date.now());
+          return { key: got.key, c: structuredClone(got.c), from: got.from };
+        });
   await nameClient(rt, c, a.username);
-  c.candidates = [a.thread];
+  const probe = { ...c, candidates: [a.thread] };
   const sections = await briefSections(rt, from);
   const t = await threadOf(rt, a.thread);
-  if (t?.sectionId && sections.has(t.sectionId)) c.section = t.sectionId;
-  const { fit, reasons } = await choose(rt, key, from, c, [a.thread]);
+  if (t?.sectionId && sections.has(t.sectionId)) probe.section = t.sectionId;
+  const { fit, reasons } = await choose(rt, key, from, probe, [a.thread]);
   const found = fit[0];
   if (!found) throw new Error(`Not bound: ${STOP[reasons[0]?.code ?? "settings"]}.`);
+  if (!found.place.work) {
+    const at = c.root ? await locate(rt, c, from) : null;
+    const owned =
+      (at && (("place" in at && !!at.place.work) || "wait" in at)) ||
+      (await competingWorks(rt, key, c, from)).length > 0;
+    if (owned) throw new Error("Not bound: current work owns this case.");
+  }
+  let oldWorkId: string | null = null;
+  if (found.place.work && c.work && !sameWork(c.work, found.place.work)) {
+    const oldTask = rt.store.task(c.work.slug, c.work.ref);
+    const id = oldTask?.threadId ?? c.root;
+    const oldT = id ? await threadOf(rt, id) : null;
+    if (
+      oldTask &&
+      !workFit(rt, c.work.slug, oldTask, oldTask.threadId ?? null) &&
+      workActive(oldTask, oldT)
+    )
+      oldWorkId = id || null;
+  }
   return transaction(root, (j) => {
-    const live = j.cases[key]!;
-    refuseBusy(live);
+    let live: CaseState;
+    if (retry !== undefined) {
+      const got = ownedCase(rt, j, slug, wanted);
+      if (got.key !== key) throw new Error(UNCONFIRMED_MISMATCH);
+      live = got.c;
+      checkRetry(live, retry, Date.now());
+      if (live.generation !== c.generation) throw new Error(UNCONFIRMED_MISMATCH);
+    } else {
+      live = j.cases[key]!;
+      refuseBusy(live);
+    }
     if (!bindPlaceOf(j, key, live, found.place)) throw new Error(`Not bound: ${STOP.taken}.`);
+    if (retry !== undefined) {
+      live.due = 0;
+      live.delay = 0;
+    }
     live.handles = c.handles;
-    live.candidates = [...new Set([a.thread, ...(live.candidates ?? [])])];
-    if (!key.startsWith(a.caseKey)) live.caseKey ??= a.caseKey;
+    live.candidates = [
+      ...new Set([a.thread, ...(oldWorkId ? [oldWorkId] : []), ...workIds(rt, live)]),
+    ];
+    if (!key.startsWith(wanted)) live.caseKey ??= wanted;
     return { key, thread: a.thread, pending: live.pending.length };
   });
 }

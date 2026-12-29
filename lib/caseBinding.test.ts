@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { bindCase, caseRows, namesClient } from "./caseBinding.ts";
-import { saveCaseFact } from "./caseDelivery.ts";
+import { saveCaseFact, sweepCases } from "./caseDelivery.ts";
 import { caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
 import {
   AMBIGUOUS,
@@ -28,7 +28,7 @@ test("a title names the client only by the whole @username", () => {
   expect(namesClient("Case ivan_testov", [HANDLE])).toBe(false);
 });
 
-test("one work thread is taken; a root wins over it; a bound work stays when a root appears", async () => {
+test("[S1] red a current work wins over an ordinary root in either candidate order", async () => {
   const w = await caseWorld();
   const task = w.work("thr_work");
   expect((await w.save(["thr_work"])).state).toBe("saved");
@@ -40,11 +40,10 @@ test("one work thread is taken; a root wins over it; a bound work stays when a r
   expect(w.state().pending).toHaveLength(3);
 
   const b = await caseWorld();
-  b.work("thr_work");
+  const other = b.work("thr_work");
   b.add("thr_root");
   await b.save(["thr_work", "thr_root"]);
-  expect(b.state().root).toBe("thr_root");
-  expect(b.state().work).toBeUndefined();
+  expect(b.state()).toMatchObject({ root: "thr_work", work: { slug: "w", ref: other.ref } });
 });
 
 test("two roots, or two works with no root, are saved for a choice, and the command makes it", async () => {
@@ -519,4 +518,67 @@ test("an emptied old case whose section two agents name is nobody's until its ne
   await w.save(["thr_root"]);
   expect(caseRows(w.rt, "s")).toMatchObject([{ thread: "thr_root", pending: 1 }]);
   expect(caseRows(w.rt, "w")).toEqual([]);
+});
+
+test("[S1] keep a manual case with no work skips section reads at dispatch", async () => {
+  const w = await caseWorld();
+  w.add("thr_old");
+  await w.save(["thr_old"]);
+  let bad = false;
+  const list = w.rt.sdk.threadSections.list;
+  w.rt.sdk.threadSections.list = async () => {
+    if (bad) throw Object.assign(new Error("unavailable"), { status: 503 });
+    return list();
+  };
+  const send = w.rt.sdk.threads.send;
+  w.rt.sdk.threads.send = async (a) => {
+    bad = true;
+    try {
+      return await send(a);
+    } finally {
+      bad = false;
+    }
+  };
+  await sweepCases(w.rt);
+  for (let i = 0; i < 4; i++) {
+    w.later();
+    await sweepCases(w.rt);
+  }
+  expect({ hold: w.state().hold, sends: w.sends.length, done: w.state().done.length }).toEqual({
+    hold: undefined,
+    sends: 1,
+    done: 1,
+  });
+});
+
+test("[S1] keep a bound manual root ignores an unreadable ordinary candidate on delivery", async () => {
+  const w = await caseWorld();
+  w.add("thr_old");
+  await w.save(["thr_old"]);
+  w.add("thr_other", { environmentId: "env2" });
+  await w.save(["thr_old", "thr_other"]);
+  const get = w.rt.sdk.environments.get;
+  w.rt.sdk.environments.get = async (a) => {
+    if (a.environmentId === "env2") throw Object.assign(new Error("missing"), { status: 404 });
+    return get(a);
+  };
+  for (let i = 0; i < 6; i++) {
+    w.later();
+    await sweepCases(w.rt);
+  }
+  expect(w.sends.map((s) => s.thread)).toEqual(["thr_old", "thr_old"]);
+});
+
+test("[S1] keep a handover to a bound manual root ignores another ordinary candidate read error", async () => {
+  const w = await caseWorld();
+  w.add("thr_old");
+  await w.save(["thr_old"]);
+  w.add("thr_other");
+  const get = w.rt.sdk.threads.get;
+  w.rt.sdk.threads.get = async (a) => {
+    if (a.threadId === "thr_other") throw Object.assign(new Error("failed"), { status: 500 });
+    return get(a);
+  };
+  await w.save(["thr_old", "thr_other"]);
+  expect(w.state().pending).toHaveLength(2);
 });

@@ -138,7 +138,7 @@ export type Journal = State & {
 export const retryMs = 300000;
 export const NO_BINDING = "Missing binding or execution settings";
 export const AMBIGUOUS = "ambiguous binding";
-const UNCONFIRMED = "Unconfirmed outcome. Check the case before retrying.";
+export const UNCONFIRMED = "Unconfirmed outcome. Check the case before retrying.";
 const RESUME_HEAD = "[Case update] Resume only the missing registered steps.";
 export const RESUME_TEXT = `${RESUME_HEAD} Use the previous fact in this thread. Never repeat filing or an earlier write. A step that answers insufficient or unavailable is final: report it as not checked with its findings and do not send the same material again.`;
 /** A resume request, also one saved by an earlier version with a shorter text. */

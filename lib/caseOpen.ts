@@ -8,13 +8,13 @@ import {
   choose,
   emptyCase,
   type Found,
-  locate,
   nameClient,
   namesClient,
   normHandle,
   ownedCase,
   readCase,
   refuseBusy,
+  resolvePlace,
   threadOf,
 } from "./caseBinding.ts";
 import {
@@ -125,10 +125,15 @@ export async function openCase(
       return { key, thread, opened, ready: false, pending: live.pending.length };
     });
 
+  const several = (fit: Found[]) =>
+    new Error(
+      `Not opened: several threads fit (${fit.map((x) => x.t.id).join(", ")}). Choose one with routine case-bind.`,
+    );
   if (c.root) {
-    const at = await locate(rt, c, from);
-    if ("place" in at) return bind(at, false);
-    if ("wait" in at) throw new Error(`Not opened: ${at.wait} Try again later.`);
+    const at = await resolvePlace(rt, key, c, from);
+    if (at.kind === "bound") return bind(at.found, false);
+    if (at.kind === "wait") throw new Error(`Not opened: ${at.reason} Try again later.`);
+    if (at.kind === "several") throw several(at.found);
   }
   // A creation whose outcome was never seen: its ticket finds the thread, or proves there is none.
   if (c.opened && !c.opened.thread) {
@@ -148,12 +153,14 @@ export async function openCase(
     else delete c.opened;
   }
   const own = c.opened?.thread;
-  const ids = [...(await clientThreads(rt, c)), ...(c.root ? [c.root] : []), ...(own ? [own] : [])];
+  const ids = [
+    ...(await clientThreads(rt, c)),
+    ...(c.candidates ?? []),
+    ...(c.root ? [c.root] : []),
+    ...(own ? [own] : []),
+  ];
   const { fit, reasons } = await choose(rt, key, from, c, ids);
-  if (fit.length > 1)
-    throw new Error(
-      `Not opened: several threads fit (${fit.map((x) => x.t.id).join(", ")}). Choose one with routine case-bind.`,
-    );
+  if (fit.length > 1) throw several(fit);
   if (fit[0]) return bind(fit[0], false);
   if (own && reasons.some((r) => r.thread === own && r.code === "settings"))
     return later(own, false);

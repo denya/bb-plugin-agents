@@ -2,7 +2,7 @@
   "A": {
     "contract.ts": 1,
     "lib/audience.ts": 2,
-    "lib/caseBinding.ts": 24,
+    "lib/caseBinding.ts": 22,
     "lib/caseDelivery.ts": 35,
     "lib/caseFollow.ts": 13,
     "lib/caseJournal.ts": 18,

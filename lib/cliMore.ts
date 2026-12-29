@@ -2046,15 +2046,26 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           type: "string",
           description: "The client's @username, for a case that does not hold it yet",
         },
+        "retry-unconfirmed": {
+          type: "string",
+          description:
+            "After checking that retry is safe, give the full ID of the first unconfirmed update. Terminal only.",
+        },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
+        const retryUnconfirmed = options["retry-unconfirmed"];
+        if (retryUnconfirmed !== undefined && ctx.threadId)
+          throw new PluginCliError("Retry an unconfirmed update from your terminal only.", {
+            code: "forbidden",
+          });
         const slug = needAgent(positionals.slug);
         const result = await ownCase(ctx.threadId, slug, () =>
           bindCase(rt, slug, {
             caseKey: positionals.caseKey,
             thread: options.thread,
             username: options.username,
+            retryUnconfirmed,
           }),
         );
         return out(
