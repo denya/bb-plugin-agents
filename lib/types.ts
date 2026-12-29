@@ -463,6 +463,45 @@ export interface TaskMatter {
   hidden?: boolean;
 }
 
+export type BriefPartKind =
+  | "background"
+  | "assignment"
+  | "user"
+  | "desk"
+  | "found"
+  | "shown"
+  | "request"
+  | "earlier"
+  | "technical"
+  | "dialogue"
+  | "run"
+  | "legacy";
+
+export interface BriefFileRef {
+  path: string;
+  digest: string;
+  length: number;
+}
+
+export interface BriefWorkspaceSlot {
+  kind: "scratch" | "home";
+  path?: string;
+  workDir?: string;
+  line: number;
+}
+
+export interface BriefPart {
+  kind: BriefPartKind;
+  text?: string;
+  join?: "\n" | "\n\n";
+  source?: Record<string, string | number | boolean>;
+  workspace?: BriefWorkspaceSlot;
+  /** S1: private handoff file descriptors created for this block, verified before dispatch. */
+  files?: BriefFileRef[];
+  /** S1: this technical block marks a named lasting matter. */
+  namedMatter?: true;
+}
+
 export interface TaskDialogue {
   agent: string;
   turn: string;
@@ -644,6 +683,9 @@ export interface Task {
   startOrigin?: "say" | "thread" | "routine";
   startTainted?: true;
   brief: string;
+  /** AGT-666: structured parts of the brief; used only when digest matches brief. */
+  briefParts?: BriefPart[];
+  briefPartsDigest?: string;
   /** AGT-660: explicit linked user messages preceding the turn that started this work. */
   dialogue?: TaskDialogue;
   lastInstruction: string | null;
@@ -737,6 +779,8 @@ export interface Task {
   /** B-146: the brief and workspace of a replacement thread not started yet (it may queue). */
   handover?: {
     brief: string;
+    briefParts?: BriefPart[];
+    briefPartsDigest?: string;
     projectId: string | null;
     environmentId: string | null;
     files?: PendingTell["files"];
@@ -2051,6 +2095,8 @@ export interface OwnerContinuation {
 /** AGT-308: an agent's follow-up held until a worker slot frees. */
 export interface PendingTell {
   text: string;
+  briefParts?: BriefPart[];
+  briefPartsDigest?: string;
   /** AGT-557: what the thread shows of it; absent on a row saved by an earlier build. */
   words?: string;
   files: Array<{ type: "localFile" | "localImage"; path: string; sourceProjectId: string }>;

@@ -78,6 +78,7 @@ import {
 } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent } from "./threadAgent.ts";
 import {
+  type BriefPart,
   LIMITS,
   notesLimitOf,
   type Routine,
@@ -89,6 +90,7 @@ import {
   type UserEntry,
 } from "./types.ts";
 import { verifierThreads } from "./verify.ts";
+import { briefPartsRecord } from "./workBrief.ts";
 import { defaultReasoning } from "./workerModel.ts";
 
 export const ROUTINE_TITLE_PREFIX = "⏰ ";
@@ -2007,10 +2009,18 @@ export async function routineBriefParts(
   cause: RoutineRun["cause"],
   payload: string | null,
   place: PlaceForTask | null = null,
-): Promise<{ brief: string; lead: string[]; data: string[]; workDir: string }> {
+): Promise<{
+  brief: string;
+  parts: BriefPart[];
+  lead: string[];
+  data: string[];
+  workDir: string;
+  hasWorkDir: boolean;
+}> {
   const workDir = workDirName();
   // AGT-511 (D-108): the agent's context leads, so routines of one agent share a prefix.
-  const head = [await routineContext(rt, slug), "", r.action.brief];
+  const contextText = await routineContext(rt, slug);
+  const head = [contextText, "", r.action.brief];
   const home = homeMode(r.action.where) ? await homeFolder(rt, slug, slug).catch(() => null) : null;
   // AGT-353 (D-043): the local skill the trigger names; the trigger block is its input.
   const skill = (cachedProbes(rt, slug)?.probes ?? []).find((p) => p.routineId === r.id)?.trigger
@@ -2085,13 +2095,8 @@ export async function routineBriefParts(
       : [];
   const identity = await rt.store.readFileText(slug, "identity");
   const language = `Result language: ${conversationLanguage(recentUserTexts(rt, slug), `${identity}\n${r.action.brief}`)}`;
-  const brief = [
-    ...head,
-    ...skillLines,
-    ...trigger,
-    ...probeLine,
-    ...memory,
-    ...waiting,
+  const runLines = [r.action.brief, ...skillLines, ...trigger, ...probeLine, ...memory, ...waiting];
+  const techLines = [
     "---",
     runLine,
     ...rules,
@@ -2100,7 +2105,20 @@ export async function routineBriefParts(
     ...browser,
     ...hint,
     language,
-  ].join("\n");
+  ];
+  const brief = [contextText, "", ...runLines, ...techLines].join("\n");
+  const wsLine = workspace.length ? 2 + rules.length : -1;
+  const parts: BriefPart[] = [
+    { kind: "run", text: contextText },
+    { kind: "run", text: runLines.join("\n"), join: "\n\n", source: { routine: r.id } },
+    {
+      kind: "technical",
+      text: techLines.join("\n"),
+      join: "\n",
+      source: { footer: true },
+      ...(wsLine >= 0 ? { workspace: { kind: "scratch", workDir, line: wsLine } } : {}),
+    },
+  ];
   const lead = [...head, ...probeLine, "---", ...rules, ...readLine, ...hint];
   const data = [
     RUN_FILE_HEAD(r.title),
@@ -2113,7 +2131,7 @@ export async function routineBriefParts(
     ...browser,
     language,
   ];
-  return { brief, lead, data, workDir };
+  return { brief, parts, lead, data, workDir, hasWorkDir: workspace.length > 0 };
 }
 
 /**
@@ -2405,7 +2423,8 @@ async function routineTask(
     ...(place ? { computer: { place: place.place } } : {}),
     wakeDelivery: null,
     brief: parts.brief,
-    ...(parts.brief.includes(`./${parts.workDir}/`) ? { workDir: parts.workDir } : {}),
+    ...briefPartsRecord(parts.brief, parts.parts),
+    ...(parts.hasWorkDir ? { workDir: parts.workDir } : {}),
     // AGT-511: the first message the same every run; this run's part in a file.
     ...(rt.settings.routineRunFile
       ? {

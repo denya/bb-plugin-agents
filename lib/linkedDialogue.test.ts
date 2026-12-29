@@ -226,6 +226,7 @@ test("[S1] keep an installed brief remains opaque after reload even with live li
   await dialogue(w, ["Omitted.", "Survivor."]);
   const t = await start(w);
   Reflect.deleteProperty(t, "dialogue");
+  Reflect.deleteProperty(t, "briefParts");
   t.brief = [words, note, block(["Survivor."])].join("\n\n");
   const saved = await reload(w, t);
   expect(await input(w, saved)).toBe(t.brief);
@@ -266,6 +267,7 @@ test("[S2] red exactly the complete budget fits and one more character spills on
   const parts = ["x".repeat(6000)];
   await dialogue(w, parts);
   const t = await start(w);
+  Reflect.deleteProperty(t, "briefParts");
   t.brief = t.brief.padEnd(WORK_BRIEF_LIMIT - 2 - block(parts).length, ".");
   const fit = await input(w, t);
   expect(fit.length).toBe(WORK_BRIEF_LIMIT);
@@ -434,6 +436,7 @@ test("[S2] keep an embedded earlier snapshot never doubles an installed excerpt"
   const w = await handoffWorld();
   const snapshot = await dialogue(w, ["Unsent earlier.", "Last linked."]);
   const task = await start(w);
+  Reflect.deleteProperty(task, "briefParts");
   Object.assign(task, { dialogue: snapshot, brief: `${note}\n\n${block(["Last linked."])}` });
   expect(await input(w, await reload(w, task))).toBe(task.brief);
 });
@@ -443,6 +446,7 @@ test("[S2] keep a full remote base cannot lose a character or be refused for a l
   remote(w);
   await dialogue(w, long);
   const t = await start(w);
+  Reflect.deleteProperty(t, "briefParts");
   t.brief = t.brief.padEnd(WORK_BRIEF_LIMIT, "!");
   expect(await input(w, t)).toBe(t.brief);
 });
@@ -507,6 +511,7 @@ test("[S2] keep the second check receives detached linked dialogue before the te
   // Non-detached S1 task is unchanged, and lastInstruction takes precedence without adding dialogue.
   const embedded: Task = {
     ...t,
+    briefParts: undefined,
     revision: t.revision + 1,
     brief: mainBrief,
     dialogue: t.dialogue ? { ...t.dialogue, detached: undefined } : undefined,

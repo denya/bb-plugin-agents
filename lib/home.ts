@@ -14,7 +14,7 @@
 import { boundFolders, insideFolders, routineOrigin, routineRootOf, tooBroad } from "./exchange.ts";
 import { AGENTS_ROOT_DENY, canonicalPath, expandPath, type Runtime } from "./runtime.ts";
 import { mapUnfencedLines } from "./seed.ts";
-import type { Task, Where } from "./types.ts";
+import type { BriefPart, Task, Where } from "./types.ts";
 
 export interface Home {
   /** Canonical path of the folder. */
@@ -101,4 +101,41 @@ export function withHomeLine(brief: string, path: string): string {
     return SCRATCH_LINES.some((p) => l.startsWith(p)) ? null : l;
   });
   return hasHome ? kept : `${kept}\n${line}`;
+}
+
+/** Update only recorded workspace slots on structured parts, leaving user/model text untouched. */
+export function withHomeLineParts(parts: readonly BriefPart[], path: string): BriefPart[] {
+  const line = homeBriefLine(path);
+  let hasHome = false;
+  const next = parts.map((part) => {
+    if (part.workspace?.kind === "home" && part.workspace.path === path) {
+      hasHome = true;
+      return part;
+    }
+    if (part.workspace?.kind === "scratch" && part.text !== undefined) {
+      const lines = part.text.split("\n");
+      lines.splice(part.workspace.line, 1);
+      const { workspace: _removed, ...rest } = part;
+      return { ...rest, text: lines.join("\n") };
+    }
+    if (part.kind === "legacy" && part.text) {
+      const kept = mapUnfencedLines(part.text, (l) => {
+        if (l === line) hasHome = true;
+        return SCRATCH_LINES.some((p) => l.startsWith(p)) ? null : l;
+      });
+      return kept === part.text ? part : { ...part, text: kept };
+    }
+    return part;
+  });
+  if (hasHome) return next;
+  const added: BriefPart = {
+    kind: "technical",
+    text: line,
+    join: "\n",
+    workspace: { kind: "home", path, line: 0 },
+  };
+  const dlg = next.findIndex((p) => p.kind === "dialogue");
+  if (dlg >= 0) next.splice(dlg, 0, added);
+  else next.push(added);
+  return next;
 }

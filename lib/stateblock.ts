@@ -165,7 +165,7 @@ function aboutLines(t: Task, entries: readonly PublicEntry[] | undefined): strin
   if (first?.kind === "user" && first.text.trim())
     out.push(`  asked: ${clip(one(first.workPick?.text ?? first.text), 160)}`);
   else {
-    const brief = one(ownBrief(t.brief));
+    const brief = one(ownBrief(t));
     if (brief) out.push(`  brief: ${clip(brief, 160)}`);
   }
   if (t.lastInstruction) out.push(`  last follow-up: ${clip(one(t.lastInstruction), 160)}`);

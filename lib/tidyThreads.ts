@@ -9,6 +9,7 @@ import { z } from "zod";
 import { isOpenMatter } from "./matters.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
+import { validBriefParts } from "./workBrief.ts";
 
 export interface TidyRow {
   slug: string;
@@ -34,8 +35,15 @@ const saved = z.object({
 });
 
 /** The agent gave the work its subject at the start: not a second message's doing. */
-const named = (t: Task) =>
-  t.matter?.title !== t.title || /This work is a lasting matter:|^Part of: /m.test(t.brief);
+const named = (t: Task) => {
+  const parts = validBriefParts(t);
+  return (
+    t.matter?.title !== t.title ||
+    (parts
+      ? parts.some((p) => p.kind === "technical" && p.namedMatter === true)
+      : /This work is a lasting matter:|^Part of: /m.test(t.brief))
+  );
+};
 
 /** Every shown thread of open work, with the reason it stays. Reads only. */
 export async function planTidy(rt: Runtime, keep: ReadonlySet<string>): Promise<TidyRow[]> {

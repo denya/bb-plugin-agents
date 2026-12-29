@@ -5,7 +5,8 @@ import { isLive } from "./requestLife.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
-import type { ExchangeItem, PublicEntry, Task } from "./types.ts";
+import type { BriefPart, ExchangeItem, PublicEntry, Task } from "./types.ts";
+import { appendBeforeDialogue, briefPartsRecord, validBriefParts } from "./workBrief.ts";
 
 /** Works and requests of one agent that may wait at once; they take no place in its queue. */
 export const MAX_WAITING = 3;
@@ -219,7 +220,17 @@ export async function giveResult(
   after: After,
   end: { result: string; dirty?: Dirty },
 ): Promise<void> {
-  task.brief = `${task.brief}\n\n${await resultOf(rt, slug, after, end.result, fileRef(rt, task))}`;
+  const block = await resultOf(rt, slug, after, end.result, fileRef(rt, task));
+  const valid = validBriefParts(task);
+  task.brief = `${task.brief}\n\n${block}`;
+  if (valid) {
+    const part: BriefPart = {
+      kind: "found",
+      text: block,
+      source: { after: after.ref },
+    };
+    Object.assign(task, briefPartsRecord(task.brief, appendBeforeDialogue(valid, part)));
+  }
   if (!end.dirty) return;
   task.startTainted = true;
   const origin = narrowest(task.startOrigin, end.dirty.origin);

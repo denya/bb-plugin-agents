@@ -116,7 +116,7 @@ import { handedOffLines } from "./handedOff.ts";
 import { ANSWER_FROM_FACTS, WORDS_DECIDE } from "./handoffPhrases.ts";
 import { planHandoff } from "./handoffPlan.ts";
 import { lastStep, type StepRow, stepLines } from "./handover.ts";
-import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
+import { type Home, homeForTask, homeMode, withHomeLine, withHomeLineParts } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { CHAT_LABELS, conversationLanguage } from "./language.ts";
@@ -293,7 +293,7 @@ import type {
   WakeDelivery,
   WorkerModel,
 } from "./types.ts";
-import { notesLimitOf, OPEN_STATES, type Unread } from "./types.ts";
+import { type BriefPart, notesLimitOf, OPEN_STATES, type Unread } from "./types.ts";
 import { rootMetric, rootOfExchange } from "./userRoot.ts";
 import { verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
@@ -318,6 +318,12 @@ import {
 } from "./watchdog.ts";
 import {
   agentSnapshot,
+  briefPartsOf,
+  briefPartsRecord,
+  handoffFileRefsInText,
+  renderBriefParts,
+  validBriefParts,
+  verifyWorkHandoffParts,
   verifyWorkHandoffs,
   withTaskDialogue,
   workerPlanHost,
@@ -6950,8 +6956,12 @@ export class Runtime {
     task.recovery = { phase: "spawning", cause, step: "restart", since: nowIso() };
 
     // Kept on the task: a start that waits for the browser gets it from drain.
+    const handoverBrief = handover?.brief ?? task.brief;
+    const taskParts = validBriefParts(task);
+    const handoverParts = handover?.parts ?? (taskParts ? structuredClone(taskParts) : undefined);
     task.handover = {
-      brief: handover ?? task.brief,
+      brief: handoverBrief,
+      ...(handoverParts ? briefPartsRecord(handoverBrief, handoverParts) : {}),
       projectId: opts.reuseEnv ? task.projectId : null,
       environmentId: opts.reuseEnv ? task.environmentId : null,
     };
@@ -6988,7 +6998,7 @@ export class Runtime {
     task: Task,
     oldThreadId: string,
     why: string,
-  ): Promise<string> {
+  ): Promise<{ brief: string; parts: BriefPart[] }> {
     let last = "";
     let steps: { done: string[]; unfinished: string[] } = { done: [], unfinished: [] };
     try {
@@ -7034,12 +7044,20 @@ export class Runtime {
       "Already done there: do not repeat it. A step that may have run (a file written, a draft saved, a message sent): check first. Never repeat an outward action that already happened. Verify uncertain steps with the target system or a receipt. Retry only if no effect is confirmed and authorization remains valid. Otherwise stop that step, report uncertainty and finish with STATUS: question.",
     ];
     task.priorWork = lines.join("\n");
-    return [
-      task.brief,
+    const tail = `${task.priorWork}${caseMark(this, task)}${sendMark(this, task)}`;
+    const baseParts = briefPartsOf(task).filter((p) => p.kind !== "dialogue");
+    const added = [
       ...(task.instructions ?? []).map((line) => `Earlier clarification (in order): ${line}`),
       ...(task.lastInstruction ? [`The latest instruction there: ${task.lastInstruction}`] : []),
-      `${task.priorWork}${caseMark(this, task)}${sendMark(this, task)}`,
+      tail,
     ].join("\n");
+    const files = handoffFileRefsInText(this, slug, added);
+    const parts: BriefPart[] = [
+      ...baseParts,
+      { kind: "earlier", text: added, join: "\n", ...(files.length ? { files } : {}) },
+      ...(task.dialogue?.detached ? [{ kind: "dialogue" as const }] : []),
+    ];
+    return { brief: renderBriefParts(parts), parts };
   }
 
   private async recordAuthFailure(task: Task) {
@@ -8310,12 +8328,28 @@ export class Runtime {
         return `could not write the run's data file: ${errMessage(err)}`;
       }
     }
-    const brief = split ? split.lead : (override.brief ?? h?.brief ?? task.brief);
-    let text = home ? withHomeLine(brief, home.path) : brief;
+    const sourceParts = split
+      ? undefined
+      : override.brief !== undefined
+        ? undefined
+        : h
+          ? validBriefParts(h)
+          : validBriefParts(task);
+    const brief = split
+      ? split.lead
+      : sourceParts
+        ? renderBriefParts(sourceParts)
+        : (override.brief ?? h?.brief ?? task.brief);
+    let text = home
+      ? sourceParts
+        ? renderBriefParts(withHomeLineParts(sourceParts, home.path))
+        : withHomeLine(brief, home.path)
+      : brief;
     try {
       let host: Promise<string | null> | undefined;
       const planHost = () => (host ??= workerPlanHost(this, where.environment));
-      await verifyWorkHandoffs(this, slug, brief, planHost);
+      if (sourceParts) await verifyWorkHandoffParts(this, slug, sourceParts, planHost);
+      else await verifyWorkHandoffs(this, slug, brief, planHost);
       if (!split && !override.brief && task.dialogue?.detached)
         text = await withTaskDialogue(this, slug, task, text, await planHost());
     } catch (err) {

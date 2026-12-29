@@ -5,9 +5,79 @@ import { sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { fence, mapUnfencedLines, renderBindings } from "./seed.ts";
-import type { PendingTell, Task, TaskDialogue } from "./types.ts";
+import type { BriefFileRef, BriefPart, PendingTell, Task, TaskDialogue } from "./types.ts";
 
 export const WORK_BRIEF_LIMIT = 30_000;
+
+/** One compatibility adapter for records saved without briefParts. Never mutates the record. */
+export function adaptLegacyBrief(brief: string): BriefPart[] {
+  return brief ? [{ kind: "legacy", text: brief }] : [];
+}
+
+/** Pair structured parts with the SHA-256 of the flat text they describe. */
+export function briefPartsRecord(flat: string, parts: BriefPart[]) {
+  return { briefParts: parts, briefPartsDigest: sha256(flat) };
+}
+
+/** Return structured parts only when present and matching the current flat text's digest. */
+export function validBriefParts(source: {
+  brief?: string;
+  text?: string;
+  briefParts?: BriefPart[];
+  briefPartsDigest?: string;
+}): BriefPart[] | undefined {
+  if (!Array.isArray(source.briefParts) || typeof source.briefPartsDigest !== "string")
+    return undefined;
+  const flat = source.brief ?? source.text ?? "";
+  return sha256(flat) === source.briefPartsDigest ? source.briefParts : undefined;
+}
+
+/** Structured parts when recorded and current, else one opaque legacy block. */
+export function briefPartsOf(source: {
+  brief?: string;
+  text?: string;
+  briefParts?: BriefPart[];
+  briefPartsDigest?: string;
+}): BriefPart[] {
+  return validBriefParts(source) ?? adaptLegacyBrief(source.brief ?? source.text ?? "");
+}
+
+/** Render non-empty parts in send order using each part's recorded join (default two LF). */
+export function renderBriefParts(parts: readonly BriefPart[]): string {
+  let out = "";
+  for (const part of parts) {
+    const text = part.text ?? "";
+    if (!text) continue;
+    out = out ? `${out}${part.join ?? "\n\n"}${text}` : text;
+  }
+  return out;
+}
+
+/** Strip only leading background parts, matching withoutBackground() on flat text. */
+export function withoutBackgroundParts(parts: readonly BriefPart[]): BriefPart[] {
+  let i = 0;
+  while (i < parts.length && parts[i]?.kind === "background") i++;
+  return parts.slice(i);
+}
+
+export function withoutBackgroundOf(
+  task: Pick<Task, "brief" | "briefParts" | "briefPartsDigest">,
+): string {
+  const parts = validBriefParts(task);
+  return parts ? renderBriefParts(withoutBackgroundParts(parts)) : withoutBackground(task.brief);
+}
+
+/** Append parts before any trailing dialogue reference marker so dialogue stays last. */
+export function appendBeforeDialogue(
+  parts: readonly BriefPart[],
+  ...added: BriefPart[]
+): BriefPart[] {
+  const out = [...parts];
+  const dlg = out.findIndex((p) => p.kind === "dialogue");
+  if (dlg >= 0) out.splice(dlg, 0, ...added);
+  else out.push(...added);
+  return out;
+}
 
 export async function agentSnapshot(rt: Runtime, slug: string) {
   const { agent, notes } = rt.store.require(slug);
@@ -108,9 +178,24 @@ export function renderRecentDialogue(dialogue: TaskDialogue | undefined): string
 }
 
 /** Place a detached dialogue snapshot back before the technical footer for the second check. */
-export function briefForCheck(task: Pick<Task, "brief" | "dialogue">): string {
-  const base = withoutBackground(task.brief);
+export function briefForCheck(
+  task: Pick<Task, "brief" | "briefParts" | "briefPartsDigest" | "dialogue">,
+): string {
   const block = task.dialogue?.detached ? renderRecentDialogue(task.dialogue) : "";
+  const valid = validBriefParts(task);
+  if (valid) {
+    const parts = withoutBackgroundParts(valid).filter((p) => p.kind !== "dialogue");
+    if (!block) return renderBriefParts(parts);
+    const footerAt = parts.findIndex((p) => p.kind === "technical" && p.source?.footer === true);
+    const at = footerAt >= 0 ? footerAt : parts.findIndex((p) => p.kind === "technical");
+    if (at < 0) return joinWorkBlocks(renderBriefParts(parts), block);
+    return renderBriefParts([
+      ...parts.slice(0, at),
+      { kind: "dialogue", text: block },
+      ...parts.slice(at),
+    ]);
+  }
+  const base = withoutBackground(task.brief);
   if (!block) return base;
   let placed = false;
   const out = mapUnfencedLines(base, (line) => {
@@ -201,6 +286,17 @@ export const joinWorkBlocks = (...blocks: string[]) => blocks.filter(Boolean).jo
  * AGT-642: `part` (the desk's text for this work) stays inline like them; of the
  * two, the longer one goes to a file first.
  */
+async function writeHandoffRef(
+  rt: Runtime,
+  slug: string,
+  content: string,
+  ref: string,
+): Promise<{ pointer: string; file: BriefFileRef }> {
+  const pointer = await rt.store.handoffText(slug, content, 0, ref);
+  const path = pointer.slice(pointer.indexOf(": ") + 2);
+  return { pointer, file: { path, digest: sha256(content), length: content.length } };
+}
+
 export async function boundWorkerBrief(
   rt: Runtime,
   slug: string,
@@ -228,9 +324,16 @@ export async function boundWorkerBrief(
   let part = parts.part ? `${parts.part.heading}\n${fence(parts.part.text, true)}` : "";
   let context = joinWorkBlocks(aside, parts.context);
   const staticBackground = parts.staticBackground ?? "";
+  const files: {
+    context?: BriefFileRef;
+    found?: BriefFileRef;
+    part?: BriefFileRef;
+    primary?: BriefFileRef;
+    lead?: BriefFileRef;
+  } = {};
   const over = (...blocks: string[]) => joinWorkBlocks(...blocks).length > WORK_BRIEF_LIMIT;
   if (!over(staticBackground, lead, primary, part, found, context, technical))
-    return { staticBackground, lead, primary, part, found, context };
+    return { staticBackground, lead, primary, part, found, context, files, overflowed: false };
   context = joinWorkBlocks(staticBackground, context);
   // The browser VM is separate from the worker. A worker on a different host
   // cannot read our private files, so do not give it a dead pointer.
@@ -253,7 +356,7 @@ export async function boundWorkerBrief(
         const less = { ...texts, found: "", context: rest };
         for (const p of aside || found ? [whole, less] : [whole])
           if (!over(staticBackground, lead, p.primary, p.part, p.found, p.context, technical))
-            return { staticBackground, lead, ...p };
+            return { staticBackground, lead, ...p, files, overflowed: true };
       }
     }
     throw new Error(
@@ -261,32 +364,51 @@ export async function boundWorkerBrief(
     );
   }
   if (context) {
-    const line = `Read the full reference context from this private file if needed. ${await rt.store.handoffText(slug, context, 0, ref)}`;
+    const written = await writeHandoffRef(rt, slug, context, ref);
+    files.context = written.file;
+    const line = `Read the full reference context from this private file if needed. ${written.pointer}`;
     context =
       aside && parts.shownLabel
         ? `Previous reply shown to the user (reference), word for word — ${parts.shownLabel}:\n${line}`
         : line;
   }
-  if (over(lead, primary, part, found, context, technical) && found)
-    found = `Already found by the agent that asked:\nRead the result already found in this private file before working. ${await rt.store.handoffText(slug, found, 0, ref)}`;
-  const wholeInFile = async (head: string, text: string) =>
-    `${head}\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, text, 0, ref)}`;
+  if (over(lead, primary, part, found, context, technical) && found) {
+    const written = await writeHandoffRef(rt, slug, found, ref);
+    files.found = written.file;
+    found = `Already found by the agent that asked:\nRead the result already found in this private file before working. ${written.pointer}`;
+  }
+  const wholeInFile = async (head: string, text: string) => {
+    const written = await writeHandoffRef(rt, slug, text, ref);
+    return {
+      text: `${head}\nRead the complete instruction in this private file before working. ${written.pointer}`,
+      file: written.file,
+    };
+  };
   const partToFile = async () => {
-    if (parts.part && over(lead, primary, part, found, context, technical))
-      part = await wholeInFile(parts.part.heading, parts.part.text);
+    if (parts.part && over(lead, primary, part, found, context, technical)) {
+      const written = await wholeInFile(parts.part.heading, parts.part.text);
+      part = written.text;
+      files.part = written.file;
+    }
   };
   const partFirst = part.length > primary.length;
   if (partFirst) await partToFile();
-  if (over(lead, primary, part, found, context, technical) && primary)
-    primary = await wholeInFile(heading, original);
+  if (over(lead, primary, part, found, context, technical) && primary) {
+    const written = await wholeInFile(heading, original);
+    primary = written.text;
+    files.primary = written.file;
+  }
   if (!partFirst) await partToFile();
-  if (over(lead, primary, part, found, context, technical) && lead)
-    lead = `Assignment from the agent that asked (your part of the work):\nRead the complete instruction in this private file before working. ${await rt.store.handoffText(slug, lead, 0, ref)}`;
+  if (over(lead, primary, part, found, context, technical) && lead) {
+    const written = await writeHandoffRef(rt, slug, lead, ref);
+    files.lead = written.file;
+    lead = `Assignment from the agent that asked (your part of the work):\nRead the complete instruction in this private file before working. ${written.pointer}`;
+  }
   if (over(lead, primary, part, found, context, technical))
     throw new Error(
       "Cannot deliver this work: the technical envelope exceeds the worker input limit.",
     );
-  return { staticBackground: "", lead, primary, part, found, context };
+  return { staticBackground: "", lead, primary, part, found, context, files, overflowed: true };
 }
 
 /** Kept free in a text that earlier work may join: the line naming its file, and the matter's. */
@@ -306,18 +428,54 @@ export async function appendEarlierWork(
   hostId: string | null,
   staticBackground = "",
 ) {
-  const full = joinWorkBlocks(staticBackground, text, earlier);
-  if (full.length <= WORK_BRIEF_LIMIT) return full;
-  earlier = joinWorkBlocks(earlier, staticBackground);
+  const { text: out } = await appendEarlierWorkParts(
+    rt,
+    slug,
+    ref,
+    text ? [{ kind: "legacy", text }] : [],
+    { text: earlier },
+    hostId,
+    staticBackground,
+  );
+  return out;
+}
+
+export async function appendEarlierWorkParts(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  textParts: readonly BriefPart[],
+  earlier: { text: string; parts?: readonly BriefPart[] },
+  hostId: string | null,
+  staticBackground = "",
+): Promise<{ text: string; parts: BriefPart[] }> {
+  const text = renderBriefParts(textParts);
+  const full = joinWorkBlocks(staticBackground, text, earlier.text);
+  if (full.length <= WORK_BRIEF_LIMIT) {
+    const bg: BriefPart[] = staticBackground
+      ? [{ kind: "background", text: staticBackground }]
+      : [];
+    const tail: BriefPart[] = earlier.parts
+      ? [...earlier.parts]
+      : earlier.text
+        ? [{ kind: "earlier", text: earlier.text }]
+        : [];
+    return { text: full, parts: [...bg, ...textParts, ...tail] };
+  }
+  const combined = joinWorkBlocks(earlier.text, staticBackground);
   if (!hostId || hostId !== rt.primaryHostId)
     throw new Error(
       "Cannot deliver earlier work: its worker cannot read the private handoff file on the primary host.",
     );
-  const pointer = `Read the earlier work in this private file before working. ${await rt.store.handoffText(slug, earlier, 0, ref)}`;
+  const written = await writeHandoffRef(rt, slug, combined, ref);
+  const pointer = `Read the earlier work in this private file before working. ${written.pointer}`;
   const bounded = joinWorkBlocks(text, pointer);
   if (bounded.length > WORK_BRIEF_LIMIT)
     throw new Error("Cannot deliver earlier work within the worker input limit.");
-  return bounded;
+  return {
+    text: bounded,
+    parts: [...textParts, { kind: "earlier", text: pointer, files: [written.file] }],
+  };
 }
 
 /**
@@ -327,16 +485,23 @@ export async function appendEarlierWork(
  */
 export async function changeUnstarted(
   task: Task,
-  change: (brief: string) => string | Promise<string>,
+  change: (
+    brief: string,
+    parts: BriefPart[],
+  ) => { brief: string; parts: BriefPart[] } | Promise<{ brief: string; parts: BriefPart[] }>,
 ): Promise<(files?: PendingTell["files"]) => void> {
   const h = task.handover;
-  const brief = await change(task.brief);
-  const own = h ? (h.brief === task.brief ? brief : await change(h.brief)) : "";
+  const baseParts = briefPartsOf(task);
+  const next = await change(renderBriefParts(baseParts), baseParts);
+  const ownBase = h ? briefPartsOf(h) : null;
+  const own = h && ownBase ? await change(renderBriefParts(ownBase), ownBase) : null;
   return (files = []) => {
-    task.brief = brief;
+    task.brief = next.brief;
+    Object.assign(task, briefPartsRecord(next.brief, next.parts));
     delete task.runBrief;
-    if (!h) return;
-    h.brief = own;
+    if (!h || !own) return;
+    h.brief = own.brief;
+    Object.assign(h, briefPartsRecord(own.brief, own.parts));
     // A list of its own is all the start attaches; a file already in it is not attached twice.
     for (const f of h.files ? files : [])
       if (!h.files?.some((x) => x.path === f.path && x.sourceProjectId === f.sourceProjectId))
@@ -359,31 +524,22 @@ export async function workerPlanHost(
 const WORK_FILE_LINES =
   /^Read (?:the complete instruction in this private file before working|the full reference context from this private file if needed|the earlier work in this private file before working|the result already found in this private file before working)\. Full text \((\d+) characters\): (.+)$/;
 
-/** Recheck delayed delivery, including a queued work item that changed host or outlived its file. */
-export async function verifyWorkHandoffs(
+async function verifyHandoffFileRefs(
   rt: Runtime,
   slug: string,
-  text: string,
+  files: readonly BriefFileRef[],
   host: () => Promise<string | null>,
 ) {
-  const dir = join(`${resolve(rt.store.root)}-handoffs`, slug);
-  const files: Array<{ path: string; digest: string; length: number }> = [];
-  mapUnfencedLines(text, (line) => {
-    const match = WORK_FILE_LINES.exec(line);
-    const path = match?.[2];
-    if (path && dirname(path) === dir) {
-      const digest = /^t_[a-z0-9_]+\.([a-f0-9]{64})\.txt$/i.exec(basename(path))?.[1];
-      if (digest) files.push({ path, digest, length: Number(match?.[1]) });
-    }
-    return line;
-  });
   if (!files.length) return;
+  const dir = join(`${resolve(rt.store.root)}-handoffs`, slug);
   if (!rt.primaryHostId || (await host()) !== rt.primaryHostId)
     throw new Error(
       "Cannot deliver this work in full: the worker cannot read its private handoff on this host.",
     );
   for (const { path, digest, length } of files) {
-    const stat = await lstat(path).catch(() => null);
+    const valid =
+      dirname(path) === dir && /^t_[a-z0-9_]+\.[a-f0-9]{64}\.txt$/i.test(basename(path));
+    const stat = valid ? await lstat(path).catch(() => null) : null;
     const content =
       stat?.isFile() && (stat.mode & 0o777) === 0o600
         ? await readFile(path, "utf8").catch(() => null)
@@ -393,4 +549,46 @@ export async function verifyWorkHandoffs(
         "Cannot deliver this work in full: its private handoff is missing or changed.",
       );
   }
+}
+
+/** Recheck delayed delivery from recorded descriptors only (legacy parts fall back to scanner). */
+export async function verifyWorkHandoffParts(
+  rt: Runtime,
+  slug: string,
+  parts: readonly BriefPart[],
+  host: () => Promise<string | null>,
+) {
+  const files: BriefFileRef[] = [];
+  for (const part of parts) {
+    if (part.files?.length) files.push(...part.files);
+    else if (part.kind === "legacy" && part.text)
+      await verifyWorkHandoffs(rt, slug, part.text, host);
+  }
+  await verifyHandoffFileRefs(rt, slug, files, host);
+}
+
+/** Extract verified-shape handoff file descriptors from unfenced flat text. */
+export function handoffFileRefsInText(rt: Runtime, slug: string, text: string): BriefFileRef[] {
+  const dir = join(`${resolve(rt.store.root)}-handoffs`, slug);
+  const files: BriefFileRef[] = [];
+  mapUnfencedLines(text, (line) => {
+    const match = WORK_FILE_LINES.exec(line);
+    const path = match?.[2];
+    if (path && dirname(path) === dir) {
+      const digest = /^t_[a-z0-9_]+\.([a-f0-9]{64})\.txt$/i.exec(basename(path))?.[1];
+      if (digest) files.push({ path, digest, length: Number(match?.[1]) });
+    }
+    return line;
+  });
+  return files;
+}
+
+/** Recheck delayed delivery, including a queued work item that changed host or outlived its file. */
+export async function verifyWorkHandoffs(
+  rt: Runtime,
+  slug: string,
+  text: string,
+  host: () => Promise<string | null>,
+) {
+  await verifyHandoffFileRefs(rt, slug, handoffFileRefsInText(rt, slug, text), host);
 }
