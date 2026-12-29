@@ -3,14 +3,17 @@
 
 import { expect, test } from "bun:test";
 import { z } from "zod";
+import { cardLive } from "./cardAsk.ts";
 import { setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick, userTurn, waitFor } from "./fakes.ts";
-import { summarize } from "./ops.ts";
-import { answerQuestion, heldQuestionLines } from "./questionRoute.ts";
+import { summarize, tasksList } from "./ops.ts";
+import { answerQuestion, decideCard, heldQuestionLines } from "./questionRoute.ts";
+import { Roles } from "./roles.ts";
+import { Runtime } from "./runtime.ts";
 import { confirmedResult, saysNothing } from "./saysNothing.ts";
 import { buildFrontDeskInput } from "./stateblock.ts";
 import { newAgentJson, Store } from "./store.ts";
-import type { AgentEntry, Task } from "./types.ts";
+import type { AgentEntry, Task, TaskEntry } from "./types.ts";
 
 const NOTHING = ["", "  ", "null", "NULL", '"null"', "`None`", "«nil»", "undefined", "N/A", "-"];
 
@@ -36,9 +39,11 @@ async function world() {
   setReturnScheduler((run) => void setTimeout(run, 0));
   const rows: Array<Record<string, unknown>> = [];
   const cards = new Map<string, Record<string, unknown>>();
+  const stopped: string[] = [];
   let sent = 0;
   const read = { error: null as Error | null };
   const { rt, store, root } = await fakeRuntime({
+    stop: async ({ threadId }: { threadId: string }) => stopped.push(threadId),
     get: async (a: Record<string, unknown>) => ({
       id: a.threadId,
       environmentId: null,
@@ -135,7 +140,7 @@ async function world() {
     await store.run(slug, () => rt.checkInteractions(slug));
   };
   const notes = () => store.view("s").filter((e): e is AgentEntry => e.kind === "agent");
-  return { rt, store, root, cards, read, work, ask, says, ends, notes };
+  return { rt, store, root, cards, stopped, read, work, ask, says, ends, notes };
 }
 
 const ALLOWED = { status: "resolved", resolution: { decision: "allow_once" } };
@@ -414,4 +419,144 @@ test("«null» as a confirmed result is not published, and stored ones are not s
   await w.store.append("s", { ...old, eventKey: "thr_fd:turn9:agent" });
   expect(w.notes().map((e) => e.eventKey?.split(":")[0])).toEqual(["confirmed", "thr_fd"]);
   expect(w.store.require("s").chat.filter((e) => e.kind === "agent")).toHaveLength(3);
+});
+
+// AGT-657: the earlier run received a follow-up after the next run had finished.
+async function routineFollowUp() {
+  const w = await world();
+  const routine = "rt_00000001";
+  const run = (id: string, task: string, firedAt: string) => ({
+    id,
+    routine,
+    task,
+    firedAt,
+    scheduledFor: firedAt,
+    slot: id,
+    rev: 1,
+    cause: "schedule" as const,
+    note: null,
+  });
+  const first = run("rr_first", "t_first", "2026-01-01T10:00:00Z");
+  const next = run("rr_next", "t_next", "2026-01-01T11:00:00Z");
+  w.store
+    .require("s")
+    .routines.runs.push({ ...first, status: "reported" }, { ...next, status: "quiet" });
+  const task = w.work(first.task, {
+    where: { mode: "scratch" },
+    routine: {
+      id: routine,
+      run: first.id,
+      rev: 1,
+      title: "Check",
+      report: "always",
+      cause: "schedule",
+    },
+    revision: 4,
+    startOrigin: "thread",
+    createdAt: first.firedAt,
+    startedAt: "2026-01-01T12:00:00Z",
+  });
+  w.rt.approvalExplainer = async () => ({ what: "Build", why: "Approval required" });
+  await w.ask(task, "int_a");
+  expect(task.needsYou?.interactionId).toBe("int_a");
+  await waitFor(() => task.needsYou?.approval?.summaryState === "ready");
+  return { ...w, task, thread: { id: task.threadId } as Parameters<Runtime["onThreadEvents"]>[0] };
+}
+
+function approvalLine(rt: Runtime, id = "int_a") {
+  const entry = rt.store
+    .view("s")
+    .find((e): e is TaskEntry => e.kind === "task" && e.cardId === id);
+  if (!entry) throw new Error("Missing card");
+  const task = tasksList(rt, "s").find((t) => t.ref === entry.task);
+  return {
+    live: cardLive(entry, task),
+    outcome: entry.cardOutcome,
+    waiting: summarize(rt, "s").needsYou,
+  };
+}
+
+test("[S1] red: a worker event folds the approved follow-up without another ask or turn end", async () => {
+  const w = await routineFollowUp();
+  expect(approvalLine(w.rt).live).toBe(true);
+  Object.assign(w.cards.get("int_a")!, ALLOWED);
+  w.rt.onThreadEvents(w.thread);
+  await w.store.run("s", async () => {});
+  expect(approvalLine(w.rt)).toEqual({ live: false, outcome: "done", waiting: 0 });
+  expect(w.task).toMatchObject({ state: "running", needsYou: null, revision: 4 });
+  await w.rt.checkInteractions("s");
+  expect(w.store.view("s").filter((e) => e.kind === "task" && e.event === "started")).toHaveLength(
+    1,
+  );
+});
+
+test("[S1] red: a saved pending approval answered after reload closes on reconciliation", async () => {
+  const w = await routineFollowUp();
+  await w.store.saveRoutines("s");
+  await w.store.run("s", async () => {});
+  w.rt.dispose();
+  const store = new Store(w.root);
+  await store.loadAll();
+  const { agent, tasks, routines } = store.require("s");
+  expect(routines.runs).toHaveLength(2);
+  const roles = new Roles();
+  roles.rebuild([{ agent, tasks: tasks.tasks }]);
+  const rt = new Runtime(w.rt.bb, store, roles, w.rt.settings);
+  await store.run("s", () => rt.reconcile("s", false));
+  expect(approvalLine(rt).live).toBe(true);
+  Object.assign(w.cards.get("int_a")!, ALLOWED);
+  await store.run("s", () => rt.reconcile("s", false));
+  expect(approvalLine(rt)).toEqual({ live: false, outcome: "done", waiting: 0 });
+  expect(store.task("s", w.task.ref)?.state).toBe("running");
+});
+
+test("[S1] red: thread.active cannot stop a live approval on the earlier run's follow-up", async () => {
+  const w = await routineFollowUp();
+  w.rt.onThreadActive(w.thread);
+  await w.store.run("s", async () => {});
+  expect(w.stopped).toEqual([]);
+  expect(approvalLine(w.rt).live).toBe(true);
+  await w.ends("int_a", { status: "resolved", resolution: { decision: "deny" } });
+  expect(approvalLine(w.rt)).toEqual({ live: false, outcome: "declined", waiting: 0 });
+});
+
+test("[S1] keep: the next identical command under a different pending id still waits", async () => {
+  const w = await routineFollowUp();
+  Object.assign(w.cards.get("int_a")!, ALLOWED);
+  await w.ask(w.task, "int_b");
+  await w.rt.checkInteractions("s");
+  expect(approvalLine(w.rt)).toEqual({ live: false, outcome: "done", waiting: 1 });
+  expect(approvalLine(w.rt, "int_b").live).toBe(true);
+  expect(w.task.needsYou?.interactionId).toBe("int_b");
+});
+
+test("[S1] keep: the same worker event already settles when there is no later run", async () => {
+  const w = await routineFollowUp();
+  w.store.require("s").routines.runs.pop();
+  Object.assign(w.cards.get("int_a")!, ALLOWED);
+  w.rt.onThreadEvents(w.thread);
+  await w.store.run("s", async () => {});
+  expect(approvalLine(w.rt)).toEqual({ live: false, outcome: "done", waiting: 0 });
+});
+
+test("[S1] keep: a plugin decision still settles the provider card directly", async () => {
+  const w = await routineFollowUp();
+  await w.store.run("s", () =>
+    decideCard(w.rt, "s", w.task, "allow", { by: "the user", settle: "answered" }),
+  );
+  expect(w.cards.get("int_a")).toMatchObject(ALLOWED);
+  expect(approvalLine(w.rt)).toEqual({ live: false, outcome: "done", waiting: 0 });
+});
+
+test("[S1] keep: explicit replacement and a historical question still prevent revival", async () => {
+  for (const marked of [true, false]) {
+    const w = await routineFollowUp();
+    if (marked) w.task.supersededBy = "t_next";
+    else w.task.needsYou = { type: "question", text: "Continue?", interactionId: null };
+    await w.ends("int_a", ALLOWED);
+    w.rt.onThreadActive(w.thread);
+    await w.store.run("s", async () => {});
+    expect(w.stopped).toEqual([w.thread.id]);
+    expect(w.task.state).toBe("needs_you");
+  }
 });

@@ -346,7 +346,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-569: +5: read-only unfinished probe event count on failed cards while pending is live,
 // user Stop unchanged, corrupt delivery.sqlite fallback, no count after settlement or on non-probe
 // work (lib/probeUnfinished.test.ts).
-const TEST_CEILING = 2544;
+// AGT-657: +7 for approval settlement on routine follow-ups and reload (lib/cardNotice.test.ts).
+const TEST_CEILING = 2551;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -2449,6 +2449,15 @@ export function supersededRuns(tasks: readonly Task[], routineId: string, newRef
 export function hasNewerRun(rt: Runtime, slug: string, task: Task): boolean {
   if (!task.routine) return false;
   if (task.supersededBy) return true;
+  // AGT-657: a live approval blocks the worker; run history alone cannot supersede it.
+  if (
+    task.state === "needs_you" &&
+    task.needsYou?.type === "approval" &&
+    task.needsYou.interactionId &&
+    !task.needsYou.dismissedAt
+  ) {
+    return false;
+  }
   const runs = rt.store.get(slug)?.routines.runs ?? [];
   const mine = runs.find((x) => x.id === task.routine?.run);
   if (!mine) return false;
