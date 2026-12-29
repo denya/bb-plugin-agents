@@ -358,7 +358,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-659 B: +17 handoff acceptance checks including N3/P3 relay-file regressions (lib/deferredParts.test.ts).
 // AGT-661 S1: +6 for overlapping worker stops and unchanged plugin-only reconciliation.
 // AGT-661 S2: +7 for missing run rows, archive counts and prior terminal cards.
-const TEST_CEILING = 2659;
+// AGT-662: +10 checks for user messages in worker briefs, files and card comments.
+// AGT-662 review: +4 regressions for say/thread relays, tainted same-id relay, numeric userRecords id and remote say relay.
+// AGT-662 recheck: +2 for a relay of a relay whose chats share a local id.
+const TEST_CEILING = 2675;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -69,6 +69,7 @@ import {
   postRequest,
   RETURN_TEXT_MAX,
   requestBlock,
+  requestUsers,
   returnFor,
   routineBannedTask,
   routineLineage,
@@ -150,6 +151,7 @@ import {
 } from "./taskLife.ts";
 import { joinWords, shownWords, workerText } from "./threadMessage.ts";
 import { turnAuthority } from "./turnAuthority.ts";
+import { runText } from "./turnRun.ts";
 import {
   charCount,
   LIMITS,
@@ -162,7 +164,7 @@ import {
   type Where,
   type WorkerModel,
 } from "./types.ts";
-import { rootCode, rootMetric, rootOfRun } from "./userRoot.ts";
+import { isRequestRoot, rootCode, rootMetric, rootOfRun } from "./userRoot.ts";
 import {
   appendEarlierWork,
   boundWorkerBrief,
@@ -714,7 +716,7 @@ function requireWorkInstruction(rt: Runtime, slug: string, text: string, ctx: Ha
  * AGT-577 (D-144): the request of another agent this turn works on, with what came
  * with it; null in a turn of the agent's own. A work's wake finds it by its exchange.
  */
-function assignmentOfTurn(rt: Runtime, slug: string) {
+function assignmentOfTurn(rt: Runtime, slug: string, ctxSource?: HandoffContext["userSource"]) {
   const x = exchangeOfTurn(rt, slug);
   if (!x || handoffKind({ worker: slug, exchange: x }) === "user") return null;
   const item = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id && i.to === slug);
@@ -727,6 +729,72 @@ function assignmentOfTurn(rt: Runtime, slug: string) {
     !item && entry?.sender.kind === "agent" && !entry.sender.returnOf
       ? entry.sender.inline
       : undefined;
+  const said = item?.userReference ?? item?.userSource;
+  const extraWords: string[] = [];
+  let source = item?.source?.line ? undefined : item?.source;
+  if (item) {
+    let records: ReturnType<typeof requestUsers> = null;
+    try {
+      if (
+        item.userRecords === undefined ||
+        (Array.isArray(item.userRecords) &&
+          item.userRecords.every(
+            (r) => !!r && typeof r.agent === "string" && typeof r.entryId === "string",
+          ))
+      )
+        records = requestUsers(rt, x.asker, item);
+    } catch {
+      records = null;
+    }
+    const canon = (agent: string, entryId: string) =>
+      requestUsers(rt, agent, { quotes: [{ quote: { entryId }, agent }] })?.[0];
+    const root =
+      item.userRoot &&
+      typeof item.userRoot.agent === "string" &&
+      typeof item.userRoot.entryId === "string" &&
+      !isRequestRoot(item.userRoot)
+        ? item.userRoot
+        : undefined;
+    const canonRoot = root ? canon(root.agent, root.entryId) : undefined;
+    const seen = new Set<string>();
+    const lead = ctxSource ?? said;
+    if (lead?.text && typeof lead.entryId === "string" && lead.entryId) {
+      const id = lead.entryId;
+      const fromSource = !!ctxSource || !item.userReference;
+      let matches = fromSource
+        ? []
+        : (records?.filter((r) => canon(r.agent, id)?.entryId === r.entryId) ?? []);
+      if (matches.length > 1)
+        matches = matches.filter((r) => rt.store.entry(r.agent, id)?.ts === lead.ts);
+      const leadAgent = fromSource
+        ? x.asker
+        : matches.length === 1
+          ? matches[0]?.agent
+          : matches.length === 0
+            ? x.asker
+            : undefined;
+      const c = leadAgent ? canon(leadAgent, id) : undefined;
+      if (c) seen.add(rootCode(c));
+    }
+    const directQuote =
+      item.origin === "user" && canonRoot?.agent === x.asker && source && !source.found
+        ? source.quote
+        : undefined;
+    const rootText =
+      canonRoot && seen.has(rootCode(canonRoot)) ? undefined : item.currentWords || directQuote;
+    if (rootText) {
+      extraWords.push(rootText);
+      if (canonRoot) seen.add(rootCode(canonRoot));
+      if (!item.currentWords && directQuote) source = undefined;
+    }
+    for (const rec of records ?? []) {
+      if (seen.has(rootCode(rec))) continue;
+      const u = rt.store.get(rec.agent) ? rt.store.entry(rec.agent, rec.entryId) : undefined;
+      if (u?.kind !== "user" || u.sender.kind !== "user") continue;
+      const t = runText(rt, rec.agent, u, true);
+      if (t) extraWords.push(t);
+    }
+  }
   return {
     asker: rt.store.get(x.asker)?.agent.name ?? x.asker,
     request,
@@ -735,13 +803,11 @@ function assignmentOfTurn(rt: Runtime, slug: string) {
     inlineShown: !!raw && !!inline?.shown,
     card: item?.boardCard,
     /** The user's words that came along, for a turn whose own rules give none. */
-    said: item?.userReference ?? item?.userSource,
-    currentWords: item?.currentWords,
+    said,
+    extraWords,
     /** The plugin's own record of the request, not only its message. */
     stored: !!item,
-    found: item
-      ? foundBlocks({ ...item, source: item.source?.line ? undefined : item.source })
-      : "",
+    found: item ? foundBlocks({ ...item, source }) : "",
   };
 }
 
@@ -765,7 +831,7 @@ async function workHandoff(
 ) {
   const { ref, note, ctx, card, technical, staticBackground, background, hostId } = work;
   const source = ctx.userSource;
-  const task = assignmentOfTurn(rt, slug);
+  const task = assignmentOfTurn(rt, slug, source);
   const origin = behalfLine(rt, slug);
   // AGT-642: the desk's text always goes along as written. With neither the user's words nor
   // an assignment it is the instruction itself.
@@ -776,11 +842,12 @@ async function workHandoff(
   // D-144: between agents the request leads, then the user's words, then the facts found.
   // Words the turn's rules do not take as an approval still say what the user meant.
   const said = source ?? task?.said;
+  const extraWords = task && !task.inlineWords ? task.extraWords : [];
   const assignment = !task
     ? ""
     : task.raw
       ? task.request
-      : assignmentBlock(task.asker, task.request, !!said);
+      : assignmentBlock(task.asker, task.request, !!(said?.text || extraWords.length));
   const peerHeading = source ? USER_SOURCE_HEADING : USER_REFERENCE_HEADING;
   const heading = task
     ? peerHeading
@@ -792,7 +859,7 @@ async function workHandoff(
       ? ""
       : joinWorkBlocks(
           wordsBlock({ userSource: said }, peerHeading),
-          task.currentWords ? textBlock(USER_REFERENCE_HEADING, task.currentWords) : "",
+          ...extraWords.map((t) => textBlock(USER_REFERENCE_HEADING, t)),
         )
     : source
       ? wordsBlock(ctx, heading)
@@ -810,7 +877,9 @@ async function workHandoff(
       lead: assignment,
       primary,
       heading,
-      original: said?.text ?? note,
+      original: (said?.text ? extraWords.length > 0 : extraWords.length > 1)
+        ? primary
+        : (said?.text ?? extraWords[0] ?? note),
       part,
       found: task?.found ?? "",
       aside: task ? shown : "",
