@@ -4978,6 +4978,7 @@ export class Runtime {
       approvalDetail?: ApprovalDetail;
       askedOf?: string;
       compact?: "pending";
+      archivedProbeRun?: string;
     } = {},
   ): Promise<TaskEntry | null> {
     if (event === "failed" && this.prepareFailure(slug, task, key))
@@ -5049,6 +5050,7 @@ export class Runtime {
       ...(extra.approvalDetail ? { approvalDetail: extra.approvalDetail } : {}),
       ...(extra.askedOf ? { askedOf: extra.askedOf } : {}),
       ...(extra.compact ? { compact: extra.compact } : {}),
+      ...(extra.archivedProbeRun ? { archivedProbeRun: extra.archivedProbeRun } : {}),
       ...(event === "result" || event === "review" || event === "failed"
         ? returnedTo(this, slug, task)
         : {}),
@@ -5108,6 +5110,11 @@ export class Runtime {
     // AGT-600: every card of tied work names the work it is a reply to, as it was then.
     const task = entry.kind === "task" ? this.store.task(slug, entry.task) : undefined;
     if (task?.topic) entry = { ...entry, inReplyTo: task.topic.title } as NewEntry;
+    const archivedRun = entry.kind === "task" ? entry.archivedProbeRun : undefined;
+    if (archivedRun !== undefined && entry.kind === "task") {
+      const { archivedProbeRun: _, ...rest } = entry;
+      entry = rest;
+    }
     if (entry.kind === "task" && task) {
       const userStop =
         entry.event === "stopped" &&
@@ -5143,7 +5150,9 @@ export class Runtime {
           count.left > 0
             ? `Messages left unfinished: ${count.left} of ${count.of}.`
             : `All ${count.of} messages have a recorded outcome.`;
-        entry = { ...entry, text: entry.text ? `${entry.text}\n\n${line}` : line } as NewEntry;
+        const text = entry.text ? `${entry.text}\n\n${line}` : line;
+        const mark = goneStop && archivedRun ? { archivedProbeRun: archivedRun } : {};
+        entry = { ...entry, ...mark, text } as NewEntry;
       }
     }
     const added = await this.store.append(slug, entry);
@@ -6057,13 +6066,17 @@ export class Runtime {
   }
 
   /** Runs the effects of a taskLife transition, all in one place (B-164). */
-  async runEffects(slug: string, task: Task, fx: Effects, key: string): Promise<void> {
+  async runEffects(slug: string, task: Task, fx: Effects, key: string, archivedRun?: string) {
     this.pruneTasks(slug);
     const userStop = fx.card?.event === "stopped" && this.takeUserProbeStop(task);
     if (fx.card?.event === "failed") this.prepareFailure(slug, task, key);
     await this.store.saveTasks(slug);
     const cardKey = userStop ? `${task.ref}:${task.revision}:stopped` : key;
-    if (fx.card) await this.taskEntry(slug, task, fx.card.event, cardKey, { text: fx.card.text });
+    const card = fx.card;
+    if (card) {
+      const archivedProbeRun = userStop ? undefined : archivedRun;
+      await this.taskEntry(slug, task, card.event, cardKey, { text: card.text, archivedProbeRun });
+    }
     if (fx.wake && (task.state === "failed" || task.state === "stopped"))
       await this.sendWake(slug, task);
     // A stopped card tells the asker itself (afterEntry); a failed end does here.
@@ -6099,10 +6112,13 @@ export class Runtime {
     const text = `Ended: its thread was ${why === "missing" ? "removed" : why}.`;
     await this.store.appendLog(slug, `stopped «${task.title}» (thread ${why})`);
     const fx = end(task, "stopped", text);
+    const r = task.routine;
+    const archived = why === "archived" && task.threadId && r?.probe && r.receipt?.events.length;
     // Retry starts a new thread: the old one is gone.
     task.threadId = null;
     task.eventCursor = 0;
-    await this.runEffects(slug, task, fx, `${task.ref}:${task.revision}:gone`);
+    const run = archived ? r.run : undefined;
+    await this.runEffects(slug, task, fx, `${task.ref}:${task.revision}:gone`, run);
   }
 
   /** Fails running work after its recovery ladder or the caps ran out. */

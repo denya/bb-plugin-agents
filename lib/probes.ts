@@ -1198,6 +1198,22 @@ export function pendingOutcome(rt: Runtime, slug: string, pend: ProbePending): O
   const resumes = task?.routine?.owesOutcomes || (r && usesThreadSend(r));
   if (task?.state === "needs_you" && task.needsYou?.type === "question" && !resumes)
     return "advance";
+  if (!run && pend.tracked && pend.queueBatch && task?.state === "stopped" && !task.threadId) {
+    const r = task.routine;
+    const key = `${task.ref}:${task.revision}:gone`;
+    if (r?.probe && r.receipt?.events.length && r.run === pend.run) {
+      for (const e of rt.store.view(slug)) {
+        if (
+          e.kind === "task" &&
+          e.task === task.ref &&
+          e.event === "stopped" &&
+          e.eventKey === key &&
+          e.archivedProbeRun === pend.run
+        )
+          return "advance";
+      }
+    }
+  }
   if (!run)
     return task?.threadId || (!task && pend.tracked && pend.queueBatch) ? "advance" : "drop";
   if ((run.started || task?.threadId) && run.status === "failed") return "advance";

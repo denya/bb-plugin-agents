@@ -369,7 +369,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-656 S1: +5 for late results on worker cards.
 // AGT-656 S2: +4 for flat files on delayed and held requests.
 // AGT-660 S1: +5 linked dialogue record checks. Four existing checks moved.
-const TEST_CEILING = 2718;
+// AGT-663 item 2: +15 for archive ordering, lost run rows and worker recovery.
+const TEST_CEILING = 2733;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

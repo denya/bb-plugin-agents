@@ -1094,6 +1094,8 @@ export interface TaskEntry extends ChatBase {
   compact?: "pending" | "on" | null;
   /** AGT-496: a choice card under this question. */
   choice?: ChoiceView;
+  /** AGT-663: probe run retired by a counted archive of its attached worker. */
+  archivedProbeRun?: string;
 }
 
 export interface NoticeEntry extends ChatBase {
