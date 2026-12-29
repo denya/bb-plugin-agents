@@ -356,7 +356,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-614 S3: +12 for missing work, notice replay, pruning, archived follow-ups and missing-run queued work.
 // AGT-659 A: +11 handoff acceptance checks (lib/shownReplyWhole.test.ts).
 // AGT-659 B: +17 handoff acceptance checks including N3/P3 relay-file regressions (lib/deferredParts.test.ts).
-const TEST_CEILING = 2646;
+// AGT-661 S1: +6 for overlapping worker stops and unchanged plugin-only reconciliation.
+// AGT-661 S2: +7 for missing run rows, archive counts and prior terminal cards.
+const TEST_CEILING = 2659;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

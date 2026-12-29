@@ -5116,10 +5116,23 @@ export class Runtime {
       const goneRun = task.routine?.receipt?.events.length
         ? this.store.get(slug)?.routines.runs.find((x) => x.id === task.routine?.run)
         : undefined;
+      const goneKey =
+        entry.event === "stopped" && entry.eventKey === `${task.ref}:${task.revision}:gone`;
+      const goneMissing =
+        goneKey &&
+        !goneRun &&
+        Boolean(task.routine?.probe && task.routine.receipt?.events.length) &&
+        task.routine?.receipt?.stopRevision === undefined &&
+        !this.store
+          .view(slug)
+          .some(
+            (e) =>
+              e.kind === "task" &&
+              e.task === task.ref &&
+              ["result", "review", "failed", "stopped"].includes(e.event),
+          );
       const goneStop =
-        entry.event === "stopped" &&
-        (goneRun?.status === "reserved" || goneRun?.status === "running") &&
-        entry.eventKey === `${task.ref}:${task.revision}:gone`;
+        goneKey && (goneRun?.status === "reserved" || goneRun?.status === "running" || goneMissing);
       const withReceipt = userStop || goneStop;
       const count =
         entry.event === "failed" || withReceipt
@@ -6007,8 +6020,12 @@ export class Runtime {
     else this.userProbeStops.set(task, revision);
   }
 
+  hasUserProbeStop(task: Task): boolean {
+    return this.userProbeStops.get(task) === task.revision;
+  }
+
   private takeUserProbeStop(task: Task): boolean {
-    if (this.userProbeStops.get(task) !== task.revision) return false;
+    if (!this.hasUserProbeStop(task)) return false;
     this.userProbeStops.delete(task);
     if (task.routine?.receipt) task.routine.receipt.stopRevision = task.revision;
     return true;

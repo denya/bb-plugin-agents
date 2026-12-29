@@ -3536,7 +3536,7 @@ export async function stopTask(
   ) {
     if (idle) task.handover = null;
     stopLive(task);
-    if (probeStop) {
+    if (probeStop || rt.hasUserProbeStop(task)) {
       await rt.finishUserProbeStop(slug, task);
       await dropBrowserWait(rt, slug, task);
       await rt.drain(slug);
