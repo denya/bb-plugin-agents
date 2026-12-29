@@ -354,7 +354,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-646 S2: +9 handoff acceptance checks (lib/handoffS2.test.ts).
 // AGT-614 S1: +17 for user Stop, recovery, races, refused waiting-question Stop and unchanged legacy paths.
 // AGT-614 S3: +12 for missing work, notice replay, pruning, archived follow-ups and missing-run queued work.
-const TEST_CEILING = 2618;
+// AGT-659 A: +11 handoff acceptance checks (lib/shownReplyWhole.test.ts).
+// AGT-659 B: +17 handoff acceptance checks including N3/P3 relay-file regressions (lib/deferredParts.test.ts).
+const TEST_CEILING = 2646;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

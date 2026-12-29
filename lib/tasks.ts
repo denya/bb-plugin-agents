@@ -30,7 +30,6 @@ import {
   handoffKind,
   ownHeading,
   shownBlock,
-  shownTailBlock,
   textBlock,
   wordsBlock,
 } from "./assignment.ts";
@@ -733,6 +732,7 @@ function assignmentOfTurn(rt: Runtime, slug: string) {
     request,
     raw: !!raw,
     inlineWords: !!raw && !!inline?.words,
+    inlineShown: !!raw && !!inline?.shown,
     card: item?.boardCard,
     /** The user's words that came along, for a turn whose own rules give none. */
     said: item?.userReference ?? item?.userSource,
@@ -797,10 +797,7 @@ async function workHandoff(
     : source
       ? wordsBlock(ctx, heading)
       : joinWorkBlocks(textBlock(DESK_ONLY_HEADING, note), origin);
-  // Only a worker on this machine can open the file with the whole previous reply.
-  const shown = task
-    ? await shownTailBlock(rt, slug, ctx, !!hostId && hostId === rt.primaryHostId)
-    : shownBlock(ctx);
+  const shown = task?.inlineShown ? "" : shownBlock(ctx);
   const context = task ? (background ?? "") : joinWorkBlocks(card ? "" : shown, background ?? "");
   // Reserve space for the confirmed pointer before writing a REQUEST. Keep
   // the source and routing data in separate blocks through final assembly.
@@ -817,6 +814,7 @@ async function workHandoff(
       part,
       found: task?.found ?? "",
       aside: task ? shown : "",
+      shownLabel: task && shown && ctx.shown ? ctx.shown.label : undefined,
       onCard: !!card,
       context,
       technical: budgetTail,

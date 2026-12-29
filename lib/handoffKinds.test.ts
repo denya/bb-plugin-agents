@@ -206,7 +206,7 @@ test("between agents the assignment leads and the user's words follow, in messag
   expect(handoffKind({ worker: A, exchange: null })).toBe("user");
 });
 
-test("a long previous reply keeps its last 2,000 characters and a file with the whole", async () => {
+test("a long previous reply arrives whole inline or in a named file", async () => {
   const w = await handoffWorld();
   const shown = `START ${"a b ".repeat(5_000)}Which one: X or Y?`;
   await w.store.append(A, { kind: "agent", text: shown });
@@ -215,10 +215,9 @@ test("a long previous reply keeps its last 2,000 characters and a file with the 
   receive(w);
   const { ref } = await startTask(w.rt, B, work);
   for (const text of [w.comments[0] ?? "", w.store.task(B, ref)?.brief ?? ""]) {
-    expect(text).toContain(`the beginning is left out.`);
-    expect(text).toContain(fence(shown.slice(-2_000), true));
-    expect(text).not.toContain(shown.slice(-2_001));
-    expect(await fileIn(text)).toBe(shown);
+    expect(text).not.toContain("the beginning is left out.");
+    const full = text.includes(shown) ? text : await fileIn(text);
+    expect(full).toContain(shown);
   }
 });
 

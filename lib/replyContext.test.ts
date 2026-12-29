@@ -140,10 +140,11 @@ test("a 5,000-character ask and a 20,000-character user message reach the card w
     state: "sent",
   });
   expect(comments[1]).toStartWith(`REQUEST\n${asked(request)}\n`);
-  // AGT-577: the previous reply keeps its end; the whole of it stands in a file.
-  expect(comments[1]).toContain(fence(table.slice(-2000), true));
+  // AGT-659 A: an overflowing previous reply moves whole to a file without a tail.
+  expect(comments[1]).toContain("The previous reply shown to the user stands whole in a file.");
+  expect(comments[1]).not.toContain("the beginning is left out.");
   const path = comments[1]?.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
-  expect(await Bun.file(path as string).text()).toBe(table);
+  expect(await Bun.file(path as string).text()).toContain(table);
   expect(comments[1]).toContain(words);
   expect(sent[0]?.text).toContain(asked(request));
   expect(sent[0]?.text).toContain(said(words));

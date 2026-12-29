@@ -7,7 +7,6 @@ import {
   USER_TAP_HEADING,
   USER_TAP_SPLIT_HEADING,
 } from "./handoffPhrases.ts";
-import type { Runtime } from "./runtime.ts";
 import { fence } from "./seed.ts";
 import type { ExchangeItem, ExchangeRef, ShownReply } from "./types.ts";
 
@@ -54,28 +53,6 @@ export const shownBlock = (ctx: HandoffContext) =>
     : ctx.leftOut
       ? leftOutLine(ctx.leftOut.title)
       : (ctx.reference ?? "");
-
-/** Between agents the previous reply is an aid: its end, which holds the question the user answered. */
-export const SHOWN_TAIL = 2_000;
-
-/**
- * The previous reply for another agent or its worker. A longer one keeps its end and
- * names the file with the whole of it; `wholeFile: false` (a worker on a machine that
- * cannot read the file) gives it whole.
- */
-export async function shownTailBlock(
-  rt: Runtime,
-  slug: string,
-  ctx: HandoffContext,
-  wholeFile = true,
-): Promise<string> {
-  const shown = ctx.shown;
-  if (!shown || !wholeFile || shown.text.length <= SHOWN_TAIL) return shownBlock(ctx);
-  const chars = [...shown.text.slice(-SHOWN_TAIL)];
-  // Never start on half a character.
-  if (/[\uDC00-\uDFFF]/.test(chars[0] ?? "")) chars.shift();
-  return `Previous reply shown to the user (reference), word for word — ${shown.label}. Only its end is here; the beginning is left out. ${await rt.store.handoffText(slug, shown.text, 0)}\n${fence(chars.join(""), true)}`;
-}
 
 /** The asker's request, first in every text between agents. */
 export const assignmentBlock = (asker: string, request: string, words: boolean): string =>

@@ -878,6 +878,7 @@ interface ChatBase {
 
 export interface InlineEvidence {
   words?: true;
+  shown?: true;
 }
 
 export interface UserEntry extends ChatBase {
@@ -1454,6 +1455,15 @@ export interface UserRoot {
   entryId: string;
 }
 
+/** AGT-577 / AGT-659 B: structured blocks of a request between agents. */
+export interface RequestParts {
+  assignment: string;
+  words?: { heading: string; text: string; extra?: string };
+  source: string;
+  shown: string;
+  pointer?: string;
+}
+
 /**
  * One request to another agent, kept on the asker's side. B-220: its life
  * (state, due, root, visited, resolution) is RequestCore, changed only by
@@ -1539,11 +1549,21 @@ export interface ExchangeItem extends RequestCore {
   sentText?: string;
   /** AGT-646 S2: inline evidence for `sentText`. */
   sentInline?: InlineEvidence;
+  sentParts?: RequestParts;
+  sentUpdates?: number;
   /**
    * AGT-295 §3.7: over a volume cap the request waits here and goes out by
    * itself at `until` (requestTimers); after 24 h it is returned (cap).
    */
-  deferred?: { until: number; dueSpan: number; send: unknown; after?: After };
+  deferred?: {
+    until: number;
+    dueSpan: number;
+    send: unknown;
+    after?: After;
+    /** AGT-659 A: attach `item.shown` once at final delivery of a plain `after` request. */
+    appendShown?: true;
+    parts?: RequestParts;
+  };
   /** The latest REQUEST pointer and card updates waiting to reach the receiver. */
   cardPointer?: string;
   pendingCardUpdates?: { n: number; pointer: string; until: number; inline?: InlineEvidence }[];

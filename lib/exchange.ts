@@ -25,7 +25,6 @@ import {
   type HandoffContext,
   ownHeading,
   shownBlock,
-  shownTailBlock,
   sourceBlock,
   textBlock,
   wordsBlock,
@@ -99,6 +98,7 @@ import type {
   ExchangeReply,
   InlineEvidence,
   PendingReturn,
+  RequestParts,
   ShownReply,
   Task,
   TaskState,
@@ -1088,16 +1088,17 @@ export const requestBlock = (request: string, ctx: HandoffContext, origin: strin
     .filter(Boolean)
     .join("\n\n")}`;
 
-/** The blocks of a request between agents, in the one order every reader gets (D-144). */
-export interface RequestParts {
-  assignment: string;
-  words: string;
-  source: string;
-  shown: string;
-}
+export type { RequestParts } from "./types.ts";
+
+const renderWords = (w: RequestParts["words"]) =>
+  w
+    ? [textBlock(w.heading, w.text), w.extra ? textBlock(USER_REFERENCE_HEADING, w.extra) : ""]
+        .filter(Boolean)
+        .join("\n\n")
+    : "";
 
 const joinParts = (p: RequestParts) =>
-  [p.assignment, p.words, p.source, p.shown].filter(Boolean).join("\n\n");
+  [p.assignment, renderWords(p.words), p.source, p.shown].filter(Boolean).join("\n\n");
 
 export async function postRequest(card: string, body: string, by: string) {
   const posted = await cardIo().comment(card, body, by);
@@ -1122,27 +1123,48 @@ const apartLine = (asker: string, why: string) =>
  * Too long for one message: the assignment stays, and all of it stands in a file.
  * Nothing is cut silently.
  */
+const shownFileLine = async (rt: Runtime, from: string, text: string) =>
+  `The previous reply shown to the user stands whole in a file. ${await rt.store.handoffText(from, text, 0)}`;
+
+const partsInline = (p: RequestParts, withShown = true): InlineEvidence | undefined => {
+  const w = !!renderWords(p.words),
+    s = withShown && !!p.shown;
+  return w || s ? { ...(w ? { words: true } : {}), ...(s ? { shown: true } : {}) } : undefined;
+};
+
 async function deskText(
   rt: Runtime,
   from: string,
   parts: RequestParts,
-  pointer = "",
+  pointer = parts.pointer ?? "",
 ): Promise<{ text: string; inline?: InlineEvidence }> {
-  const wordsInline: InlineEvidence | undefined = parts.words ? { words: true } : undefined;
+  const wordsInline = partsInline(parts, false);
+  const fullInline = partsInline(parts, true);
   const whole = [pointer, joinParts(parts)].filter(Boolean).join("\n\n");
   if (whole.length <= DESK_TEXT_MAX)
-    return { text: whole, ...(wordsInline ? { inline: wordsInline } : {}) };
-  // The facts give way first, then the user's words, the assignment last; each whole in a file.
-  if (parts.source) {
-    const facts = `The facts that came with this request stand whole in a file. Read it before you answer. ${await rt.store.handoffText(from, parts.source, 0)}`;
-    const kept = [pointer, joinParts({ ...parts, source: facts })].filter(Boolean).join("\n\n");
+    return { text: whole, ...(fullInline ? { inline: fullInline } : {}) };
+  // The previous reply gives way first, then facts, then user words, the assignment last; each whole in a file.
+  let cur = parts;
+  if (cur.shown) {
+    cur = { ...cur, shown: await shownFileLine(rt, from, cur.shown) };
+    const kept = [pointer, joinParts(cur)].filter(Boolean).join("\n\n");
     if (kept.length <= DESK_TEXT_MAX)
       return { text: kept, ...(wordsInline ? { inline: wordsInline } : {}) };
   }
-  const file = await rt.store.handoffText(from, whole, 0);
+  if (cur.source) {
+    const facts = `The facts that came with this request stand whole in a file. Read it before you answer. ${await rt.store.handoffText(from, cur.source, 0)}`;
+    const kept = [pointer, joinParts({ ...cur, source: facts })].filter(Boolean).join("\n\n");
+    if (kept.length <= DESK_TEXT_MAX)
+      return { text: kept, ...(wordsInline ? { inline: wordsInline } : {}) };
+  }
   const lead = [pointer, parts.assignment].filter(Boolean).join("\n\n");
-  const rest = `The user's words and the facts that came with this request stand whole in a file. ${file}`;
-  if (lead.length + rest.length + 2 <= DESK_TEXT_MAX) return { text: `${lead}\n\n${rest}` };
+  const restRaw = joinParts({ ...parts, assignment: "" });
+  if (lead && restRaw && lead.length < DESK_TEXT_MAX) {
+    const restFile = await rt.store.handoffText(from, restRaw, 0);
+    const rest = `The user's words and the facts that came with this request stand whole in a file. ${restFile}`;
+    if (lead.length + rest.length + 2 <= DESK_TEXT_MAX) return { text: `${lead}\n\n${rest}` };
+  }
+  const file = await rt.store.handoffText(from, whole, 0);
   return { text: pointer ? `${pointer}\n\n${file}` : file };
 }
 
@@ -1747,42 +1769,68 @@ async function askOnce(
         ...(src.line && (!pointedTainted || selfPointed) ? { line: true as const } : {}),
       };
       const apart = args.separate ? args.why?.trim() : undefined;
-      const parts: RequestParts = {
-        assignment: assignmentBlock(me.name, args.request, !!said),
-        words: [
-          wordsBlock(
-            requestContext,
-            pointedTainted
+      const wordsPart: RequestParts["words"] = requestContext.userSource?.text
+        ? {
+            heading: pointedTainted
               ? pointedHeading(TAINTED_WORDS_HEAD)
               : approves
                 ? USER_SOURCE_HEADING
                 : USER_REFERENCE_HEADING,
-          ),
-          currentWords ? textBlock(USER_REFERENCE_HEADING, currentWords) : "",
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
+            text: requestContext.userSource.text,
+            ...(currentWords ? { extra: currentWords } : {}),
+          }
+        : currentWords
+          ? { heading: USER_REFERENCE_HEADING, text: currentWords }
+          : undefined;
+      const parts: RequestParts = {
+        assignment: assignmentBlock(me.name, args.request, !!said),
+        ...(wordsPart ? { words: wordsPart } : {}),
         // Pointed words stand above; what this turn was answering is shown beside them.
         source: [sourceBlock(source), workLine, apart ? apartLine(me.name, apart) : ""]
           .filter(Boolean)
           .join("\n"),
-        shown: await shownTailBlock(rt, from, requestContext),
+        shown: shownBlock(requestContext),
       };
-      const comment = `REQUEST${wait && "going" in wait.end ? `\nNot sent yet: «${other.name}» gets it when «${wait.after.title}» ends.` : ""}\n${joinParts(parts)}`;
+      const commentPrefix = `REQUEST${wait && "going" in wait.end ? `\nNot sent yet: «${other.name}» gets it when «${wait.after.title}» ends.` : ""}`;
+      const commentBody = async () => {
+        const raw = `${commentPrefix}\n${joinParts(parts)}`;
+        if (raw.length <= DESK_TEXT_MAX || !parts.shown) return raw;
+        return `${commentPrefix}\n${joinParts({ ...parts, shown: await shownFileLine(rt, from, parts.shown) })}`;
+      };
       // The previous reply stands in the card comment only.
       const cardMessage = (pointer: string, of = parts) =>
-        deskText(rt, from, { ...of, shown: "" }, pointer);
+        deskText(rt, from, { ...of, shown: "", pointer });
       const saveUpdate = async (item: ExchangeItem) => {
         const posted = item.boardCard
-          ? (await postRequest(item.boardCard, comment, me.name)).pointer
+          ? (await postRequest(item.boardCard, await commentBody(), me.name)).pointer
           : null;
         addUpdate(item, args.request, now, source.found ? sourceBlock(source) : undefined);
+        const apartNote = apart ?? item.apart;
+        const updSource = [
+          foundBlocks(item),
+          workLine,
+          apartNote ? apartLine(me.name, apartNote) : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        if (item.deferred?.parts) {
+          item.deferred.parts.assignment = assignmentBlock(me.name, assignmentText(item), !!said);
+          item.deferred.parts.source = updSource;
+          if (posted) {
+            item.deferred.parts.pointer = posted;
+            item.cardPointer = posted;
+          }
+          item.sentUpdates = item.updates?.length ?? 0;
+          item.pings = (item.pings ?? 0) + 1;
+          await rt.store.saveExchanges(from);
+          return posted ?? undefined;
+        }
         // The message may replace one not read yet: it holds the whole request, never its last part.
         const built = posted
           ? await cardMessage(posted, {
               ...parts,
               assignment: assignmentBlock(me.name, assignmentText(item), !!said),
-              source: [foundBlocks(item), workLine].filter(Boolean).join("\n"),
+              source: updSource,
             })
           : undefined;
         item.pings = (item.pings ?? 0) + 1;
@@ -2020,10 +2068,14 @@ async function askOnce(
           eventKey: hit.owner,
         });
       const id = newExchangeId();
-      const built = card
-        ? await cardMessage((await postRequest(card, comment, me.name)).pointer)
-        : await deskText(rt, from, parts);
-      const text = built.text;
+      const postedPointer = card
+        ? (await postRequest(card, await commentBody(), me.name)).pointer
+        : undefined;
+      const deferredParts: RequestParts = postedPointer
+        ? { ...parts, shown: "", pointer: postedPointer }
+        : parts;
+      const built = hit || wait ? null : await deskText(rt, from, deferredParts);
+      const text = built?.text ?? postedPointer ?? "";
       const reportRoot = exchangeRoot(rt.store.require(from), w ?? opts.handoff);
       const item: ExchangeItem = {
         ...(reportRoot ? { reportRoot } : {}),
@@ -2062,10 +2114,12 @@ async function askOnce(
         until: now + DELIVERY_RETRY_MS,
         ...(card ? { ping: cardPingKey(from, to, card) } : {}),
         ...(args.urgent ? { urgent: true as const } : {}),
-        ...(built.inline ? { inline: built.inline } : {}),
+        ...(built?.inline ? { inline: built.inline } : {}),
       };
-      if (!card) {
+      if (!card && built) {
         item.sentText = text;
+        item.sentParts = parts;
+        item.sentUpdates = 0;
         if (built.inline) item.sentInline = built.inline;
       }
       if (hit || wait) {
@@ -2073,17 +2127,21 @@ async function askOnce(
           until: hit?.until ?? now,
           dueSpan: item.due - now,
           send: firstDelivery(from, item, pending),
+          parts: deferredParts,
           ...(wait ? { after: wait.after } : {}),
         };
         if (hit) item.askedAt = new Date(hit.until).toISOString();
       } else item.pendingDelivery = pending;
+      const relayText = card
+        ? (built?.text ?? (await deskText(rt, from, deferredParts)).text)
+        : item.text;
       items.push(item);
       await rt.store.saveExchanges(from);
       await rt.append(from, {
         kind: "relay",
         dir: "out",
         peer: to,
-        text: card ? text : item.text,
+        text: relayText,
         title: null,
         exchange: item.id,
         eventKey: `${item.id}:out`,
@@ -2405,11 +2463,16 @@ function addUpdate(item: ExchangeItem, text: string, now: number, found?: string
 }
 
 /** The request's message with its updates: the original text, never the last update alone. */
+function updatesSuffix(ups: NonNullable<ExchangeItem["updates"]>): string {
+  return ups.length
+    ? `\n\nUpdates since (newest last):\n${ups.map((u) => `- ${u.at.slice(11, 16)} «${u.text}»${u.found ? `\n${u.found}` : ""}`).join("\n")}`
+    : "";
+}
+
 function withUpdates(item: ExchangeItem): string {
   const base = item.sentText ?? item.text;
-  const ups = item.updates ?? [];
-  if (!ups.length) return base;
-  return `${base}\n\nUpdates since (newest last):\n${ups.map((u) => `- ${u.at.slice(11, 16)} «${u.text}»${u.found ? `\n${u.found}` : ""}`).join("\n")}`;
+  const ups = (item.updates ?? []).slice(item.sentUpdates ?? 0);
+  return `${base}${updatesSuffix(ups)}`;
 }
 
 /**
@@ -2432,26 +2495,50 @@ async function deliverUpdate(
   const me = nameOfSlug(rt, from);
   const other = nameOfSlug(rt, item.to);
   const tail = `${cap ? ` (${cap})` : ""}; «${other}» gets it with the request. Go on; do not retry or wait.`;
-  const rawUpdated = withUpdates(item);
-  const updated = await rt.store.handoffText(from, rawUpdated);
-  const inline: InlineEvidence | undefined =
-    item.sentInline?.words && updated === rawUpdated ? { words: true } : undefined;
-  const updText = `Update from «${me}» to its open request:\n\n${updated}`;
+  const keepInline = (ok: boolean): InlineEvidence | undefined =>
+    ok && (item.sentInline?.words || item.sentInline?.shown) ? { ...item.sentInline } : undefined;
   // Not sent yet (deferred): the waiting message carries the updates.
   if (item.deferred) {
-    await rt.store.run(from, async () => {
-      const it = rt.store.require(from).exchanges.items.find((i) => i.id === item.id);
-      const d = it?.deferred as { send: Parameters<Runtime["chatSend"]>[1] } | undefined;
-      if (!it || !d) return;
-      d.send.text = updated;
-      if (d.send.sender?.kind === "agent") {
-        if (inline) d.send.sender.inline = inline;
-        else delete d.send.sender.inline;
-      }
-      await rt.store.saveExchanges(from);
-    });
+    if (!item.deferred.parts) {
+      const rawUpdated = withUpdates(item);
+      const fits = rawUpdated.length <= DESK_TEXT_MAX;
+      const updated = fits ? rawUpdated : await rt.store.handoffText(from, rawUpdated, 0);
+      const inline = keepInline(fits);
+      await rt.store.run(from, async () => {
+        const it = rt.store.require(from).exchanges.items.find((i) => i.id === item.id);
+        const d = it?.deferred as { send: Parameters<Runtime["chatSend"]>[1] } | undefined;
+        if (!it || !d) return;
+        d.send.text = updated;
+        if (d.send.sender?.kind === "agent") {
+          if (inline) d.send.sender.inline = inline;
+          else delete d.send.sender.inline;
+        }
+        await rt.store.saveExchanges(from);
+      });
+    }
     return { state: "merged", note: `Merged into ${item.id}, which waits to go out${tail}` };
   }
+  let updated: string;
+  let inline: InlineEvidence | undefined;
+  if (item.sentParts) {
+    const suffix = updatesSuffix((item.updates ?? []).slice(item.sentUpdates ?? 0));
+    const raw = `${joinParts(item.sentParts)}${suffix}`;
+    if (raw.length <= DESK_TEXT_MAX) {
+      updated = raw;
+      inline = partsInline(item.sentParts);
+    } else {
+      ({ text: updated, inline } = await deskText(rt, from, {
+        ...item.sentParts,
+        assignment: `${item.sentParts.assignment}${suffix}`,
+      }));
+    }
+  } else {
+    const rawUpdated = withUpdates(item);
+    const fits = rawUpdated.length <= DESK_TEXT_MAX;
+    updated = fits ? rawUpdated : await rt.store.handoffText(from, rawUpdated, 0);
+    inline = keepInline(fits);
+  }
+  const updText = `Update from «${me}» to its open request:\n\n${updated}`;
   const how = await rt.store.run(item.to, async () => {
     const held = rt.store
       .view(item.to)
@@ -2512,7 +2599,8 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
   for (const owner of rt.store.slugs()) {
     const rec = rt.store.get(owner);
     if (!rec || rec.agent.archivedAt || !rec.exchanges.items.some((i) => i.deferred)) continue;
-    await rt.store.run(owner, async () => {
+    const run = rt.store.run(owner, async () => {
+      const batch: { owner: string; item: ExchangeItem; send: unknown }[] = [];
       for (const i of rt.store.require(owner).exchanges.items) {
         const d = i.deferred;
         // One that waits for other work has no time of its own (releaseAsks).
@@ -2539,6 +2627,26 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
           await applyEvent(rt, owner, i.id, { type: "undeliverable" }, { now });
           continue;
         }
+        if (d.parts) {
+          const built = await deskText(rt, owner, d.parts).catch((e: unknown) => {
+            rt.bb.log.warn(`deferred ${i.id} from ${owner}: ${String(e)}`);
+            return null;
+          });
+          if (!built) continue;
+          send.text = built.text;
+          if (send.sender?.kind === "agent") {
+            if (built.inline) send.sender.inline = built.inline;
+            else delete send.sender.inline;
+          }
+          if (i.boardCard) i.cardPointer = built.text;
+          else {
+            i.sentText = built.text;
+            i.sentParts = d.parts;
+            i.sentUpdates = i.updates?.length ?? 0;
+            if (built.inline) i.sentInline = built.inline;
+            else delete i.sentInline;
+          }
+        }
         i.pendingDelivery = {
           text: send.text,
           until: now + DELIVERY_RETRY_MS,
@@ -2548,12 +2656,14 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
             ? { inline: send.sender.inline }
             : {}),
         };
-        out.push({ owner, item: i, send });
+        batch.push({ owner, item: i, send });
         i.deferred = undefined;
         i.due = now + d.dueSpan;
       }
       await rt.store.saveExchanges(owner);
+      out.push(...batch);
     });
+    await run.catch((e: unknown) => rt.bb.log.warn(`deferred ${owner}: ${String(e)}`));
   }
   // The chat's «not sent yet» goes with the wait (AGT-579).
   for (const owner of new Set(out.map((o) => o.owner))) rt.signal(owner, "delivery");
@@ -2616,10 +2726,20 @@ async function carryResult(
     item.origin = narrowest(item.origin, end.dirty.origin) ?? "agent";
     if (send?.sender?.kind === "agent")
       Object.assign(send.sender.exchange, { tainted: true, origin: item.origin });
-    const plain = (text: string) => text.replace(USER_SOURCE_HEADING, USER_REFERENCE_HEADING);
-    if (item.sentText) item.sentText = plain(item.sentText);
-    if (item.cardPointer) item.cardPointer = plain(item.cardPointer);
-    if (send) send.text = plain(send.text);
+    if (item.deferred?.parts) {
+      if (item.deferred.parts.words?.heading === USER_SOURCE_HEADING)
+        item.deferred.parts.words.heading = USER_REFERENCE_HEADING;
+    } else {
+      const plain = (text: string) => text.replace(USER_SOURCE_HEADING, USER_REFERENCE_HEADING);
+      if (item.sentText) item.sentText = plain(item.sentText);
+      if (item.cardPointer) item.cardPointer = plain(item.cardPointer);
+      if (send) send.text = plain(send.text);
+    }
+  }
+  if (item.deferred?.parts) {
+    item.deferred.parts.source = [item.deferred.parts.source, found].filter(Boolean).join("\n\n");
+    item.sentUpdates = item.updates?.length ?? 0;
+    return;
   }
   if (!send) return;
   const text = (block: string) =>
@@ -2637,13 +2757,34 @@ async function carryResult(
           ],
         });
   const whole = text(found);
-  const spilled =
-    whole.length <= DESK_TEXT_MAX
-      ? null
-      : text(await resultOf(rt, owner, after, end.result, "exchanges"));
-  send.text = spilled === null ? whole : await rt.store.handoffText(owner, spilled);
-  if (spilled !== null && send.text !== spilled && send.sender?.kind === "agent")
-    delete send.sender.inline;
+  const wantShown = !!(item.deferred?.appendShown && item.shown);
+  const shownText = wantShown ? shownBlock({ shown: item.shown }) : "";
+  const shownFits = wantShown && whole.length + 2 + shownText.length <= DESK_TEXT_MAX;
+  const shownReceipt = wantShown && !shownFits ? await shownFileLine(rt, owner, shownText) : "";
+  const budget = shownReceipt ? DESK_TEXT_MAX - shownReceipt.length - 2 : DESK_TEXT_MAX;
+  if (shownFits) {
+    send.text = `${whole}\n\n${shownText}`;
+    if (send.sender?.kind === "agent") send.sender.inline = { ...send.sender.inline, shown: true };
+  } else {
+    let base = whole;
+    if (whole.length > budget) {
+      const spilled = text(await resultOf(rt, owner, after, end.result, "exchanges"));
+      if (spilled.length <= budget) base = spilled;
+      else {
+        base = await rt.store.handoffText(owner, spilled, 0);
+        if (send.sender?.kind === "agent") delete send.sender.inline;
+      }
+    }
+    send.text = shownReceipt ? `${base}\n\n${shownReceipt}` : base;
+  }
+  if (wantShown) {
+    const add = shownFits ? shownText : shownReceipt;
+    if (!item.boardCard && item.sentText) {
+      item.sentText = `${item.sentText}\n\n${add}`;
+      if (shownFits) item.sentInline = { ...item.sentInline, shown: true };
+    }
+    delete item.deferred?.appendShown;
+  }
   if (item.boardCard) item.cardPointer = send.text;
 }
 

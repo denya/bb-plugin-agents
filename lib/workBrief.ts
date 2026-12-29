@@ -111,6 +111,7 @@ export async function boundWorkerBrief(
     found?: string;
     /** The previous reply between agents: on the card too, when there is one. */
     aside?: string;
+    shownLabel?: string | undefined;
     onCard?: boolean;
     context: string;
     technical: string;
@@ -156,8 +157,13 @@ export async function boundWorkerBrief(
       "Cannot deliver this work in full: its worker cannot read the private handoff file on the primary host.",
     );
   }
-  if (context)
-    context = `Read the full reference context from this private file if needed. ${await rt.store.handoffText(slug, context, 0, ref)}`;
+  if (context) {
+    const line = `Read the full reference context from this private file if needed. ${await rt.store.handoffText(slug, context, 0, ref)}`;
+    context =
+      aside && parts.shownLabel
+        ? `Previous reply shown to the user (reference), word for word — ${parts.shownLabel}:\n${line}`
+        : line;
+  }
   if (over(lead, primary, part, found, context, technical) && found)
     found = `Already found by the agent that asked:\nRead the result already found in this private file before working. ${await rt.store.handoffText(slug, found, 0, ref)}`;
   const wholeInFile = async (head: string, text: string) =>
