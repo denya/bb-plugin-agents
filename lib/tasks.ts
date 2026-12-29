@@ -173,7 +173,8 @@ import {
   changeUnstarted,
   EARLIER_ROOM,
   joinWorkBlocks,
-  recentWorkerDialogue,
+  renderRecentDialogue,
+  snapshotWorkerDialogue,
   verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
   withoutBackground,
@@ -1693,6 +1694,9 @@ async function startTaskInner(
     throw new Error(
       `Not started: «${unknownStart.title}» (${unknownStart.ref}) already waits in the queue for this same message, and the plugin cannot tell whether it is this work. If it is, nothing more is needed; add what is missing with agents_task_tell. If this is other work, start it with separate: true.`,
     );
+  const dialogue = !key
+    ? snapshotWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId)
+    : undefined;
   const { text: brief } = await workHandoff(rt, slug, {
     ref,
     note: asWritten(args.brief),
@@ -1701,9 +1705,7 @@ async function startTaskInner(
     technical,
     hostId: await workerPlanHost(rt, where.environment),
     staticBackground: await workerBackground(rt, slug),
-    background: !key
-      ? recentWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId)
-      : "",
+    background: renderRecentDialogue(dialogue),
   });
   const now = new Date().toISOString();
   const task: Task = {
@@ -1775,6 +1777,7 @@ async function startTaskInner(
     ...(repliedTo ? { topic: topicOf(repliedTo) } : {}),
     wakeDelivery: null,
     brief,
+    ...(dialogue ? { dialogue } : {}),
     dispatch,
     words: turnWords(rt, slug, ctx, args.title),
     ...(brief.includes(`./${workDir}/`) ? { workDir } : {}),
@@ -4450,6 +4453,7 @@ async function startSuccessor(
     hostId: await workerPlanHost(rt, plan.environment),
   });
   task.brief = brief;
+  delete task.dialogue;
   task.words = turnWords(rt, slug, ctx, args.title);
   if (brief.includes(`./${workDir}/`)) task.workDir = workDir;
   else delete task.workDir;

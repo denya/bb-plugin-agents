@@ -463,6 +463,12 @@ export interface TaskMatter {
   hidden?: boolean;
 }
 
+export interface TaskDialogue {
+  agent: string;
+  turn: string;
+  entries: Array<{ entryId: string; text: string }>;
+}
+
 export interface Task {
   ref: string;
   /** AGT-568: proof from the refusal site that this probe run got no worker; settleRun moves it to the run row. */
@@ -635,6 +641,8 @@ export interface Task {
   startOrigin?: "say" | "thread" | "routine";
   startTainted?: true;
   brief: string;
+  /** AGT-660: explicit linked user messages preceding the turn that started this work. */
+  dialogue?: TaskDialogue;
   lastInstruction: string | null;
   /** AGT-46: when lastInstruction reached the worker (a repeat within a minute or two is dropped). */
   lastInstructionAt?: string;

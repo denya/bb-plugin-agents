@@ -368,7 +368,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-663 S1: +12 for refused probe stops, prior flags, stop ownership and provider fallback.
 // AGT-656 S1: +5 for late results on worker cards.
 // AGT-656 S2: +4 for flat files on delayed and held requests.
-const TEST_CEILING = 2713;
+// AGT-660 S1: +5 linked dialogue record checks. Four existing checks moved.
+const TEST_CEILING = 2718;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

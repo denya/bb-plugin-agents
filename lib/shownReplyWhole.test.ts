@@ -3,9 +3,8 @@ import { cardIo, setCardIo } from "./cardComment.ts";
 import { ask, releaseAsks } from "./exchange.ts";
 import { userTurn } from "./fakes.ts";
 import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
-import { fence } from "./seed.ts";
 import { Store } from "./store.ts";
-import { startTask, tellTask } from "./tasks.ts";
+import { startTask } from "./tasks.ts";
 import type { ExchangeItem, Task } from "./types.ts";
 import { verifyWorkHandoffs } from "./workBrief.ts";
 
@@ -51,15 +50,6 @@ async function pruned(size: number, edit: boolean) {
   expect(brief).toContain(shown);
   if (edit) expect(brief).toContain("Include the newer one.");
   return brief;
-}
-
-async function dialogue(w: World, parts: string[]) {
-  let last = "";
-  for (const text of [...parts, words]) {
-    const id = await userTurn(w.store, A, text);
-    if (last) await w.store.patch(A, id, { replyEntry: last });
-    last = id;
-  }
 }
 
 test("[A] keep a 14000-character prior reply in a pruned request still permits remote work", async () => {
@@ -195,101 +185,4 @@ test("[A] red a released prior reply in a file survives a held addition without 
     ),
   );
   expect([brief, ...copies].some((body) => body.includes(shown))).toBe(true);
-});
-
-test("[A] keep linked dialogue retains the six-message and 4000-character boundaries", async () => {
-  const parts = Array.from({ length: 7 }, (_, i) => `linked item ${i}.`);
-  for (const [chain, kept] of [
-    [parts, parts.slice(1)],
-    [
-      ["earlier.", "x".repeat(3990), "0123456789"],
-      ["x".repeat(3990), "0123456789"],
-    ],
-    [["x".repeat(4001)], []],
-  ] as const) {
-    const w = await handoffWorld();
-    await dialogue(w, [...chain]);
-    const brief = await start(w, A);
-    for (const text of chain) expect(brief.includes(text)).toBe(kept.some((k) => k === text));
-    if (kept.length)
-      expect(brief).toContain(
-        `Recent dialogue (reference):\n${kept.map((t) => fence(t, true)).join("\n\n")}`,
-      );
-    else expect(brief).not.toContain("Recent dialogue (reference):");
-    expect(brief).not.toContain("Left out here:");
-  }
-});
-
-test("[A] keep X7 a queued remote follow-up preserves both instructions with long linked history", async () => {
-  const w = await handoffWorld();
-  const linked = ["a".repeat(12000), "b".repeat(9000)];
-  await dialogue(w, linked);
-  remote(w);
-  const { ref } = await startTask(w.rt, A, { ...work, brief: "Go on." });
-  const t = w.store.task(A, ref) as Task;
-  t.state = "queued";
-  t.where = { mode: "edit", projectId: "proj_x" };
-  const next = `NEW ${"c".repeat(9000)}`;
-  await userTurn(w.store, A, next);
-  await tellTask(w.rt, A, { ref, message: "Also this.", mode: "queue" });
-  for (const part of [words, "Go on.", next, "Also this."]) expect(t.brief).toContain(part);
-  for (const part of linked) expect(t.brief).not.toContain(part);
-  expect(t.brief).not.toContain("Left out here:");
-  expect(t).not.toHaveProperty("dialogueSpan");
-});
-
-test("[A] keep Z2 a desk example quoting the dialogue heading survives a queued follow-up verbatim", async () => {
-  const w = await handoffWorld();
-  const text = "a".repeat(7000);
-  await dialogue(w, [text]);
-  const note = `Work from this copy:\nRecent dialogue (reference):\n${fence(text, true)}\nThen report.`;
-  const { ref } = await startTask(w.rt, A, { ...work, brief: note });
-  const t = w.store.task(A, ref) as Task;
-  t.state = "queued";
-  t.where = { mode: "edit", projectId: "proj_x" };
-  await userTurn(w.store, A, `NEW ${"c".repeat(16000)}`);
-  await tellTask(w.rt, A, { ref, message: "Also this.", mode: "queue" });
-  expect(t.brief).toContain(note);
-  expect(t.brief.split(text)).toHaveLength(2);
-});
-
-test("[A] keep Z1 an oversized follow-up cannot erase the rebuilt matter's instruction", async () => {
-  const { promoteToMatter } = await import("./matters.ts");
-  const w = await handoffWorld();
-  w.rt.planWhere = async () => ({
-    projectId: "proj_x",
-    environment: { type: "host", hostId: "remote", workspace: { type: "personal" } },
-  });
-  await dialogue(w, ["a".repeat(4500), "b".repeat(4500)]);
-  const { ref } = await startTask(w.rt, A, { ...work, brief: "Go on." });
-  const t = w.store.task(A, ref) as Task;
-  t.where = { mode: "edit", projectId: "proj_x" };
-  Object.assign(t, {
-    state: "done",
-    threadId: "thr_old",
-    result: { status: "done", text: "Finished." },
-  });
-  promoteToMatter(t);
-  Object.assign(w.rt.sdk.threads, {
-    get: async () => {
-      throw Object.assign(new Error("gone"), { status: 404 });
-    },
-  });
-  w.store.require(A).agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
-  const instruction = `SECOND ${"s".repeat(7000)} Keep this private.`;
-  expect(
-    await startTask(w.rt, A, {
-      ...work,
-      where: t.where,
-      matter: t.matter?.title,
-      brief: instruction,
-    }),
-  ).toMatchObject({ ref, state: "queued" });
-  expect(t.brief).toContain(instruction);
-  const before = t.brief;
-  await userTurn(w.store, A, `THIRD ${"t".repeat(22000)}`);
-  await expect(tellTask(w.rt, A, { ref, message: "Also this.", mode: "queue" })).rejects.toThrow(
-    "Cannot deliver earlier work",
-  );
-  expect(t.brief).toBe(before);
 });

@@ -4,7 +4,7 @@ import { sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { fence, mapUnfencedLines, renderBindings } from "./seed.ts";
-import type { PendingTell, Task } from "./types.ts";
+import type { PendingTell, Task, TaskDialogue } from "./types.ts";
 
 export const WORK_BRIEF_LIMIT = 30_000;
 
@@ -56,35 +56,54 @@ export function withoutBackground(brief: string): string {
 }
 
 /** Follow explicit reply links only. Adjacency alone cannot establish that two messages concern the same work. */
+export function snapshotWorkerDialogue(
+  rt: Runtime,
+  slug: string,
+  currentId: string | undefined,
+  shownId: string | undefined,
+): TaskDialogue | undefined {
+  const entries = rt.store.view(slug);
+  const at = entries.findIndex((e) => e.id === currentId);
+  const current = entries[at];
+  if (current?.kind !== "user" || current.sender.kind !== "user") return undefined;
+  const previous = new Map(entries.slice(0, at).map((e) => [e.id, e]));
+  const chain: TaskDialogue["entries"] = [];
+  let id = current.replyEntry ?? undefined;
+  while (id) {
+    const entry = previous.get(id);
+    previous.delete(id);
+    if (entry?.kind !== "user" || entry.sender.kind !== "user") break;
+    if (entry.replyTo !== current.replyTo || entry.delivery !== "sent") break;
+    if (entry.id !== shownId) chain.push({ entryId: entry.id, text: entry.text });
+    id = entry.replyEntry ?? undefined;
+  }
+  if (!chain.length) return undefined;
+  chain.reverse();
+  return { agent: slug, turn: current.id, entries: chain };
+}
+
+export function renderRecentDialogue(dialogue: TaskDialogue | undefined): string {
+  if (!dialogue?.entries.length) return "";
+  const lines: string[] = [];
+  let length = 0;
+  for (let i = dialogue.entries.length - 1; i >= 0 && lines.length < 6; i--) {
+    const text = dialogue.entries[i]?.text ?? "";
+    if (length + text.length > 4_000) break;
+    lines.push(text);
+    length += text.length;
+  }
+  if (!lines.length) return "";
+  lines.reverse();
+  return `Recent dialogue (reference):\n${lines.map((text) => fence(text, true)).join("\n\n")}`;
+}
+
 export function recentWorkerDialogue(
   rt: Runtime,
   slug: string,
   currentId: string | undefined,
   shownId: string | undefined,
 ): string {
-  const entries = rt.store.view(slug);
-  const at = entries.findIndex((e) => e.id === currentId);
-  const current = entries[at];
-  if (current?.kind !== "user" || current.sender.kind !== "user") return "";
-  const previous = new Map(entries.slice(0, at).map((e) => [e.id, e]));
-  const lines: string[] = [];
-  let length = 0;
-  let id = current.replyEntry ?? undefined;
-  while (id && lines.length < 6) {
-    const entry = previous.get(id);
-    previous.delete(id);
-    if (entry?.kind !== "user" || entry.sender.kind !== "user") break;
-    if (entry.replyTo !== current.replyTo || entry.delivery !== "sent") break;
-    if (entry.id !== shownId) {
-      if (length + entry.text.length > 4_000) break;
-      lines.unshift(entry.text);
-      length += entry.text.length;
-    }
-    id = entry.replyEntry ?? undefined;
-  }
-  return lines.length
-    ? `Recent dialogue (reference):\n${lines.map((text) => fence(text, true)).join("\n\n")}`
-    : "";
+  return renderRecentDialogue(snapshotWorkerDialogue(rt, slug, currentId, shownId));
 }
 
 export const joinWorkBlocks = (...blocks: string[]) => blocks.filter(Boolean).join("\n\n");
