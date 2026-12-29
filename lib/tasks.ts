@@ -815,6 +815,9 @@ function assignmentOfTurn(rt: Runtime, slug: string, ctxSource?: HandoffContext[
         (hasStoredResult(item) && item.resultTrust !== "clean")),
     /** The plugin's own record of the request, not only its message. */
     stored: !!item,
+    foundUpdate: item?.updates?.some((u) => !!u.found)
+      ? JSON.stringify([x.asker, x.id, item.updates.length])
+      : undefined,
     found: item ? foundBlocks({ ...item, source }) : "",
   };
 }
@@ -901,16 +904,20 @@ async function workHandoff(
   );
   // A long result already stands whole in the asker's REQUEST on this same card.
   const foundOnCard =
-    task && task.card === card && task.found.length > 4_000
+    task && task.card === card && !task.foundUpdate && task.found.length > 4_000
       ? `Already found: the result stands whole in the REQUEST of «${task.asker}» on this card.`
       : (task?.found ?? "");
   let pointer = "";
   if (card) {
     const { receipt } = work;
+    const receiptKey =
+      receipt && task?.foundUpdate
+        ? sha256(JSON.stringify([receipt.hash, task.foundUpdate]))
+        : receipt?.hash;
     const now = Date.now();
     const recent =
       receipt?.task.tellCardReceipts?.filter((item) => now - item.at < TELL_REPEAT_MS) ?? [];
-    const confirmed = recent.find((item) => item.hash === receipt?.hash);
+    const confirmed = recent.find((item) => item.hash === receiptKey);
     if (confirmed) pointer = confirmed.pointer;
     else {
       pointer = (
@@ -922,10 +929,10 @@ async function workHandoff(
           rt.store.require(slug).agent.name,
         )
       ).pointer;
-      if (receipt) {
+      if (receipt && receiptKey) {
         receipt.task.tellCardReceipts = [
           ...recent.slice(-15),
-          { hash: receipt.hash, pointer, at: now },
+          { hash: receiptKey, pointer, at: now },
         ];
         await rt.store.saveTasks(slug);
       }

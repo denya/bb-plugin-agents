@@ -2749,7 +2749,7 @@ async function carryResult(
 ): Promise<void> {
   const send = item.deferred?.send as Parameters<Runtime["chatSend"]>[1] | null;
   const found = await resultOf(rt, owner, after, end.result, null);
-  const before = item.updates;
+  const before = item.updates?.slice();
   foldResultTrust(item, end.dirty ? "reference" : "clean");
   addUpdate(item, `«${after.title}» has ended; its result came with this request.`, now, found);
   // A result from a turn that read other text takes the approval off what carries it.
@@ -2803,7 +2803,7 @@ async function carryResult(
       const spilled = text(await resultOf(rt, owner, after, end.result, "exchanges"));
       if (spilled.length <= budget) base = spilled;
       else {
-        base = await rt.store.handoffText(owner, spilled, 0);
+        base = await rt.store.handoffText(owner, whole, 0);
         if (send.sender?.kind === "agent") delete send.sender.inline;
       }
     }
