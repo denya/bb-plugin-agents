@@ -244,7 +244,11 @@ test("async flow: posts immediately with pending, patches to ready with summary 
   expect(choice.detail?.summary?.why).toContain("подтверждение");
   // Code-detected bans persist alongside the model summary.
   expect(choice.detail?.escalation?.bans).toEqual(["publish"]);
-  // Chat entry view is patched too.
+  // Chat entry view is patched too (after the choice: wait for it, do not race it).
+  await waitFor(() => {
+    const e = w.rt.store.entry(LEAD, choice.entryId);
+    return e?.kind === "agent" && e.choice?.detail?.summaryState === "ready";
+  });
   const entry = w.rt.store.entry(LEAD, choice.entryId);
   expect(entry?.kind === "agent" ? entry.choice?.detail?.summaryState : null).toBe("ready");
   expect(entry?.kind === "agent" ? entry.choice?.detail?.summary?.what : null).toContain("0.11.4");
@@ -421,6 +425,10 @@ test("CardAsk direct-owner routine approval: posts pending immediately, patches 
   await waitFor(() => task.needsYou?.approval?.summaryState === "ready");
 
   expect(captured[0]?.targetLanguage).toBe("Russian");
+  await waitFor(() => {
+    const e = rt.store.entry("s", entryId);
+    return e?.kind === "task" && e.approvalDetail?.summaryState === "ready";
+  });
   const readyEntry = rt.store.entry("s", entryId);
   expect(readyEntry?.kind === "task" ? readyEntry.approvalDetail?.summaryState : null).toBe(
     "ready",
@@ -493,6 +501,10 @@ test("CardAsk escalated from own front desk (toDesk -> toUser on ban): attaches 
   await waitFor(() => task.needsYou?.approval?.summaryState === "ready");
 
   const entryId = task.needsYou?.entryId as string;
+  await waitFor(() => {
+    const e = rt.store.entry("s", entryId);
+    return e?.kind === "task" && e.approvalDetail?.summaryState === "ready";
+  });
   const entry = rt.store.entry("s", entryId);
   expect(entry?.kind === "task" ? entry.approvalDetail?.summaryState : null).toBe("ready");
   expect(entry?.kind === "task" ? entry.approvalDetail?.escalation?.code : null).toBe("ban");
