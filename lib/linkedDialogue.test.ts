@@ -8,7 +8,7 @@ import { fence } from "./seed.ts";
 import { Store } from "./store.ts";
 import { retryTask, startTask, tellTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
-import { verifyWorkHandoffs, WORK_BRIEF_LIMIT } from "./workBrief.ts";
+import { WORK_BRIEF_LIMIT, WORK_INPUT_BYTES } from "./workBrief.ts";
 
 const original = cardIo();
 afterEach(() => setCardIo(original));
@@ -152,10 +152,8 @@ test("[S1] keep Z1 an oversized follow-up cannot erase the rebuilt matter's inst
   expect(await input(w, t)).toBe(t.brief);
   const before = t.brief;
   await userTurn(w.store, A, `THIRD ${"t".repeat(22000)}`);
-  await expect(tellTask(w.rt, A, { ref, message: "Also this.", mode: "queue" })).rejects.toThrow(
-    "Cannot deliver earlier work",
-  );
-  expect(t.brief).toBe(before);
+  await tellTask(w.rt, A, { ref, message: "Also this.", mode: "queue" });
+  expect(t.brief).toContain(before);
 });
 
 test("[S1] red the work retains every linked record verbatim across a reload and a queued edit", async () => {
@@ -232,57 +230,86 @@ test("[S1] keep an installed brief remains opaque after reload even with live li
   expect(await input(w, saved)).toBe(t.brief);
 });
 
-const long = ["  Beginning.\n```", "d".repeat(32000), "End.  "];
-const chatLine = (turn: string) =>
-  `Earlier user messages are linked from ${A}/${turn} in the original chat.`;
+const long = ["  Beginning.\n```", "d".repeat(100_000), "End.  "];
 
-async function checkFile(w: World, text: string, parts: string[]) {
-  expect(text.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
-  const files = [
-    ...text.matchAll(
-      /^Read the full reference context from this private file if needed\. Full text \(\d+ characters\): (.+)$/gm,
-    ),
-  ];
-  expect(files.length).toBe(1);
-  expect(await Bun.file(files[0]?.[1] as string).text()).toBe(block(parts));
-  expect(text).not.toContain(parts[0] as string);
-  await verifyWorkHandoffs(w.rt, A, text, async () => w.rt.primaryHostId);
-  await expect(verifyWorkHandoffs(w.rt, A, text, async () => "remote")).rejects.toThrow(
-    "cannot read",
-  );
+function attachStore(w: World) {
+  const uploads = new Map<string, Uint8Array>();
+  Object.assign(w.rt.sdk.projects, {
+    attachments: {
+      upload: async (a: { projectId: string; filename: string; clientFile: Uint8Array }) => {
+        const bytes = new Uint8Array(a.clientFile);
+        const name = a.filename.replace(".txt", `-${1700000000000 + uploads.size}-abc123.txt`);
+        uploads.set(name, bytes);
+        return {
+          type: "localFile",
+          name,
+          path: name,
+          sourceProjectId: a.projectId,
+          sizeBytes: bytes.length,
+        };
+      },
+      read: async (a: { path: string }) => {
+        const bytes = uploads.get(a.path);
+        if (!bytes) throw new Error("Missing file");
+        return { bytes, sizeBytes: bytes.length, mimeType: "text/plain" };
+      },
+    },
+  });
+  return uploads;
 }
 
-test("[S2] red a local spill names a verified whole file and leaves both instructions inline", async () => {
+async function planWithBody(w: World, t: Task, uploads: Map<string, Uint8Array>) {
+  const p = await w.rt.planWorker(A, t);
+  if (typeof p === "string") throw new Error(p);
+  const text = p.input
+    .filter((i): i is { type: "text"; text: string; mentions: [] } => i.type === "text")
+    .map((i) => i.text)
+    .join("\n\n");
+  const file = p.input.find((i) => i.type === "localFile");
+  const body = file?.type === "localFile" ? new TextDecoder().decode(uploads.get(file.path)!) : "";
+  return { text, body };
+}
+
+test("[S2] red a local spill names a verified whole attachment and leaves both instructions inline", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   const snap = await dialogue(w, long);
   const t = await start(w);
   await w.store.patch(A, snap.entries[0]?.entryId as string, { text: "Later edit." });
-  const text = await input(w, await reload(w, t));
-  for (const part of [words, note]) expect(text.split(part)).toHaveLength(2);
-  await checkFile(w, text, long);
+  const { text, body } = await planWithBody(w, await reload(w, t), uploads);
+  expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(WORK_INPUT_BYTES);
+  expect(text.split(words)).toHaveLength(3);
+  expect(text.split(note)).toHaveLength(2);
+  expect(body).toBe(block(long));
+  expect(text).not.toContain(long[0] as string);
 });
 
-test("[S2] red exactly the complete budget fits and one more character spills only the dialogue", async () => {
+test("[S2] red exactly the complete budget fits and one more byte spills only the dialogue", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   const parts = ["x".repeat(6000)];
   await dialogue(w, parts);
   const t = await start(w);
   Reflect.deleteProperty(t, "briefParts");
-  t.brief = t.brief.padEnd(WORK_BRIEF_LIMIT - 2 - block(parts).length, ".");
-  const fit = await input(w, t);
-  expect(fit.length).toBe(WORK_BRIEF_LIMIT);
-  expect(fit.includes(block(parts))).toBe(true);
+  const tail = `\n\n${block(parts)}\n\n${t.words}`;
+  t.brief = "b".repeat(WORK_INPUT_BYTES - Buffer.byteLength(tail, "utf8"));
+  const fit = await planWithBody(w, { ...t }, uploads);
+  expect(Buffer.byteLength(fit.text, "utf8")).toBe(WORK_INPUT_BYTES);
+  expect(fit.text.includes(block(parts))).toBe(true);
+  expect(fit.body).toBe("");
   t.brief += "!";
-  const over = await input(w, t);
-  expect(over.includes(t.brief)).toBe(true);
-  await checkFile(w, over, parts);
+  const over = await planWithBody(w, { ...t }, uploads);
+  expect(over.text.includes(t.brief)).toBe(true);
+  expect(over.body).toBe(block(parts));
+  expect(over.text).not.toContain(parts[0] as string);
 });
 
-test("[S2] red X7 two queued additions keep the original chat location when remote capacity runs out", async () => {
+test("[S2] red X7 two queued additions keep all instructions and dialogue on remote host", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   remote(w);
   const parts = ["a".repeat(12000), "b".repeat(9000)];
-  const { turn } = await dialogue(w, parts);
+  await dialogue(w, parts);
   const t = await start(w);
   t.state = "queued";
   t.hostId = "remote";
@@ -292,86 +319,84 @@ test("[S2] red X7 two queued additions keep the original chat location when remo
     await userTurn(w.store, A, message);
     await tellTask(w.rt, A, { ref: t.ref, message: "", mode: "queue" });
   }
-  const text = await input(w, await reload(w, t));
-  for (const part of [words, note, first, second]) expect(text.split(part).length).toBe(2);
-  expect(text.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
-  expect(text).not.toContain("Full text (");
-  for (const part of parts) expect(text.includes(part)).toBe(false);
-  expect(text.includes(chatLine(turn))).toBe(true);
+  const { text, body } = await planWithBody(w, await reload(w, t), uploads);
+  const combined = `${text}\n${body}`;
+  for (const part of [words, note, first, second, ...parts])
+    expect(combined.split(part).length).toBeGreaterThanOrEqual(2);
+  expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(WORK_INPUT_BYTES);
+  expect(text).not.toContain("original chat");
 });
 
 test("[S2] red Z2 a quoted dialogue and the real dialogue have independent destinations", async () => {
   const w = await handoffWorld();
-  const parts = ["q".repeat(7000)];
+  const uploads = attachStore(w);
+  const parts = ["q".repeat(80_000)];
   await dialogue(w, parts);
-  const quoted = `Copy this:\n${block(parts)}\nKeep this ending.`;
+  const quoted = `Copy this:\n${block(["short quote"])}\nKeep this ending.`;
   const t = await start(w, A, quoted);
   t.state = "queued";
   const more = `Additional input ${"c".repeat(16000)}`;
   await userTurn(w.store, A, more);
   await tellTask(w.rt, A, { ref: t.ref, message: "Also this.", mode: "queue" });
-  const text = await input(w, t);
-  for (const part of [quoted, words, more, block(parts)]) expect(text.split(part).length).toBe(2);
-  const path = text.match(
-    /^Read the full reference context .*Full text \(\d+ characters\): (.+)$/m,
-  )?.[1];
-  expect(path).toBeDefined();
-  expect(await Bun.file(path as string).text()).toBe(block(parts));
+  const { text, body } = await planWithBody(w, t, uploads);
+  expect(text).toContain(quoted);
+  expect(text).toContain(more);
+  expect(body).toBe(block(parts));
 });
 
-test("[S2] red a remote spill names a confirmed dialogue REQUEST once across replanning and reload", async () => {
+test("[S2] red a remote spill uses one verified attachment and posts no extra dialogue REQUEST", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   remote(w);
   await dialogue(w, long);
   const t = await start(w, A, note, CARD);
-  const text = await input(w, t);
-  expect(await input(w, await reload(w, t))).toBe(text);
-  expect(w.comments).toHaveLength(2);
+  const first = await planWithBody(w, t, uploads);
+  const second = await planWithBody(w, await reload(w, t), uploads);
+  expect(second).toEqual(first);
+  expect(w.comments).toHaveLength(1);
   expect(w.comments[0]).toContain(words);
   expect(w.comments[0]).toContain(note);
-  expect(w.comments[1]).toBe(`REQUEST\n${block(long)}`);
-  expect(text).toContain(`Card ${CARD}, comment comment-2 (REQUEST)`);
-  expect(text).toContain(`bb tasks show ${CARD}`);
-  expect(text.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
-  for (const part of [text, ...w.comments]) expect(part).not.toContain("Full text (");
+  expect(w.comments[0]).not.toContain("Recent dialogue (reference):");
+  expect(first.body).toBe(block(long));
+  expect(Buffer.byteLength(first.text, "utf8")).toBeLessThanOrEqual(WORK_INPUT_BYTES);
+  for (const part of [first.text, ...w.comments]) expect(part).not.toContain("Full text (");
 });
 
-test("[S2] red an unconfirmed dialogue comment cannot become a receipt or block the original request", async () => {
+test("[S2] red an unconfirmed original REQUEST refuses start with no phantom task", async () => {
   const w = await handoffWorld();
   remote(w);
-  const { turn } = await dialogue(w, long);
+  await dialogue(w, long);
   const io = cardIo();
   setCardIo({
     ...io,
-    comment: async (...args) =>
-      w.comments.length ? { ok: true, detail: "" } : io.comment(...args),
+    comment: async () => ({ ok: true, detail: "" }),
   });
-  const task = await start(w, A, note, CARD);
-  const text = await input(w, task);
-  expect(text).toContain("comment-1");
-  expect(text).not.toContain("Full text (");
-  expect(text).toContain(chatLine(turn));
+  await expect(start(w, A, note, CARD)).rejects.toThrow("did not confirm");
+  expect(w.store.require(A).tasks.tasks).toHaveLength(0);
 });
 
-test("[S2] red a changed or unknown host never receives a previously local path", async () => {
+test("[S2] red a changed or unknown host still delivers the whole dialogue via attachment", async () => {
   const w = await handoffWorld();
-  const { turn } = await dialogue(w, long);
+  const uploads = attachStore(w);
+  await dialogue(w, long);
   const t = await start(w);
-  const local = await input(w, t);
+  const local = await planWithBody(w, t, uploads);
   Object.assign(w.rt.sdk, { environments: { get: async () => null } });
   w.rt.planWhere = async () => ({
     projectId: "proj_x",
     environment: { type: "reuse", environmentId: "env_unknown" },
   });
-  const far = await input(w, t);
-  expect(far).not.toContain("Full text (");
-  expect(far).toContain(chatLine(turn));
-  await checkFile(w, local, long);
+  const far = await planWithBody(w, t, uploads);
+  expect(far.text).not.toContain("Full text (");
+  expect(far.text).not.toContain("original chat");
+  expect(local.body).toBe(block(long));
+  expect(far.body).toBe(block(long));
 });
 
-test("[S2] red a late result and a queued edit keep one direct dialogue file", async () => {
+test("[S2] red a late result and a queued edit keep all instructions and dialogue whole", async () => {
   const w = await handoffWorld();
-  const parts = ["l".repeat(24000)];
+  const uploads = attachStore(w);
+  const parts = ["l".repeat(90_000)];
   await dialogue(w, parts);
   const t = await start(w);
   t.state = "queued";
@@ -380,16 +405,18 @@ test("[S2] red a late result and a queued edit keep one direct dialogue file", a
   const follow = `New words ${"f".repeat(6500)}`;
   await userTurn(w.store, A, follow);
   await tellTask(w.rt, A, { ref: t.ref, message: "Keep it.", mode: "queue" });
-  const text = await input(w, t);
+  const { text, body } = await planWithBody(w, t, uploads);
   for (const part of [words, note, result, follow, "Keep it."])
-    expect(text.split(part).length).toBe(2);
-  await checkFile(w, text, parts);
+    expect(text.split(part).length).toBeGreaterThanOrEqual(2);
+  expect(body).toBe(block(parts));
 });
 
-test("[S2] red a remote provider move and another queued edit retain the location and all instructions", async () => {
+test("[S2] red a remote provider move and another queued edit retain all instructions and dialogue", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   remote(w);
-  const { turn } = await dialogue(w, ["d".repeat(21000)]);
+  const parts = ["d".repeat(21000)];
+  await dialogue(w, parts);
   const t = await start(w);
   Object.assign(t, {
     threadId: "thr_old",
@@ -406,12 +433,20 @@ test("[S2] red a remote provider move and another queued edit retain the locatio
   expect(t.handover?.brief).toContain(next);
   await userTurn(w.store, A, "Final addition.");
   await tellTask(w.rt, A, { ref: t.ref, message: "Keep everything.", mode: "queue" });
-  const text = await input(w, await reload(w, t));
-  for (const part of [note, words, next, "Old result.", "Final addition.", "Keep everything."])
-    expect(text.split(part).length).toBe(2);
-  expect(text.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
-  expect(text).not.toContain("Full text (");
-  expect(text.includes(chatLine(turn))).toBe(true);
+  const { text, body } = await planWithBody(w, await reload(w, t), uploads);
+  const combined = `${text}\n${body}`;
+  for (const part of [
+    note,
+    words,
+    next,
+    "Old result.",
+    "Final addition.",
+    "Keep everything.",
+    ...parts,
+  ])
+    expect(combined.split(part).length).toBeGreaterThanOrEqual(2);
+  expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(WORK_INPUT_BYTES);
+  expect(text).not.toContain("original chat");
 });
 
 test("[S2] red idle retry with no later instruction sends the stored dialogue once", async () => {
@@ -441,14 +476,17 @@ test("[S2] keep an embedded earlier snapshot never doubles an installed excerpt"
   expect(await input(w, await reload(w, task))).toBe(task.brief);
 });
 
-test("[S2] keep a full remote base cannot lose a character or be refused for a location line", async () => {
+test("[S2] keep a full remote base spills dialogue to verified attachment without losing a character", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   remote(w);
   await dialogue(w, long);
   const t = await start(w);
   Reflect.deleteProperty(t, "briefParts");
   t.brief = t.brief.padEnd(WORK_BRIEF_LIMIT, "!");
-  expect(await input(w, t)).toBe(t.brief);
+  const { text, body } = await planWithBody(w, t, uploads);
+  expect(text).toContain(t.brief);
+  expect(body).toBe(block(long));
 });
 
 test("[S2] red a fitting remote chain stays inline and adds no card comment", async () => {
@@ -465,26 +503,33 @@ test("[S2] red a fitting remote chain stays inline and adds no card comment", as
   expect(text).not.toContain("Full text (");
 });
 
-test("[S2] red a dialogue file write failure leaves the worker a chat location and no dead path", async () => {
+test("[S2] red an attachment upload failure refuses start cleanly without a dead path", async () => {
   const w = await handoffWorld();
-  const { turn } = await dialogue(w, long);
-  w.store.handoffText = async () => {
-    throw new Error("Write failed");
-  };
-  const text = await input(w, await start(w));
-  for (const part of [words, note, chatLine(turn)]) expect(text).toContain(part);
-  expect(text).not.toContain("Full text (");
+  await dialogue(w, long);
+  Object.assign(w.rt.sdk.projects, {
+    attachments: {
+      upload: async () => {
+        throw new Error("Write failed");
+      },
+      read: async () => {
+        throw new Error("Missing");
+      },
+    },
+  });
+  await expect(start(w)).rejects.toThrow("could not save");
 });
 
 test("[S2] red a card added later receives no earlier private dialogue", async () => {
   const w = await handoffWorld();
+  const uploads = attachStore(w);
   remote(w);
-  const { turn } = await dialogue(w, long);
+  await dialogue(w, long);
   const t = await start(w);
   t.boardCard = CARD;
-  const text = await input(w, await reload(w, t));
+  const { text, body } = await planWithBody(w, await reload(w, t), uploads);
   expect(w.comments).toHaveLength(0);
-  expect(text).toContain(chatLine(turn));
+  expect(body).toBe(block(long));
+  expect(text).not.toContain("original chat");
 });
 
 test("[S2] keep the second check receives detached linked dialogue before the technical block as on main", async () => {

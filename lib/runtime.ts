@@ -5,7 +5,7 @@ import { transaction } from "./stateDb.ts";
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue and owns the event handlers.
 
-import { realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -317,15 +317,20 @@ import {
   turnFacts,
 } from "./watchdog.ts";
 import {
+  adaptLegacyBrief,
   agentSnapshot,
   briefPartsOf,
   briefPartsRecord,
+  DELIVERY_FAILURE_REASONS,
+  DeliveryError,
+  expandDialogueParts,
   handoffFileRefsInText,
+  planStartInput,
   renderBriefParts,
+  textItemsBytes,
   validBriefParts,
   verifyWorkHandoffParts,
-  verifyWorkHandoffs,
-  withTaskDialogue,
+  WORK_INPUT_BYTES,
   workerPlanHost,
 } from "./workBrief.ts";
 import { flushInbox, workerBusy } from "./workerInbox.ts";
@@ -719,6 +724,15 @@ export interface WorkerOverride {
   environment?: Pick<WorkerPlan, "projectId" | "environment">;
 }
 
+export type WorkerFileItem = {
+  type: "localFile" | "localImage";
+  path: string;
+  sourceProjectId: string;
+  name?: string;
+  sizeBytes?: number;
+  visibility?: "agent-only";
+};
+
 export interface WorkerPlan {
   projectId: string;
   /** The worker setting's mode, fitted to the provider's supported modes. */
@@ -726,9 +740,7 @@ export interface WorkerPlan {
   /** The provider's own mode, when its model lists one (acp-antigravity: auto). */
   sessionOptions?: Record<string, string>;
   environment: Parameters<Sdk["threads"]["spawn"]>[0]["environment"];
-  input: Array<
-    TextItem | { type: "localFile" | "localImage"; path: string; sourceProjectId: string }
-  >;
+  input: Array<TextItem | WorkerFileItem>;
 }
 
 export function expandPath(path: string): string {
@@ -7044,17 +7056,21 @@ export class Runtime {
       "Already done there: do not repeat it. A step that may have run (a file written, a draft saved, a message sent): check first. Never repeat an outward action that already happened. Verify uncertain steps with the target system or a receipt. Retry only if no effect is confirmed and authorization remains valid. Otherwise stop that step, report uncertainty and finish with STATUS: question.",
     ];
     task.priorWork = lines.join("\n");
-    const tail = `${task.priorWork}${caseMark(this, task)}${sendMark(this, task)}`;
+    const rule = lines.at(-1) ?? "";
+    const marks = `${caseMark(this, task)}${sendMark(this, task)}`.trim();
     const baseParts = briefPartsOf(task).filter((p) => p.kind !== "dialogue");
     const added = [
       ...(task.instructions ?? []).map((line) => `Earlier clarification (in order): ${line}`),
       ...(task.lastInstruction ? [`The latest instruction there: ${task.lastInstruction}`] : []),
-      tail,
+      lines.slice(0, -2).join("\n"),
     ].join("\n");
     const files = handoffFileRefsInText(this, slug, added);
     const parts: BriefPart[] = [
       ...baseParts,
       { kind: "earlier", text: added, join: "\n", ...(files.length ? { files } : {}) },
+      // Never moved out of the message: BB's rows are matched by the marks.
+      { kind: "technical", text: rule },
+      ...(marks ? [{ kind: "technical" as const, text: marks }] : []),
       ...(task.dialogue?.detached ? [{ kind: "dialogue" as const }] : []),
     ];
     return { brief: renderBriefParts(parts), parts };
@@ -8054,18 +8070,20 @@ export class Runtime {
     // AGT-568: the first start of a probe run. A proven refusal leaves no failed
     // work: the probe tries the batch again.
     const probeStart = !!this.probeFirstStart(slug, task);
-    markStarting(task, ticket);
-    await this.store.saveTasks(slug);
-    this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
-    // A routine run shows no started card: a quiet run leaves nothing.
-    if (wasQueued && !task.routine && !task.handover)
-      await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
-    const plan = unavailable ?? (await this.planWorker(slug, task, override));
+    const pending = wasQueued && !task.threadId ? task.pendingTell : null;
+    const proof = pending?.ownerContinuation;
+    const continuation = proof ? ownerContinuationText(this, slug, task, proof) : null;
+    const plan =
+      unavailable ?? (await this.planWorker(slug, task, override, continuation ?? undefined));
     if (typeof plan === "string") {
-      this.roles.dropTicket(ticket);
+      const isDelivery = DELIVERY_FAILURE_REASONS.has(plan);
       // Only for the front desk's same-turn refusal: a routine counts a plan
       // refusal as an ordinary failure (a lookup blip reads like a missing project).
-      const permanent = !unavailable && !task.routine && !TRANSIENT_PLAN.test(plan);
+      const permanent =
+        !unavailable &&
+        !task.routine &&
+        !TRANSIENT_PLAN.test(plan) &&
+        (!isDelivery || plan === "the required instructions do not fit in one message");
       startFailed(task, {
         status: "failed",
         text: plan,
@@ -8079,14 +8097,28 @@ export class Runtime {
       const failureKey = `${task.ref}:${task.revision}:plan-failed`;
       this.prepareFailure(slug, task, failureKey);
       await this.store.saveTasks(slug);
+      const chatText = isDelivery
+        ? `Could not start «${scrub(task.title)}» because ${plan}.`
+        : plan;
       if (!probeStart)
         await this.taskEntry(slug, task, "failed", failureKey, {
-          text: plan,
+          text: chatText,
         });
-      await this.startFailedFor(slug, task, fromQueue, `could not start: ${plan}`);
+      await this.startFailedFor(
+        slug,
+        task,
+        fromQueue,
+        isDelivery ? chatText : `could not start: ${plan}`,
+      );
       return permanent ? `${plan} ${PERMANENT_START_NOTE}` : plan;
     }
     const resolved = plan;
+    markStarting(task, ticket);
+    await this.store.saveTasks(slug);
+    this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
+    // A routine run shows no started card: a quiet run leaves nothing.
+    if (wasQueued && !task.routine && !task.handover)
+      await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
     // Agent VM link: let the worker's first session already have the browser tools.
     if (task.computer && fd.threadId)
       await prebindPlace(this.sdk, slug, fd.threadId).catch((e) =>
@@ -8104,9 +8136,6 @@ export class Runtime {
     // AGT-467: a new thread for the same work takes the place the user gave the old one.
     // Without the chat a worker starts top-level, so a shown one is not a sign of a move.
     const place = fd.threadId ? await placementOf(this.sdk, task.placeFrom) : null;
-    const pending = wasQueued && !task.threadId ? task.pendingTell : null;
-    const proof = pending?.ownerContinuation;
-    const continuation = proof ? ownerContinuationText(this, slug, task, proof) : null;
     if (proof) {
       // Reserve before spawn. The spawn ticket handles uncertain launches.
       task.pendingTell = null;
@@ -8118,12 +8147,16 @@ export class Runtime {
     }
     try {
       const relayText = proof && continuation && ownerContinuationText(this, slug, task, proof);
+      let spawnInput = resolved.input;
       if (proof && continuation && !relayText) {
         task.ownerContinuationReceipts =
           task.ownerContinuationReceipts?.filter((key) => key !== proof.key) ?? [];
         await this.store.saveTasks(slug);
         this.bb.log.info(
           `AGT-244 expired source=${proof.entryId} delivery=${proof.id} target=${task.ref}`,
+        );
+        spawnInput = resolved.input.filter(
+          (item) => !(item.type === "text" && item.text === continuation && !item.visibility),
         );
       }
       const thread = await this.sdk.threads.spawn({
@@ -8152,9 +8185,7 @@ export class Runtime {
           : {}),
         title: task.title,
         pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
-        input: relayText
-          ? [...resolved.input, { type: "text", text: relayText, mentions: [] }]
-          : resolved.input,
+        input: spawnInput,
       });
       // AGT-338: the new folder gets its file before any other await.
       if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id, accessPlan);
@@ -8252,6 +8283,7 @@ export class Runtime {
     slug: string,
     task: Task,
     override: WorkerOverride = {},
+    relayText?: string,
   ): Promise<WorkerPlan | string> {
     await this.ensureContext();
     const h = task.handover;
@@ -8320,50 +8352,65 @@ export class Runtime {
         t.routine?.id === task.routine?.id &&
         ["queued", "starting", "running", "needs_you"].includes(t.state),
     );
-    const split = !override.brief && !h && !sharing && task.runBrief ? task.runBrief : null;
+    let host: Promise<string | null> | undefined;
+    const planHost = () => (host ??= workerPlanHost(this, where.environment));
+    const localHost = !!this.primaryHostId && (await planHost()) === this.primaryHostId;
+    const split =
+      !override.brief && !h && !sharing && localHost && task.runBrief ? task.runBrief : null;
+    const supplied: WorkerFileItem[] = h?.files
+      ? [...h.files]
+      : task.attachments.flatMap((handle) => {
+          const rec = this.attachmentRecords(slug).get(handle);
+          return rec
+            ? [{ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId }]
+            : [];
+        });
     if (split) {
       try {
         await this.store.writeRunFile(split.file, split.data);
+        if ((await readFile(split.file, "utf8")) !== split.data)
+          return "BB could not verify the instruction file";
       } catch (err) {
         return `could not write the run's data file: ${errMessage(err)}`;
       }
+      const leadText = home ? withHomeLine(split.lead, home.path) : split.lead;
+      const splitItems: WorkerPlan["input"] = [
+        ...workerText(this, leadText, taskWords(task)),
+        ...supplied,
+        ...(relayText ? [{ type: "text" as const, text: relayText, mentions: [] as [] }] : []),
+      ];
+      if (textItemsBytes(splitItems) <= WORK_INPUT_BYTES) {
+        delete task.briefDelivery;
+        return { ...where, ...fit, input: splitItems };
+      }
     }
-    const sourceParts = split
-      ? undefined
-      : override.brief !== undefined
-        ? undefined
+    const rawParts =
+      override.brief !== undefined
+        ? adaptLegacyBrief(override.brief)
         : h
-          ? validBriefParts(h)
-          : validBriefParts(task);
-    const brief = split
-      ? split.lead
-      : sourceParts
-        ? renderBriefParts(sourceParts)
-        : (override.brief ?? h?.brief ?? task.brief);
-    let text = home
-      ? sourceParts
-        ? renderBriefParts(withHomeLineParts(sourceParts, home.path))
-        : withHomeLine(brief, home.path)
-      : brief;
+          ? briefPartsOf(h)
+          : briefPartsOf(task);
+    let parts = home ? withHomeLineParts(rawParts, home.path) : rawParts;
     try {
-      let host: Promise<string | null> | undefined;
-      const planHost = () => (host ??= workerPlanHost(this, where.environment));
-      if (sourceParts) await verifyWorkHandoffParts(this, slug, sourceParts, planHost);
-      else await verifyWorkHandoffs(this, slug, brief, planHost);
-      if (!split && !override.brief && task.dialogue?.detached)
-        text = await withTaskDialogue(this, slug, task, text, await planHost());
+      await verifyWorkHandoffParts(this, slug, parts, planHost);
+      parts = expandDialogueParts(parts, slug, task, !override.brief);
+      const planned = await planStartInput(this, where.projectId, parts, {
+        shown: taskWords(task),
+        shownFrom: !task.words
+          ? []
+          : override.brief === undefined && validBriefParts(h ?? task)
+            ? task.wordsFrom
+            : undefined,
+        relayText,
+        supplied,
+        previousDelivery: task.briefDelivery,
+      });
+      if (planned.delivery) task.briefDelivery = planned.delivery;
+      else delete task.briefDelivery;
+      return { ...where, ...fit, input: planned.input };
     } catch (err) {
-      return errMessage(err);
+      return err instanceof DeliveryError ? err.reason : errMessage(err);
     }
-    const input: WorkerPlan["input"] = workerText(this, text, taskWords(task));
-    if (h?.files) return { ...where, ...fit, input: [...input, ...h.files] };
-    const records = this.attachmentRecords(slug);
-    for (const handle of task.attachments) {
-      const rec = records.get(handle);
-      if (!rec) continue;
-      input.push({ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId });
-    }
-    return { ...where, ...fit, input };
   }
 
   /**

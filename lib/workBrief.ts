@@ -1,13 +1,74 @@
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { cardOfTask, postRequest } from "./exchange.ts";
 import { sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
-import type { Runtime } from "./runtime.ts";
+import type { Runtime, WorkerFileItem } from "./runtime.ts";
 import { fence, mapUnfencedLines, renderBindings } from "./seed.ts";
-import type { BriefFileRef, BriefPart, PendingTell, Task, TaskDialogue } from "./types.ts";
+import { workerText } from "./threadMessage.ts";
+import type {
+  BriefDelivery,
+  BriefFileRef,
+  BriefPart,
+  BriefPartKind,
+  PendingTell,
+  Task,
+  TaskDialogue,
+} from "./types.ts";
 
 export const WORK_BRIEF_LIMIT = 30_000;
+
+/**
+ * 96 KiB UTF-8 operating ceiling for all text items of a worker message combined.
+ * Measured 2026-12-29 on BB 0.52.0: Antigravity Plus retained 191,585 UTF-8 bytes
+ * (both alphabets), Claude Code and Codex accepted 300,285 characters, BB text
+ * schema has no cap. Reasons:
+ * 1. An old 30,000-UTF-16-unit brief occupies at most 90,000 UTF-8 bytes, fitting on its own.
+ * 2. Roughly half the smallest observed provider cap, leaving 93,281 bytes for provider
+ *    additions such as ACP liftInstructions; all three providers read the verified overflow
+ *    attachment in the measured case, so spilling early prevents silent tail truncation.
+ */
+export const WORK_INPUT_BYTES = 98_304;
+export const MAX_ATTACHMENT_BYTES = 35 * 1024 * 1024;
+
+export type DeliveryFailureReason =
+  | "the required instructions do not fit in one message"
+  | "the remaining text exceeds BB’s file limit"
+  | "BB could not save the instruction file"
+  | "BB could not verify the instruction file"
+  | "BB could not deliver the instruction file"
+  | "part of the original request is unavailable";
+
+export const DELIVERY_FAILURE_REASONS: ReadonlySet<string> = new Set<DeliveryFailureReason>([
+  "the required instructions do not fit in one message",
+  "the remaining text exceeds BB’s file limit",
+  "BB could not save the instruction file",
+  "BB could not verify the instruction file",
+  "BB could not deliver the instruction file",
+  "part of the original request is unavailable",
+]);
+
+export class DeliveryError extends Error {
+  readonly reason: DeliveryFailureReason;
+  constructor(reason: DeliveryFailureReason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+export const overflowPointerLine = (prefix: string) =>
+  `Read the rest of this brief in the attached file whose name starts with ${prefix} before working.`;
+
+export function textItemsBytes(items: readonly { type: string; text?: string }[]): number {
+  const joined = items
+    .filter(
+      (i): i is { type: "text"; text: string } => i.type === "text" && typeof i.text === "string",
+    )
+    .map((i) => i.text)
+    .join("\n\n");
+  return Buffer.byteLength(joined, "utf8");
+}
 
 /** One compatibility adapter for records saved without briefParts. Never mutates the record. */
 export function adaptLegacyBrief(brief: string): BriefPart[] {
@@ -451,22 +512,14 @@ export async function appendEarlierWorkParts(
 ): Promise<{ text: string; parts: BriefPart[] }> {
   const text = renderBriefParts(textParts);
   const full = joinWorkBlocks(staticBackground, text, earlier.text);
-  if (full.length <= WORK_BRIEF_LIMIT) {
-    const bg: BriefPart[] = staticBackground
-      ? [{ kind: "background", text: staticBackground }]
-      : [];
-    const tail: BriefPart[] = earlier.parts
-      ? [...earlier.parts]
-      : earlier.text
-        ? [{ kind: "earlier", text: earlier.text }]
-        : [];
-    return { text: full, parts: [...bg, ...textParts, ...tail] };
-  }
+  const whole: BriefPart[] = [
+    ...(staticBackground ? [{ kind: "background" as const, text: staticBackground }] : []),
+    ...textParts,
+    ...(earlier.parts ?? (earlier.text ? [{ kind: "earlier" as const, text: earlier.text }] : [])),
+  ];
+  if (full.length <= WORK_BRIEF_LIMIT) return { text: full, parts: whole };
+  if (!hostId || hostId !== rt.primaryHostId) return { text: full, parts: whole };
   const combined = joinWorkBlocks(earlier.text, staticBackground);
-  if (!hostId || hostId !== rt.primaryHostId)
-    throw new Error(
-      "Cannot deliver earlier work: its worker cannot read the private handoff file on the primary host.",
-    );
   const written = await writeHandoffRef(rt, slug, combined, ref);
   const pointer = `Read the earlier work in this private file before working. ${written.pointer}`;
   const bounded = joinWorkBlocks(text, pointer);
@@ -474,7 +527,15 @@ export async function appendEarlierWorkParts(
     throw new Error("Cannot deliver earlier work within the worker input limit.");
   return {
     text: bounded,
-    parts: [...textParts, { kind: "earlier", text: pointer, files: [written.file] }],
+    parts: [
+      ...textParts,
+      {
+        kind: "earlier",
+        text: pointer,
+        files: [written.file],
+        from: (earlier.parts ?? []).flatMap((p) => p.from ?? []),
+      },
+    ],
   };
 }
 
@@ -498,6 +559,7 @@ export async function changeUnstarted(
   return (files = []) => {
     task.brief = next.brief;
     Object.assign(task, briefPartsRecord(next.brief, next.parts));
+    delete task.briefDelivery;
     delete task.runBrief;
     if (!h || !own) return;
     h.brief = own.brief;
@@ -591,4 +653,252 @@ export async function verifyWorkHandoffs(
   host: () => Promise<string | null>,
 ) {
   await verifyHandoffFileRefs(rt, slug, handoffFileRefsInText(rt, slug, text), host);
+}
+
+/** The group a part moves with: what a wrapper holds goes with its heading; technical parts never move. */
+const moveKind = (p: BriefPart): BriefPartKind =>
+  p.wrapped && p.kind !== "technical" && p.kind !== "request" ? "earlier" : p.kind;
+
+const MOVE_ORDER: readonly BriefPartKind[][] = [
+  ["dialogue"],
+  ["background"],
+  ["earlier"],
+  ["shown"],
+  ["found"],
+  ["desk"],
+  ["user"],
+  ["assignment"],
+  ["legacy", "run"],
+];
+
+/** Render the detached dialogue entries into one reference block. */
+export function fullDialogueBlock(dialogue: TaskDialogue): string {
+  return `${DIALOGUE_HEADING}\n${dialogue.entries.map((e) => fence(e.text, true)).join("\n\n")}`;
+}
+
+/** Materialise dialogue placeholder or append detached dialogue for S2 start planning. */
+export function expandDialogueParts(
+  parts: readonly BriefPart[],
+  slug: string,
+  task: Pick<Task, "dialogue">,
+  allowDetached: boolean,
+): BriefPart[] {
+  const hasPlaceholder = parts.some((p) => p.kind === "dialogue" && !p.text);
+  const d = allowDetached ? task.dialogue : undefined;
+  const usable = d?.detached && d.agent === slug && d.entries.length > 0 ? d : undefined;
+  if (hasPlaceholder && !usable)
+    throw new DeliveryError("part of the original request is unavailable");
+  if (!usable) return [...parts];
+  const block = fullDialogueBlock(usable);
+  if (hasPlaceholder)
+    return parts.map((p) => (p.kind === "dialogue" && !p.text ? { ...p, text: block } : p));
+  return [...parts, { kind: "dialogue", text: block }];
+}
+
+function bytesDigest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function insertPointerPart(kept: readonly BriefPart[], pointer: string): BriefPart[] {
+  const ptr: BriefPart = { kind: "technical", text: pointer };
+  const footerAt = kept.findIndex((p) => p.kind === "technical" && p.source?.footer === true);
+  const techAt = footerAt >= 0 ? footerAt : kept.findIndex((p) => p.kind === "technical");
+  if (techAt < 0) return [...kept, ptr];
+  return [...kept.slice(0, techAt), ptr, ...kept.slice(techAt)];
+}
+
+/**
+ * S2 start planner: count all text items in UTF-8 bytes against WORK_INPUT_BYTES.
+ * On overflow, move whole part groups in fixed order into one verified BB attachment.
+ */
+export async function planStartInput(
+  rt: Runtime,
+  projectId: string,
+  parts: readonly BriefPart[],
+  opts: {
+    shown: string | undefined;
+    /** Entries the visible line repeats; it may give way only when parts carry them all. Absent: a record of an earlier build. */
+    shownFrom?: readonly string[] | undefined;
+    relayText?: string | undefined;
+    supplied: readonly WorkerFileItem[];
+    previousDelivery?: BriefDelivery | undefined;
+  },
+): Promise<{
+  input: Array<import("./stateblock.ts").TextItem | WorkerFileItem>;
+  delivery: BriefDelivery | undefined;
+}> {
+  const suppliedNames = new Set(opts.supplied.map((f) => basename(f.name ?? f.path).toLowerCase()));
+  const choosePrefix = (reuse?: string): string => {
+    if (reuse && ![...suppliedNames].some((n) => n.startsWith(reuse.toLowerCase()))) return reuse;
+    for (let i = 0; i < 8; i++) {
+      const candidate = `brief-${randomUUID()}`;
+      if (![...suppliedNames].some((n) => n.startsWith(candidate.toLowerCase()))) return candidate;
+    }
+    throw new DeliveryError("BB could not save the instruction file");
+  };
+  const reusedPrefix =
+    opts.previousDelivery?.projectId === projectId
+      ? /^brief-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.exec(opts.previousDelivery.name)?.[0]
+      : undefined;
+  const prefix = choosePrefix(reusedPrefix);
+  const pointer = overflowPointerLine(prefix);
+  const relayItems = opts.relayText
+    ? [{ type: "text" as const, text: opts.relayText, mentions: [] as [] }]
+    : [];
+  const carried = new Set(parts.flatMap((p) => (p.text && p.from) || []));
+  const canDropEcho =
+    !!opts.shown?.trim() &&
+    parts.some((p) => !!p.text && p.kind !== "technical" && p.kind !== "request") &&
+    (!opts.shownFrom ||
+      (opts.shownFrom.length > 0 && opts.shownFrom.every((id) => carried.has(id))));
+  const echoModes = canDropEcho ? [opts.shown, ""] : [opts.shown];
+
+  type Candidate = {
+    inlineText: string;
+    shown: string | undefined;
+    movedIndices: number[];
+    movedParts: BriefPart[];
+  };
+  let chosen: Candidate | null = null;
+
+  for (const echo of echoModes) {
+    // k = 0: inline only; k = 1..MOVE_ORDER.length: move cumulative groups
+    let prevCount = -1;
+    const movedKinds = new Set<BriefPartKind>();
+    for (let k = 0; k <= MOVE_ORDER.length; k++) {
+      if (k > 0) for (const kind of MOVE_ORDER[k - 1] ?? []) movedKinds.add(kind);
+      const movedIndices: number[] = [];
+      const kept: BriefPart[] = [];
+      const movedParts: BriefPart[] = [];
+      parts.forEach((p, idx) => {
+        if (k > 0 && p.text && movedKinds.has(moveKind(p))) {
+          movedIndices.push(idx);
+          movedParts.push(p);
+        } else {
+          kept.push(p);
+        }
+      });
+      if (k > 0 && movedIndices.length === prevCount) continue;
+      prevCount = movedIndices.length;
+      const inlineText =
+        movedIndices.length > 0
+          ? renderBriefParts(insertPointerPart(kept, pointer))
+          : renderBriefParts(kept);
+      const textItems = [...workerText(rt, inlineText, echo), ...relayItems];
+      if (textItemsBytes(textItems) <= WORK_INPUT_BYTES) {
+        chosen = { inlineText, shown: echo, movedIndices, movedParts };
+        break;
+      }
+    }
+    if (chosen) break;
+  }
+
+  if (!chosen) throw new DeliveryError("the required instructions do not fit in one message");
+
+  if (!chosen.movedParts.length) {
+    return {
+      input: [...workerText(rt, chosen.inlineText, chosen.shown), ...opts.supplied, ...relayItems],
+      delivery: undefined,
+    };
+  }
+
+  const body = renderBriefParts(chosen.movedParts);
+  const bodyBytes = Buffer.from(body, "utf8");
+  if (bodyBytes.byteLength > MAX_ATTACHMENT_BYTES)
+    throw new DeliveryError("the remaining text exceeds BB’s file limit");
+  const digest = sha256(body);
+
+  let activePrefix = prefix;
+  let inlineText = chosen.inlineText;
+  let delivery: BriefDelivery | undefined;
+
+  // Reuse an existing verified attachment only for the same project, prefix, and exact bytes.
+  const prev = opts.previousDelivery;
+  if (
+    prev &&
+    reusedPrefix === prefix &&
+    prev.projectId === projectId &&
+    prev.digest === digest &&
+    prev.bytes === bodyBytes.byteLength &&
+    prev.name.startsWith(prefix) &&
+    prev.path &&
+    !prev.path.startsWith("/") &&
+    !prev.path.includes("..")
+  ) {
+    try {
+      const read = await rt.sdk.projects.attachments.read({ projectId, path: prev.path });
+      const readBytes =
+        read.bytes instanceof Uint8Array
+          ? read.bytes
+          : new Uint8Array(await new Response(read.bytes).arrayBuffer());
+      if (readBytes.byteLength === bodyBytes.byteLength && bytesDigest(readBytes) === digest) {
+        delivery = { ...prev, indices: chosen.movedIndices };
+      }
+    } catch {
+      // Expired or unreadable: fall through to fresh upload with a new prefix.
+    }
+  }
+
+  if (!delivery) {
+    if (reusedPrefix === prefix) {
+      activePrefix = choosePrefix();
+      inlineText = inlineText.replace(pointer, overflowPointerLine(activePrefix));
+    }
+    let uploaded: Awaited<ReturnType<Runtime["sdk"]["projects"]["attachments"]["upload"]>>;
+    try {
+      uploaded = await rt.sdk.projects.attachments.upload({
+        projectId,
+        filename: `${activePrefix}.txt`,
+        clientFile: bodyBytes,
+      });
+    } catch {
+      throw new DeliveryError("BB could not save the instruction file");
+    }
+    if (
+      uploaded.type !== "localFile" ||
+      (uploaded.sourceProjectId && uploaded.sourceProjectId !== projectId) ||
+      typeof uploaded.name !== "string" ||
+      !uploaded.name.startsWith(activePrefix) ||
+      typeof uploaded.path !== "string" ||
+      !uploaded.path ||
+      uploaded.path.startsWith("/") ||
+      uploaded.path.includes("..") ||
+      (typeof uploaded.sizeBytes === "number" && uploaded.sizeBytes !== bodyBytes.byteLength)
+    )
+      throw new DeliveryError("BB could not verify the instruction file");
+    try {
+      const read = await rt.sdk.projects.attachments.read({ projectId, path: uploaded.path });
+      const readBytes =
+        read.bytes instanceof Uint8Array
+          ? read.bytes
+          : new Uint8Array(await new Response(read.bytes).arrayBuffer());
+      if (readBytes.byteLength !== bodyBytes.byteLength || bytesDigest(readBytes) !== digest)
+        throw new DeliveryError("BB could not verify the instruction file");
+    } catch (err) {
+      if (err instanceof DeliveryError) throw err;
+      throw new DeliveryError("BB could not verify the instruction file");
+    }
+    delivery = {
+      container: "attachment",
+      projectId,
+      name: uploaded.name,
+      path: uploaded.path,
+      digest,
+      bytes: bodyBytes.byteLength,
+      indices: chosen.movedIndices,
+    };
+  }
+
+  const fileItem: WorkerFileItem = {
+    type: "localFile",
+    name: delivery.name,
+    path: delivery.path,
+    sizeBytes: delivery.bytes,
+    sourceProjectId: projectId,
+    visibility: "agent-only",
+  };
+  return {
+    input: [...workerText(rt, inlineText, chosen.shown, fileItem), ...opts.supplied, ...relayItems],
+    delivery,
+  };
 }

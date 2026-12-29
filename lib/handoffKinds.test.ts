@@ -82,7 +82,7 @@ test("the user's own agent gives its worker the user's words, then the desk's te
       card: CARD,
     });
     const task = store.task(A, carded.ref) as Task;
-    expect(top(task.brief)).toBe(`${blocks}\n\n${card(2 * i + 1)}\n`);
+    expect(top(task.brief)).toBe(`${blocks}\n\n${card(2 * i + 1)}\n\n${shown}\n`);
     task.state = "queued";
     await tellTask(rt, A, { ref: carded.ref, message: desk, mode: "queue" });
     expect(task.lastInstruction).toBe(`${blocks}\n\n${card(2 * i + 2)}`);
@@ -235,8 +235,7 @@ test("the assignment and a found result are never cut: too long for one text, th
   const { ref } = await startTask(w.rt, B, work);
   const brief = w.store.task(B, ref)?.brief ?? "";
   expect(brief).toStartWith(`${asked(request)}\n\n${USER_REFERENCE_HEADING}`);
-  expect(brief).toContain("Read the result already found in this private file before working.");
-  expect(await fileIn(brief)).toContain(found);
+  expect(brief).toContain(found);
   await verifyWorkHandoffs(w.rt, B, brief, async () => w.rt.primaryHostId);
 });
 

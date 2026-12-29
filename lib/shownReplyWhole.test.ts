@@ -6,7 +6,6 @@ import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { Store } from "./store.ts";
 import { startTask } from "./tasks.ts";
 import type { ExchangeItem, Task } from "./types.ts";
-import { verifyWorkHandoffs } from "./workBrief.ts";
 
 const original = cardIo();
 afterEach(() => setCardIo(original));
@@ -82,7 +81,7 @@ test("[A] red a complete previous reply that fits stays inline on the request, c
   }
 });
 
-test("[A] red overflow sends the entire reply once in a readable file without a repeated tail", async () => {
+test("[A] red overflow sends the entire reply once without a repeated tail", async () => {
   const w = await handoffWorld();
   const shown = prior(32000);
   await w.store.append(A, { kind: "agent", text: shown });
@@ -90,15 +89,17 @@ test("[A] red overflow sends the entire reply once in a readable file without a 
   await ask(w.rt, A, { agent: B, request });
   const e = receive(w);
   const brief = await start(w, B);
-  for (const text of [e.text, brief]) {
-    expect(text).toContain(words);
-    expect(text).toContain(request);
-    expect(text).not.toContain("Last line.");
-    expect(text).toContain("reply shown to the user");
-    const path = text.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
-    expect(await Bun.file(path as string).text()).toContain(shown);
-  }
-  await verifyWorkHandoffs(w.rt, B, brief, async () => w.rt.primaryHostId);
+  // Exchange-to-desk still uses its private file at 30k; worker start keeps 32k inline under WORK_INPUT_BYTES.
+  expect(e.text).toContain(words);
+  expect(e.text).toContain(request);
+  expect(e.text).not.toContain("Last line.");
+  expect(e.text).toContain("reply shown to the user");
+  const path = e.text.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
+  expect(await Bun.file(path as string).text()).toContain(shown);
+  expect(brief).toContain(words);
+  expect(brief).toContain(request);
+  expect(brief.split("Last line.")).toHaveLength(2);
+  expect(brief).toContain(shown);
 });
 
 const items = (w: World) => w.store.require(A).exchanges.items;

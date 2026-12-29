@@ -11,7 +11,6 @@ import { startTask, tellTask } from "./tasks.ts";
 import type { Note } from "./types.ts";
 import {
   appendEarlierWork,
-  verifyWorkHandoffs,
   WORK_BRIEF_LIMIT,
   withoutBackground,
   workerBackground,
@@ -92,24 +91,44 @@ test("a TELL to a running worker starts with the user's words and carries no bac
   expect(last).not.toContain("Agent identity (reference)");
 });
 
-test("over the limit the background goes to the private file with the context, and the user's words lead", async () => {
+test("over the limit the background goes to the verified attachment, and the user's words lead", async () => {
   const { rt, store } = await world();
+  const uploads = new Map<string, Uint8Array>();
+  Object.assign(rt.sdk.projects, {
+    attachments: {
+      upload: async (a: { projectId: string; filename: string; clientFile: Uint8Array }) => {
+        const bytes = new Uint8Array(a.clientFile);
+        const name = a.filename.replace(".txt", `-${1700000000000 + uploads.size}-abc123.txt`);
+        uploads.set(name, bytes);
+        return {
+          type: "localFile",
+          name,
+          path: name,
+          sourceProjectId: a.projectId,
+          sizeBytes: bytes.length,
+        };
+      },
+      read: async (a: { path: string }) => {
+        const bytes = uploads.get(a.path);
+        if (!bytes) throw new Error("missing");
+        return { bytes, sizeBytes: bytes.length, mimeType: "text/plain" };
+      },
+    },
+  });
   const words = "проверь всё";
   await userTurn(store, "s", words);
-  const { ref } = await startTask(rt, "s", work("Big", "N".repeat(29_000)));
-  const packet = store.task("s", ref)?.brief ?? "";
-  expect(packet.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
+  const { ref } = await startTask(rt, "s", work("Big", "N".repeat(100_000)));
+  const task = store.task("s", ref);
+  if (!task) throw new Error("missing task");
+  const plan = await rt.planWorker("s", task);
+  if (typeof plan === "string") throw new Error(plan);
+  const packet = plan.input[0]?.type === "text" ? plan.input[0].text : "";
   expect(packet).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(words, true)}`);
-  const path = packet.match(/reference context.*Full text \(\d+ characters\): ([^\n]+)/)?.[1];
-  expect(path).toBeDefined();
-  const file = await Bun.file(path as string).text();
-  expect(file).toContain("Agent identity (reference)");
-  // AGT-642: the note is this worker's part, not background: a file of its own, to read first.
-  const own = packet.match(
-    /^From your front desk .*\nRead the complete instruction.*: ([^\n]+)$/m,
-  )?.[1];
-  expect(await Bun.file(own as string).text()).toBe("N".repeat(29_000));
-  await verifyWorkHandoffs(rt, "s", packet, async () => rt.primaryHostId);
+  const file = plan.input.find((i) => i.type === "localFile");
+  expect(file?.type).toBe("localFile");
+  const body = new TextDecoder().decode(uploads.get(file?.type === "localFile" ? file.path : "")!);
+  expect(body).toContain("Agent identity (reference)");
+  expect(body).toContain("N".repeat(100_000));
 });
 
 test("a continuation puts the background before the text and earlier work; over the limit it moves to the file", async () => {

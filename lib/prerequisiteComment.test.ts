@@ -5,7 +5,7 @@ import { userTurn } from "./fakes.ts";
 import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { Store } from "./store.ts";
 import { startTask } from "./tasks.ts";
-import { WORK_BRIEF_LIMIT } from "./workBrief.ts";
+import { WORK_INPUT_BYTES } from "./workBrief.ts";
 
 const original = cardIo();
 afterEach(() => {
@@ -56,13 +56,13 @@ async function delayed(remote: boolean, text = result) {
   return w;
 }
 
-test("[S1] red a remote worker can read the entire late result in its confirmed REQUEST", async () => {
+test("[S1] red a remote worker receives the entire late result inline and in its confirmed REQUEST", async () => {
   const { rt, store, comments } = await delayed(true);
   const { ref } = await startTask(rt, C, work);
   const brief = store.task(C, ref)?.brief ?? "";
-  expect(brief.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
+  expect(Buffer.byteLength(brief, "utf8")).toBeLessThanOrEqual(WORK_INPUT_BYTES);
   expect(brief).toContain(`Card ${CARD}, comment comment-2 (REQUEST)`);
-  expect(brief).toContain("stands whole in the REQUEST comments");
+  expect(brief).toContain(result);
   expect(brief).not.toContain("Full text (");
   expect(comments).toHaveLength(2);
   const body = comments[1] ?? "";
@@ -74,13 +74,11 @@ test("[S1] red a remote worker can read the entire late result in its confirmed 
   expect(body).not.toContain("the result stands whole in the REQUEST of");
 });
 
-test("[S1] red a local worker keeps its file and the card gives no false location", async () => {
+test("[S1] red a local worker receives the entire late result inline and the card gives no false location", async () => {
   const { rt, store, comments } = await delayed(false);
   const { ref } = await startTask(rt, C, work);
   const brief = store.task(C, ref)?.brief ?? "";
-  const path = brief.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
-  if (!path) throw new Error("Missing worker file");
-  expect((await Bun.file(path).text()).includes(result)).toBe(true);
+  expect(brief).toContain(result);
   expect(comments[1]?.includes("the result stands whole in the REQUEST of")).toBe(false);
 });
 
@@ -99,7 +97,7 @@ test("[S1] keep a short prerequisite stays inline and appears once in the worker
     expect(text?.split(short)).toHaveLength(2);
 });
 
-test("[S1] keep a large original result already readable on the card is not posted twice", async () => {
+test("[S1] keep a large original result stands whole in the worker REQUEST without length shortcut", async () => {
   const w = await handoffWorld();
   const { rt, store, comments } = w;
   await userTurn(store, A, words);
@@ -112,5 +110,5 @@ test("[S1] keep a large original result already readable on the card is not post
   await startTask(rt, C, work);
   expect(comments).toHaveLength(2);
   expect(comments[0]?.includes(result)).toBe(true);
-  expect(comments[1]?.includes(result)).toBe(false);
+  expect(comments[1]?.includes(result)).toBe(true);
 });

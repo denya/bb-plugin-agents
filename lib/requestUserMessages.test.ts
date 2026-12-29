@@ -10,7 +10,7 @@ import { A, B, C, CARD, handoffWorld, receive, work } from "./handoffWorld.ts";
 import { newAgentJson, Store } from "./store.ts";
 import { startTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
-import { verifyWorkHandoffs, WORK_BRIEF_LIMIT } from "./workBrief.ts";
+import { verifyWorkHandoffs, WORK_INPUT_BYTES } from "./workBrief.ts";
 
 const original = cardIo();
 afterEach(() => setCardIo(original));
@@ -49,7 +49,7 @@ async function pair(first: string, last: string, card?: string, clean = false) {
 async function start(w: World, brief = "", slug = B, card?: string) {
   const { ref } = await startTask(w.rt, slug, { ...work, brief, card });
   const text = (w.store.task(slug, ref) as Task).brief;
-  expect(text.length).toBeLessThanOrEqual(WORK_BRIEF_LIMIT);
+  expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(WORK_INPUT_BYTES);
   await verifyWorkHandoffs(w.rt, slug, text, async () => w.rt.primaryHostId);
   return text;
 }
@@ -72,7 +72,6 @@ test("[S1] red overflow with a result carries both complete messages once to a l
   const w = await pair(longPoint, longCurrent);
   expect(userSourceOfTurn(w.rt, B)).toBeNull();
   const brief = await start(w, note);
-  expect(brief).toContain("Full text (");
   const all = await delivered(brief);
   expect(all).not.toContain(USER_SOURCE_HEADING);
   expect(all).not.toContain("Unrelated earlier instruction.");

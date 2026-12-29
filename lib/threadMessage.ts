@@ -5,7 +5,7 @@
  */
 import { CHAT_LABELS } from "./chatLanguage.ts";
 import { plainLine } from "./plainLine.ts";
-import type { Runtime } from "./runtime.ts";
+import type { Runtime, WorkerFileItem } from "./runtime.ts";
 import type { TextItem } from "./stateblock.ts";
 import type { Task } from "./types.ts";
 
@@ -16,11 +16,29 @@ const LINE_MAX = 200;
  * comes last: the start of a brief stays the same between runs (prompt cache).
  * Without `shown` (an item saved by an earlier build) the text goes as one part,
  * so a row already in BB's queue still compares equal. "" shows nothing.
+ * An optional overflow attachment sits immediately after private text and before visible items.
  */
-export function workerText(rt: Runtime, text: string, shown: string | undefined): TextItem[] {
-  if (shown === undefined || !rt.agentOnly) return [{ type: "text", text, mentions: [] }];
+export function workerText(rt: Runtime, text: string, shown: string | undefined): TextItem[];
+export function workerText(
+  rt: Runtime,
+  text: string,
+  shown: string | undefined,
+  overflowFile: WorkerFileItem | undefined,
+): Array<TextItem | WorkerFileItem>;
+export function workerText(
+  rt: Runtime,
+  text: string,
+  shown: string | undefined,
+  overflowFile?: WorkerFileItem,
+): Array<TextItem | WorkerFileItem> {
+  if (shown === undefined || !rt.agentOnly) {
+    const out: Array<TextItem | WorkerFileItem> = [{ type: "text", text, mentions: [] }];
+    if (overflowFile) out.push(overflowFile);
+    return out;
+  }
   return [
     { type: "text", text, mentions: [], visibility: "agent-only" },
+    ...(overflowFile ? [overflowFile] : []),
     ...(shown.trim() ? [{ type: "text" as const, text: shown, mentions: [] as [] }] : []),
   ];
 }

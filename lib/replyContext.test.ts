@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, stat } from "node:fs/promises";
 import { agentRequestText, rpcContract, workInstructionText } from "../contract.ts";
 import { assignmentBlock } from "./assignment.ts";
 import { cardIo, setCardIo } from "./cardComment.ts";
@@ -17,7 +16,6 @@ import { fence } from "./seed.ts";
 import { newAgentJson, Store } from "./store.ts";
 import { readTask, startTask, tellTask } from "./tasks.ts";
 import type { UserEntry } from "./types.ts";
-import { verifyWorkHandoffs } from "./workBrief.ts";
 
 const CARD = "EX-1";
 const TABLE_A =
@@ -249,10 +247,7 @@ test("without a card a worker gets the table verbatim; instructions keep the 30,
   );
   const { ref } = await startTask(rt, "s", { ...work, brief });
   const packet = store.task("s", ref)?.brief ?? "";
-  expect(packet.length).toBeLessThanOrEqual(30_000);
-  const path = packet.match(/Full text \(29999 characters\): ([^\n]+)/)?.[1];
-  expect(path).toBeDefined();
-  expect(await Bun.file(path as string).text()).toBe(brief);
+  expect(packet).toContain(brief);
   await reply(rt, true);
   await tellTask(rt, "s", { ref, message: "Check both.", mode: "queue" });
   expect(store.task("s", ref)?.lastInstruction).toContain(TABLE_A);
@@ -315,31 +310,18 @@ test("START takes the card from its field and TELL deduplicates before writing t
   expect(comments).toHaveLength(4);
 });
 
-test("oversized owner text goes whole into a private file, and oversized context alone leaves the words inline", async () => {
+test("oversized owner text stays whole under WORK_INPUT_BYTES, and oversized context alone leaves the words inline", async () => {
   const { rt, store } = await world();
   const oversized = `  ${"I".repeat(30_000)}\n`;
   await userTurn(store, "s", oversized);
   const { ref } = await startTask(rt, "s", { ...work, brief: "" });
   const packet = store.task("s", ref)?.brief ?? "";
-  expect(packet).toStartWith(`${USER_INSTRUCTION_HEADING}\nRead the complete instruction`);
-  const path = packet.match(/Full text \(\d+ characters\): ([^\n]+)/)?.[1];
-  expect(path).toBeDefined();
-  expect(await Bun.file(path as string).text()).toBe(oversized);
-  expect((await stat(path as string)).mode & 0o777).toBe(0o600);
-  await verifyWorkHandoffs(rt, "s", packet, async () => rt.primaryHostId);
-  await expect(verifyWorkHandoffs(rt, "s", packet, async () => "another host")).rejects.toThrow(
-    "on this host",
-  );
-  await chmod(path as string, 0o644);
-  await expect(verifyWorkHandoffs(rt, "s", packet, async () => rt.primaryHostId)).rejects.toThrow(
-    "missing or changed",
-  );
+  expect(packet).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(oversized, true)}`);
   await reply(rt, true, WORDS, "context ".repeat(4_000));
   const next = await startTask(rt, "s", { ...work, brief: "", separate: true });
   const nextPacket = store.task("s", next.ref)?.brief ?? "";
   expect(nextPacket).toStartWith(`${USER_INSTRUCTION_HEADING}\n${fence(WORDS, true)}`);
-  expect(nextPacket).toContain("Read the full reference context");
-  expect(nextPacket.length).toBeLessThanOrEqual(30_000);
+  expect(nextPacket).toContain("context ");
 });
 
 test("a card refusal prevents delivery of a TELL and permits a retry after recovery", async () => {

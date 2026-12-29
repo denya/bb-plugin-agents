@@ -500,6 +500,20 @@ export interface BriefPart {
   files?: BriefFileRef[];
   /** S1: this technical block marks a named lasting matter. */
   namedMatter?: true;
+  /** Stands under the "earlier" heading before it: the two move together. */
+  wrapped?: true;
+  /** Chat entries whose words this part carries whole (inline, or in its verified file). */
+  from?: string[];
+}
+
+export interface BriefDelivery {
+  container: "attachment";
+  projectId: string;
+  name: string;
+  path: string;
+  digest: string;
+  bytes: number;
+  indices: number[];
 }
 
 export interface TaskDialogue {
@@ -686,6 +700,8 @@ export interface Task {
   /** AGT-666: structured parts of the brief; used only when digest matches brief. */
   briefParts?: BriefPart[];
   briefPartsDigest?: string;
+  /** AGT-666 S2: verified overflow attachment descriptor for the planned start. */
+  briefDelivery?: BriefDelivery;
   /** AGT-660: explicit linked user messages preceding the turn that started this work. */
   dialogue?: TaskDialogue;
   lastInstruction: string | null;
@@ -708,6 +724,8 @@ export interface Task {
   needsYou: NeedsYou | null;
   /** AGT-557: what its thread shows of the brief: the person's words, or who asks for what. */
   words?: string;
+  /** AGT-666: the entries `words` repeats whole; [] a short line of its own. Absent on an earlier build's record. */
+  wordsFrom?: string[] | undefined;
   /** AGT-559: the folder this work was told to use, inside its environment's folder (workDirName). */
   workDir?: string;
   /** AGT-559: the revision in which a delete by a relative path was sent back for a full one. */
@@ -2099,6 +2117,7 @@ export interface PendingTell {
   briefPartsDigest?: string;
   /** AGT-557: what the thread shows of it; absent on a row saved by an earlier build. */
   words?: string;
+  wordsFrom?: string[] | undefined;
   files: Array<{ type: "localFile" | "localImage"; path: string; sourceProjectId: string }>;
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;

@@ -176,7 +176,9 @@ import {
   briefPartsRecord,
   changeUnstarted,
   EARLIER_ROOM,
+  expandDialogueParts,
   joinWorkBlocks,
+  planStartInput,
   renderBriefParts,
   snapshotWorkerDialogue,
   validBriefParts,
@@ -645,6 +647,15 @@ function turnWords(rt: Runtime, slug: string, ctx: HandoffContext, what: string)
   return shownWords(rt, slug, turn, ctx.userSource?.text, what);
 }
 
+/** The entry whose words turnWords shows whole; none when it shows only a short line. */
+const turnWordsFrom = (rt: Runtime, slug: string, ctx: HandoffContext): string[] => {
+  const e = turnEntry(rt, slug);
+  return e && ctx.userSource?.text?.trim() ? [e.id] : [];
+};
+
+const joinFrom = (a: string[] | undefined, b: string[] | undefined) =>
+  a && b ? [...new Set([...a, ...b])] : undefined;
+
 /** AGT-577: the user's message the work of this turn comes from. */
 function rootField(rt: Runtime, slug: string): Pick<Task, "userRoot"> {
   const root = rootOfRun(rt, slug);
@@ -846,9 +857,11 @@ async function workHandoff(
     receipt?: { task: Task; hash: string };
     /** AGT-642: the caller adds this many characters below the text. */
     room?: number;
+    /** AGT-666 S2: skip early 30k bounding; planWorker sizes the full start input in UTF-8 bytes. */
+    unbounded?: boolean;
   },
 ) {
-  const { ref, note, ctx, card, staticBackground, background, hostId } = work;
+  const { ref, note, ctx, card, staticBackground, background, hostId, unbounded } = work;
   const technicalParts: BriefPart[] = Array.isArray(work.technical)
     ? work.technical.filter((p) => !!p.text)
     : work.technical
@@ -891,34 +904,48 @@ async function workHandoff(
       : joinWorkBlocks(textBlock(DESK_ONLY_HEADING, note), origin);
   const shown = task?.inlineShown ? "" : shownBlock(ctx);
   const context = task ? (background ?? "") : joinWorkBlocks(card ? "" : shown, background ?? "");
-  // Reserve space for the confirmed pointer before writing a REQUEST. Keep
-  // the source and routing data in separate blocks through final assembly.
-  const budgetTail = joinWorkBlocks(" ".repeat((card ? 512 : 0) + (work.room ?? 0)), technical);
-  const bounded = await boundWorkerBrief(
-    rt,
-    slug,
-    ref,
-    {
-      lead: assignment,
-      primary,
-      heading,
-      original: (said?.text ? extraWords.length > 0 : extraWords.length > 1)
-        ? primary
-        : (said?.text ?? extraWords[0] ?? note),
-      part,
-      found: task?.found ?? "",
-      aside: task ? shown : "",
-      shownLabel: task && shown && ctx.shown ? ctx.shown.label : undefined,
-      onCard: !!card,
-      context,
-      technical: budgetTail,
-      staticBackground: staticBackground ?? "",
-    },
-    hostId,
-  );
-  // A long result already stands whole in the asker's REQUEST on this same card.
+  const bounded = unbounded
+    ? {
+        staticBackground: staticBackground ?? "",
+        lead: assignment,
+        primary,
+        part: part ? `${part.heading}\n${fence(part.text, true)}` : "",
+        found: task?.found ?? "",
+        context: joinWorkBlocks(shown, background ?? ""),
+        files: {} as {
+          context?: import("./types.ts").BriefFileRef;
+          found?: import("./types.ts").BriefFileRef;
+          part?: import("./types.ts").BriefFileRef;
+          primary?: import("./types.ts").BriefFileRef;
+          lead?: import("./types.ts").BriefFileRef;
+        },
+        overflowed: false,
+      }
+    : await boundWorkerBrief(
+        rt,
+        slug,
+        ref,
+        {
+          lead: assignment,
+          primary,
+          heading,
+          original: (said?.text ? extraWords.length > 0 : extraWords.length > 1)
+            ? primary
+            : (said?.text ?? extraWords[0] ?? note),
+          part,
+          found: task?.found ?? "",
+          aside: task ? shown : "",
+          shownLabel: task && shown && ctx.shown ? ctx.shown.label : undefined,
+          onCard: !!card,
+          context,
+          technical: joinWorkBlocks(" ".repeat((card ? 512 : 0) + (work.room ?? 0)), technical),
+          staticBackground: staticBackground ?? "",
+        },
+        hostId,
+      );
+  // A long result already stands whole in the asker's REQUEST on this same card (S1 non-starts only).
   const foundOnCard =
-    task && task.card === card && !task.foundUpdate && task.found.length > 4_000
+    !unbounded && task && task.card === card && !task.foundUpdate && task.found.length > 4_000
       ? `Already found: the result stands whole in the REQUEST of «${task.asker}» on this card.`
       : (task?.found ?? "");
   let pointer = "";
@@ -965,7 +992,7 @@ async function workHandoff(
         bounded.files.context,
       )
     : [
-        ...blockPart("shown", task ? shown : card ? "" : shown),
+        ...blockPart("shown", unbounded || task ? shown : card ? "" : shown),
         ...blockPart("earlier", background ?? ""),
       ];
   const instructionParts: BriefPart[] = [
@@ -983,6 +1010,11 @@ async function workHandoff(
     ...blockPart("request", pointer),
     ...contextParts,
   ];
+  const carrier = instructionParts.find((p) =>
+    task?.inlineWords ? p.kind === "assignment" : p.kind === "user",
+  );
+  const from = turnWordsFrom(rt, slug, ctx);
+  if (carrier && from.length) carrier.from = from;
   const parts: BriefPart[] = [
     ...blockPart("background", bounded.staticBackground),
     ...instructionParts,
@@ -990,7 +1022,7 @@ async function workHandoff(
   ];
   const instruction = renderBriefParts(instructionParts);
   const text = renderBriefParts(parts);
-  if (text.length > WORK_BRIEF_LIMIT)
+  if (!unbounded && text.length > WORK_BRIEF_LIMIT)
     throw new Error(
       "Cannot deliver this work: the confirmed card pointer exceeds the input budget.",
     );
@@ -1761,15 +1793,29 @@ async function startTaskInner(
   const dialogue = !key
     ? snapshotWorkerDialogue(rt, slug, turnEntry(rt, slug)?.id, ctx.shown?.entryId, boardCard)
     : undefined;
-  const { text: brief, parts: briefParts } = await workHandoff(rt, slug, {
-    ref,
-    note: asWritten(args.brief),
-    ctx,
-    card: boardCard,
-    technical,
-    hostId: await workerPlanHost(rt, where.environment),
-    staticBackground: await workerBackground(rt, slug),
-  });
+  let brief: string;
+  let briefParts: BriefPart[];
+  try {
+    ({ text: brief, parts: briefParts } = await workHandoff(rt, slug, {
+      ref,
+      note: asWritten(args.brief),
+      ctx,
+      card: boardCard,
+      technical,
+      hostId: await workerPlanHost(rt, where.environment),
+      staticBackground: await workerBackground(rt, slug),
+      unbounded: true,
+    }));
+  } catch (err) {
+    if (boardCard)
+      await rt.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: `Could not start «${title}» because card ${boardCard} did not confirm the REQUEST comment.`,
+        eventKey: `start-request-failed:${dispatch}`,
+      });
+    throw err;
+  }
   if (dialogue) briefParts.push({ kind: "dialogue" });
   const now = new Date().toISOString();
   const task: Task = {
@@ -1845,6 +1891,7 @@ async function startTaskInner(
     ...(dialogue ? { dialogue } : {}),
     dispatch,
     words: turnWords(rt, slug, ctx, args.title),
+    wordsFrom: turnWordsFrom(rt, slug, ctx),
     ...(footerPart.workspace?.kind === "scratch" ? { workDir } : {}),
     ...approvedStepField(rt, slug),
     lastInstruction: null,
@@ -2148,6 +2195,7 @@ async function stageWorkerContinuation(
   finish: () => void,
   override?: PendingTell["modelOverride"],
   textParts?: readonly BriefPart[],
+  wordsFrom?: string[],
 ): Promise<void> {
   const earlier = [
     `Earlier work ran in thread ${old}: read it for context if needed. Leave that thread intact.`,
@@ -2161,7 +2209,16 @@ async function stageWorkerContinuation(
     slug,
     task.ref,
     textParts ?? adaptLegacyBrief(text),
-    { text: `Earlier work (reference):\n${fence(earlier, true)}` },
+    {
+      text: `Earlier work (reference):\n${fence(earlier, true)}`,
+      parts: [
+        {
+          kind: "earlier",
+          text: `Earlier work (reference):\n${fence(earlier, true)}`,
+          from: briefPartsOf(task).flatMap((p) => p.from ?? []),
+        },
+      ],
+    },
     task.hostId ?? rt.primaryHostId,
     await workerBackground(rt, slug),
   );
@@ -2182,7 +2239,10 @@ async function stageWorkerContinuation(
     finish();
     task.brief = brief;
     Object.assign(task, briefPartsRecord(brief, parts));
-    if (words) task.words = words;
+    if (words) {
+      task.words = words;
+      task.wordsFrom = wordsFrom;
+    }
     task.attachments = attachments;
     task.handover = {
       brief: task.brief,
@@ -2652,6 +2712,7 @@ async function tellTaskInner(
   let text = workText;
   let textParts: BriefPart[] = workParts;
   let words: string | undefined = turnWords(rt, slug, ctx, note || task.title);
+  let wordsFrom: string[] | undefined = turnWordsFrom(rt, slug, ctx);
   if (review) {
     const { entry, x, item } = review;
     const mark = startMark(rt, slug);
@@ -2772,7 +2833,11 @@ async function tellTaskInner(
                 kind: "earlier",
                 text: "Previous instruction, still to be completed where applicable:",
               },
-              ...baseNoDlg.map((p, i) => (i === first ? { ...p, join: "\n" as const } : p)),
+              ...baseNoDlg.map((p, i) => ({
+                ...p,
+                wrapped: true as const,
+                ...(i === first ? { join: "\n" as const } : {}),
+              })),
             ]
           : [{ kind: "earlier", text: earlierText }];
       const res = await appendEarlierWorkParts(
@@ -2796,6 +2861,7 @@ async function tellTaskInner(
     task.tellTurn = tellTurn;
     setChain();
     change(files);
+    task.wordsFrom = task.words ? joinFrom(task.wordsFrom, wordsFrom) : wordsFrom;
     task.words = joinWords(task.words, words);
     rememberFollowup(task, followup);
     await rt.store.saveTasks(slug);
@@ -2822,7 +2888,7 @@ async function tellTaskInner(
       grant();
       setChain();
     }
-    holdTell(rt, slug, task, text, files, words, textParts);
+    holdTell(rt, slug, task, text, files, words, textParts, wordsFrom);
     if (continuation && task.pendingTell) task.pendingTell.instruction = instructionMark(previous);
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     if (override && task.pendingTell) task.pendingTell.modelOverride = override;
@@ -2840,7 +2906,13 @@ async function tellTaskInner(
   await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
   const heldCompact = held?.compactFirst;
-  ({ text, files, words, briefParts: textParts } = withHeld(task, text, files, words, textParts));
+  ({
+    text,
+    files,
+    words,
+    briefParts: textParts,
+    wordsFrom,
+  } = withHeld(task, text, files, words, textParts, wordsFrom));
   const compactFirst = !!args.compactFirst || !!heldCompact;
   const wasRunning = task.state === "running";
   const priorTell = workInstructionTurn(task);
@@ -2872,6 +2944,7 @@ async function tellTaskInner(
       },
       override,
       textParts,
+      wordsFrom,
     );
     const err = await rt.spawnWorker(slug, task);
     if (err) throw new Error(err);
@@ -2880,7 +2953,7 @@ async function tellTaskInner(
   const sending: PendingTell = {
     text,
     ...briefPartsRecord(text, textParts),
-    ...(words ? { words } : {}),
+    ...(words ? { words, wordsFrom } : {}),
     files,
     from: held?.from ?? slug,
     at: new Date().toISOString(),
@@ -2973,6 +3046,7 @@ function holdTell(
   files: HeldFile[],
   words: string | undefined,
   briefParts?: BriefPart[],
+  wordsFrom?: string[],
 ): void {
   const e = turnEntry(rt, slug);
   const from = e?.sender.kind === "agent" ? e.sender.slug : slug;
@@ -2989,6 +3063,7 @@ function holdTell(
     ...prev,
     text: nextText,
     words: joinWords(prev?.words, words),
+    wordsFrom: prev?.words ? joinFrom(prev.wordsFrom, wordsFrom) : wordsFrom,
     files: [...(prev?.files ?? []), ...files],
     from,
     at: new Date().toISOString(),
@@ -3049,21 +3124,33 @@ function withHeld(
   files: HeldFile[],
   words: string | undefined,
   briefParts?: BriefPart[],
-): { text: string; files: HeldFile[]; words: string | undefined; briefParts: BriefPart[] } {
+  wordsFrom?: string[],
+): {
+  text: string;
+  files: HeldFile[];
+  words: string | undefined;
+  wordsFrom: string[] | undefined;
+  briefParts: BriefPart[];
+} {
   const nextParts = briefParts ?? adaptLegacyBrief(text);
   const p = task.pendingTell;
-  if (!p) return { text, files, words, briefParts: nextParts };
+  if (!p) return { text, files, words, wordsFrom, briefParts: nextParts };
   const heldParts = briefPartsOf(p);
   const first = heldParts.findIndex((x) => !!x.text);
   const wrappedHeld =
     first >= 0
       ? [
           { kind: "earlier" as const, text: "Held while workers were busy:" },
-          ...heldParts.map((x, i) => (i === first ? { ...x, join: "\n" as const } : x)),
+          ...heldParts.map((x, i) => ({
+            ...x,
+            wrapped: true as const,
+            ...(i === first ? { join: "\n" as const } : {}),
+          })),
         ]
       : [{ kind: "earlier" as const, text: `Held while workers were busy:\n${p.text}` }];
   return {
     words: joinWords(p.words, words),
+    wordsFrom: p.words ? joinFrom(p.wordsFrom, wordsFrom) : wordsFrom,
     text: `Held while workers were busy:\n${p.text}\n\n---\n\n${text}`,
     briefParts: [...wrappedHeld, { kind: "technical", text: "---" }, ...nextParts],
     files: [...p.files, ...files],
@@ -3446,6 +3533,7 @@ export async function deliverHeld(
       },
       p.modelOverride,
       validBriefParts(p),
+      p.wordsFrom,
     );
     await rt.spawnWorker(slug, task, true);
     return true;
@@ -4193,8 +4281,25 @@ export async function retryTask(
   if (thread.status === "idle") {
     const retryParts = validBriefParts(task);
     const base = `Try again: ${task.lastInstruction ?? (retryParts ? renderBriefParts(retryParts) : task.brief)}`;
+    // A start is no longer bounded at 30,000: such a brief is sized here too.
+    const long =
+      !task.lastInstruction && base.length > WORK_BRIEF_LIMIT
+        ? await planStartInput(
+            rt,
+            thread.projectId,
+            expandDialogueParts(
+              briefPartsOf(task).map((p, i) =>
+                i === 0 ? { ...p, text: `Try again: ${p.text ?? ""}` } : p,
+              ),
+              slug,
+              task,
+              true,
+            ),
+            { shown: CHAT_LABELS.retry, shownFrom: [], supplied: [] },
+          )
+        : null;
     const text =
-      !task.lastInstruction && task.dialogue?.detached
+      !long && !task.lastInstruction && task.dialogue?.detached
         ? await withTaskDialogue(
             rt,
             slug,
@@ -4219,7 +4324,7 @@ export async function retryTask(
       mode: "auto",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      input: workerText(rt, text, CHAT_LABELS.retry),
+      input: long?.input ?? workerText(rt, text, CHAT_LABELS.retry),
     });
     await markRevived(rt, slug, task);
     return { state: task.state };
@@ -4609,23 +4714,40 @@ async function startSuccessor(
     workDir,
   );
   const otherLine = otherWork(rt, slug, task.ref);
-  const { text: brief, parts: briefParts } = await workHandoff(rt, slug, {
-    ref: task.ref,
-    ctx,
-    note: asWritten(args.brief),
-    card: boardCard ?? cardOfTask(rt, slug, task),
-    technical: [
-      footerPart,
-      ...(otherLine ? [{ kind: "technical" as const, text: otherLine }] : []),
-    ],
-    staticBackground: await workerBackground(rt, slug),
-    background: `Earlier work (reference):\n${fence(earlier, true)}`,
-    hostId: await workerPlanHost(rt, plan.environment),
-  });
+  const card = boardCard ?? cardOfTask(rt, slug, task);
+  let brief: string;
+  let briefParts: BriefPart[];
+  try {
+    ({ text: brief, parts: briefParts } = await workHandoff(rt, slug, {
+      ref: task.ref,
+      ctx,
+      note: asWritten(args.brief),
+      card,
+      technical: [
+        footerPart,
+        ...(otherLine ? [{ kind: "technical" as const, text: otherLine }] : []),
+      ],
+      staticBackground: await workerBackground(rt, slug),
+      background: `Earlier work (reference):\n${fence(earlier, true)}`,
+      hostId: await workerPlanHost(rt, plan.environment),
+      unbounded: true,
+    }));
+  } catch (err) {
+    if (card)
+      await rt.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: `Could not start «${scrub(task.title)}» because card ${card} did not confirm the REQUEST comment.`,
+        eventKey: `start-request-failed:${task.ref}:${task.revision}`,
+      });
+    throw err;
+  }
   task.brief = brief;
   Object.assign(task, briefPartsRecord(brief, briefParts));
+  delete task.briefDelivery;
   delete task.dialogue;
   task.words = turnWords(rt, slug, ctx, args.title);
+  task.wordsFrom = turnWordsFrom(rt, slug, ctx);
   if (footerPart.workspace?.kind === "scratch") task.workDir = workDir;
   else delete task.workDir;
   delete task.approvedStep;
