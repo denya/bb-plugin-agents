@@ -553,7 +553,7 @@ test("[S2] keep the second check receives detached linked dialogue before the te
   expect(checked).toBe(mainBrief);
   expect(checked.indexOf(parts[0] as string)).toBeLessThan(checked.indexOf(footer));
 
-  // Non-detached S1 task is unchanged, and lastInstruction takes precedence without adding dialogue.
+  // Non-detached S1 task is unchanged, and accepted follow-ups append after the start brief (AGT-666 S4).
   const embedded: Task = {
     ...t,
     briefParts: undefined,
@@ -563,7 +563,12 @@ test("[S2] keep the second check receives detached linked dialogue before the te
   };
   await resultCheckLine(w.rt, embedded, "Done.");
   expect(checked).toBe(mainBrief);
-  const followed: Task = { ...t, revision: t.revision + 2, lastInstruction: "Latest follow-up." };
+  const followed: Task = {
+    ...t,
+    revision: t.revision + 2,
+    lastInstruction: "Latest follow-up.",
+    effectiveFollowups: [{ id: "f1", parts: [{ kind: "desk", text: "Latest follow-up." }] }],
+  };
   await resultCheckLine(w.rt, followed, "Done.");
-  expect(checked).toBe("Latest follow-up.");
+  expect(checked).toBe(`${mainBrief}\n\nLatest follow-up.`);
 });

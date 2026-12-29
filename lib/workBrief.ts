@@ -80,17 +80,18 @@ export function briefPartsRecord(flat: string, parts: BriefPart[]) {
   return { briefParts: parts, briefPartsDigest: sha256(flat) };
 }
 
-/** Return structured parts only when present and matching the current flat text's digest. */
+/** Return structured parts only when present and matching the current flat text. */
 export function validBriefParts(source: {
   brief?: string;
   text?: string;
   briefParts?: BriefPart[];
   briefPartsDigest?: string;
 }): BriefPart[] | undefined {
-  if (!Array.isArray(source.briefParts) || typeof source.briefPartsDigest !== "string")
-    return undefined;
+  if (!Array.isArray(source.briefParts)) return undefined;
   const flat = source.brief ?? source.text ?? "";
-  return sha256(flat) === source.briefPartsDigest ? source.briefParts : undefined;
+  if (typeof source.briefPartsDigest === "string")
+    return sha256(flat) === source.briefPartsDigest ? source.briefParts : undefined;
+  return renderBriefParts(source.briefParts) === flat ? source.briefParts : undefined;
 }
 
 /** Structured parts when recorded and current, else one opaque legacy block. */
@@ -225,48 +226,102 @@ const DIALOGUE_HEADING = "Recent dialogue (reference):";
 
 export function renderRecentDialogue(dialogue: TaskDialogue | undefined): string {
   if (!dialogue?.entries.length) return "";
-  const lines: string[] = [];
-  let length = 0;
-  for (let i = dialogue.entries.length - 1; i >= 0 && lines.length < 6; i--) {
-    const text = dialogue.entries[i]?.text ?? "";
-    if (length + text.length > 4_000) break;
-    lines.push(text);
-    length += text.length;
-  }
-  if (!lines.length) return "";
-  lines.reverse();
-  return `${DIALOGUE_HEADING}\n${lines.map((text) => fence(text, true)).join("\n\n")}`;
+  return `${DIALOGUE_HEADING}\n${dialogue.entries.map((e) => fence(e.text, true)).join("\n\n")}`;
 }
 
-/** Place a detached dialogue snapshot back before the technical footer for the second check. */
+type FollowupRecord = Pick<
+  Task,
+  "effectiveFollowups" | "effectiveBase" | "instructions" | "lastInstruction"
+>;
+
+/** No list at all: the thread was started by an earlier build, which kept only the follow-up texts. */
+function followupsOf(task: FollowupRecord): NonNullable<Task["effectiveFollowups"]> {
+  if (task.effectiveFollowups || task.effectiveBase) return task.effectiveFollowups ?? [];
+  return [
+    ...(task.instructions ?? []),
+    ...(task.lastInstruction ? [task.lastInstruction] : []),
+  ].map((text, i) => ({ id: `earlier:${i}`, parts: adaptLegacyBrief(text) }));
+}
+
+/** Take over an earlier build's follow-ups before the first one of this build joins them. */
+export function seedEffectiveFollowups(task: Task): void {
+  task.effectiveFollowups = followupsOf(task);
+}
+
+/** AGT-666 S4: record an accepted follow-up for the current thread, deduped by delivery id. */
+export function recordEffectiveFollowup(task: Task, id: string, parts: BriefPart[]): void {
+  if (!parts.length) return;
+  const list = followupsOf(task);
+  if (list.some((e) => e.id === id)) return;
+  task.effectiveFollowups = [...list, { id, parts }];
+}
+
+/** AGT-666 S4: start a fresh effective instruction list for a replacement thread. */
+export function resetEffectiveFollowups(task: Task, base?: BriefPart[]): void {
+  if (base) task.effectiveBase = base;
+  else delete task.effectiveBase;
+  task.effectiveFollowups = [];
+  delete task.reviewUnavailable;
+}
+
+/** Expand the effective worker instruction (base, detached dialogue, accepted follow-ups) for the second check. Returns null when required source records are unavailable. */
 export function briefForCheck(
-  task: Pick<Task, "brief" | "briefParts" | "briefPartsDigest" | "dialogue">,
-): string {
-  const block = task.dialogue?.detached ? renderRecentDialogue(task.dialogue) : "";
-  const valid = validBriefParts(task);
+  task: Pick<
+    Task,
+    | "brief"
+    | "briefParts"
+    | "briefPartsDigest"
+    | "dialogue"
+    | "effectiveBase"
+    | "effectiveFollowups"
+    | "reviewUnavailable"
+    | "instructions"
+    | "lastInstruction"
+  >,
+): string | null {
+  if (task.reviewUnavailable) return null;
+  let base: string;
+  const valid = task.effectiveBase ?? validBriefParts(task);
   if (valid) {
+    if (valid.some((p) => p.kind === "dialogue") && !task.dialogue?.entries.length) return null;
+    const block = task.dialogue?.detached ? renderRecentDialogue(task.dialogue) : "";
     const parts = withoutBackgroundParts(valid).filter((p) => p.kind !== "dialogue");
-    if (!block) return renderBriefParts(parts);
-    const footerAt = parts.findIndex((p) => p.kind === "technical" && p.source?.footer === true);
-    const at = footerAt >= 0 ? footerAt : parts.findIndex((p) => p.kind === "technical");
-    if (at < 0) return joinWorkBlocks(renderBriefParts(parts), block);
-    return renderBriefParts([
-      ...parts.slice(0, at),
-      { kind: "dialogue", text: block },
-      ...parts.slice(at),
-    ]);
-  }
-  const base = withoutBackground(task.brief);
-  if (!block) return base;
-  let placed = false;
-  const out = mapUnfencedLines(base, (line) => {
-    if (!placed && line === "---") {
-      placed = true;
-      return `${block}\n\n${line}`;
+    if (!block) {
+      base = renderBriefParts(parts);
+    } else {
+      const footerAt = parts.findIndex((p) => p.kind === "technical" && p.source?.footer === true);
+      const at = footerAt >= 0 ? footerAt : parts.findIndex((p) => p.kind === "technical");
+      base =
+        at < 0
+          ? joinWorkBlocks(renderBriefParts(parts), block)
+          : renderBriefParts([
+              ...parts.slice(0, at),
+              { kind: "dialogue", text: block },
+              ...parts.slice(at),
+            ]);
     }
-    return line;
-  });
-  return placed ? out : joinWorkBlocks(base, block);
+  } else {
+    if (task.dialogue?.detached && !task.dialogue.entries.length) return null;
+    const block = task.dialogue?.detached ? renderRecentDialogue(task.dialogue) : "";
+    const flat = withoutBackground(task.brief);
+    if (!block) {
+      base = flat;
+    } else {
+      let placed = false;
+      const out = mapUnfencedLines(flat, (line) => {
+        if (!placed && line === "---") {
+          placed = true;
+          return `${block}\n\n${line}`;
+        }
+        return line;
+      });
+      base = placed ? out : joinWorkBlocks(flat, block);
+    }
+  }
+  const followups = followupsOf(task)
+    .map((f) => renderBriefParts(withoutBackgroundParts(f.parts)))
+    .filter(Boolean);
+  return followups.length ? joinWorkBlocks(base, ...followups) : base;
 }
 
 /** Compose a task's detached linked dialogue onto its final worker base without mutating saved briefs. */

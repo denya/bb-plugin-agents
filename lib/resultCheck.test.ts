@@ -2,10 +2,12 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import { resultCheckPrompt } from "./resultCheck.ts";
+import { resultCheckLine, resultCheckPrompt } from "./resultCheck.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import type { VerifyOutcome } from "./verify.ts";
+import { recordEffectiveFollowup } from "./workBrief.ts";
+import { closeUnbegun, openRevision } from "./workSend.ts";
 
 async function setup(verify: boolean, verdict: VerifyOutcome) {
   const { rt, store } = await fakeRuntime({ interactions: { list: async () => [] } });
@@ -80,4 +82,72 @@ test("the prompt fences the worker's text as data and names what counts as a pro
   expect(p).toContain("numbers, sums or totals that do not add up");
   expect(p).toContain("When unsure, say ok: true.");
   expect(p.indexOf("R")).toBeGreaterThan(0);
+});
+
+/** What the checker is told the worker was asked. */
+async function asked(rt: Runtime, task: Task) {
+  let brief = "";
+  rt.resultChecker = async (_rt, c) => {
+    brief = c.brief;
+    return { verdict: { ok: true }, model: "fake", ms: 1 };
+  };
+  delete task.verifyNote;
+  const line = await resultCheckLine(rt, task, "Total: 60.");
+  return brief || line;
+}
+
+test("a thread started by an earlier build: its follow-ups are checked too, in order and once", async () => {
+  const { rt, task } = await setup(true, { verdict: { ok: true }, model: "fake", ms: 1 });
+  Object.assign(task, { instructions: ["Second step."], lastInstruction: "Third step." });
+  const order = `${task.brief}\n\nSecond step.\n\nThird step.`;
+  expect(await asked(rt, task)).toBe(order);
+  recordEffectiveFollowup(task, "new", [{ kind: "desk", text: "Fourth step." }]);
+  task.instructions?.push("Third step.");
+  task.lastInstruction = "Fourth step.";
+  expect(await asked(rt, task)).toBe(`${order}\n\nFourth step.`);
+});
+
+test("a queued message changed by hand is checked as BB dispatched it; with a file there is no check", async () => {
+  for (const file of [false, true]) {
+    const { rt, task } = await setup(true, { verdict: { ok: true }, model: "fake", ms: 1 });
+    task.effectiveFollowups = [];
+    task.queuedTellTurns = {
+      q1: { turn: null, contentHash: "old", parts: [{ kind: "desk", text: "Before the edit." }] },
+    };
+    const content = [
+      { type: "text", text: "After the edit.", mentions: [] },
+      { type: "text", text: "<agents-key>ck_1</agents-key>", mentions: [] },
+      ...(file ? [{ type: "localFile", path: "brief-1.txt" }] : []),
+    ];
+    rt.onQueueEvent("dispatched", { id: "q1", threadId: "thr_w", content } as never);
+    await rt.store.run("s", async () => {});
+    expect(await asked(rt, task)).toBe(
+      file
+        ? "Second check could not run (the full request or result is unavailable)."
+        : `${task.brief}\n\nAfter the edit.`,
+    );
+  }
+});
+
+test("a queued owner continuation is checked; an update that never began is not", async () => {
+  const { rt, task } = await setup(true, { verdict: { ok: true }, model: "fake", ms: 1 });
+  task.effectiveFollowups = [];
+  closeUnbegun(task, openRevision(task, "Never began."));
+  const text = "The owner's words.";
+  task.pendingTell = {
+    text,
+    files: [],
+    from: "s",
+    at: "2026-12-02T10:00:00Z",
+    ownerContinuation: { key: "k", id: "x", entryId: "e" },
+    submitted: { threadId: "thr_w", key: "oc_k", afterSeq: 0 },
+  } as never;
+  const content = [
+    { type: "text", text },
+    { type: "text", text: "<agents-key>oc_k</agents-key>" },
+  ];
+  const row = { id: "q1", threadId: "thr_w", originPluginId: rt.bb.pluginId, content };
+  rt.onQueueEvent("dispatched", row as never);
+  await rt.store.run("s", async () => {});
+  expect(await asked(rt, task)).toBe(`${task.brief}\n\n${text}`);
 });

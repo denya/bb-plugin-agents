@@ -371,7 +371,7 @@ import { testPlan } from "./test-area.ts";
 // AGT-660 S1: +5 linked dialogue record checks. Four existing checks moved.
 // AGT-663 item 2: +15 for archive ordering, lost run rows and worker recovery.
 // AGT-660 S2: +16 worker delivery and second-check dialogue checks. Replace the former cutoff check in place.
-const TEST_CEILING = 2792;
+const TEST_CEILING = 2804;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

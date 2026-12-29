@@ -326,7 +326,9 @@ import {
   expandDialogueParts,
   handoffFileRefsInText,
   planStartInput,
+  recordEffectiveFollowup,
   renderBriefParts,
+  resetEffectiveFollowups,
   textItemsBytes,
   validBriefParts,
   verifyWorkHandoffParts,
@@ -5594,9 +5596,14 @@ export class Runtime {
       }
       const fullResult = async () => (r.whole === r.plain ? {} : { fullText: r.whole });
       const details = env.details ? cutResult(maskSecrets(env.details)) : undefined;
-      if (details && (env.status === "done" || env.status === "failed" || env.status === null)) {
-        r.plain = withResultDetails(r.plain, details);
-        r.whole = withResultDetails(r.whole, details);
+      const fullDetails = env.fullDetails
+        ? maskSecrets(env.fullDetails)
+        : env.details
+          ? maskSecrets(env.details)
+          : undefined;
+      if (env.status === "done" || env.status === "failed" || env.status === null) {
+        if (details) r.plain = withResultDetails(r.plain, details);
+        if (fullDetails) r.whole = withResultDetails(r.whole, fullDetails);
       }
       const ranMs = o.ranMs;
       if (quiet) {
@@ -5605,7 +5612,7 @@ export class Runtime {
         // B-148 (AGT-136): an important result is checked by a second model first.
         // It holds the queue for up to the check's timeout, only for such work.
         if (task.verify) {
-          const line = await resultCheckLine(this, task, r.plain);
+          const line = await resultCheckLine(this, task, r.whole);
           r.text = `${r.text}\n\n${line}`;
           r.plain = `${r.plain}\n\n${line}`;
           r.whole = `${r.whole}\n\n${line}`;
@@ -8664,6 +8671,7 @@ export class Runtime {
     task.threadId = threadId;
     task.spawnTicket = null;
     task.spawnTicketAt = null;
+    resetEffectiveFollowups(task, task.handover ? briefPartsOf(task.handover) : undefined);
     task.handover = null;
     task.placeFrom = null;
     this.roles.set(threadId, { slug, role: "worker", ref: task.ref });
@@ -9767,6 +9775,7 @@ export class Runtime {
             instruction.text === pending.text;
           task.pendingTell = null;
           if (applied) {
+            recordEffectiveFollowup(task, pending.submitted.key, briefPartsOf(pending));
             recordOwnerContinuation(task, proof);
             task.tellTurn = null;
           }
@@ -9782,10 +9791,25 @@ export class Runtime {
         if (kind === "dispatched") {
           const saved = turns[row.id];
           const hash = queuedContentHash(row.content);
-          task.tellTurn =
-            hash && saved && typeof saved === "object" && saved.contentHash === hash
-              ? saved.turn
-              : null;
+          const matched = !!(
+            hash &&
+            saved &&
+            typeof saved === "object" &&
+            saved.contentHash === hash
+          );
+          task.tellTurn = matched ? saved.turn : null;
+          if (matched && saved.parts) recordEffectiveFollowup(task, row.id, saved.parts);
+          else if (!matched) {
+            // Changed by hand in BB's queue: what BB dispatched is what the worker got. A file
+            // may hold part of it, and its text is not here.
+            const items = row.content.filter((i) => !correlationKeysOf([i]).length);
+            const parts = items.flatMap((i) =>
+              i.type === "text" ? [{ kind: "legacy" as const, text: i.text }] : [],
+            );
+            if (parts.length && parts.length === items.length)
+              recordEffectiveFollowup(task, row.id, parts);
+            else task.reviewUnavailable = true;
+          }
         }
         delete turns[row.id];
         if (!Object.keys(turns).length) delete task.queuedTellTurns;

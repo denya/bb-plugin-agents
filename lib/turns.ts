@@ -283,6 +283,8 @@ export interface WorkerEnvelope {
   text: string;
   files: string[];
   details?: string;
+  /** AGT-666 S4: uncut DETAILS text for full second-model review and fullText. */
+  fullDetails?: string;
   /** B-191: ids of incoming messages the result reports (`chat|id`, `gmail|id`), at most 50. */
   sources?: string[];
   /** AGT-496: a question's answer options (`OPTIONS: A | B`), 2–4. */
@@ -424,7 +426,8 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const detailsEnd = blocks.find((i) => i > detailsAt);
   const filesEnd = blocks.find((i) => i > filesAt);
   const sourcesEnd = blocks.find((i) => i > sourcesAt);
-  const details = detailsAt < 0 ? "" : cutResult(detailsFrom(rest, detailsAt, detailsEnd));
+  const rawDetails = detailsAt < 0 ? "" : detailsFrom(rest, detailsAt, detailsEnd);
+  const details = rawDetails ? cutResult(rawDetails) : "";
   const after = (firstBlock === undefined ? rest : rest.slice(0, firstBlock)).join("\n").trim();
   // AGT-208: a worker that wrote its text first and the STATUS line last
   // (Security's review, 02.12) meant that text, not an empty result.
@@ -460,6 +463,7 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
     ...choice,
     files,
     ...(details ? { details } : {}),
+    ...(rawDetails && rawDetails !== details ? { fullDetails: rawDetails } : {}),
     ...(stepKind ? { stepKind } : {}),
     ...(sources.length ? { sources } : {}),
   };

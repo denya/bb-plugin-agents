@@ -5,20 +5,21 @@
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
-import { briefForCheck } from "./workBrief.ts";
+import { briefForCheck, WORK_INPUT_BYTES } from "./workBrief.ts";
 
 export interface ResultCheckContext {
   title: string;
   brief: string;
   result: string;
+  /** The complete fenced prompt built and measured against WORK_INPUT_BYTES. */
+  prompt?: string;
 }
 
 export type ResultChecker = (rt: Runtime, ctx: ResultCheckContext) => Promise<VerifyOutcome>;
 
-const cut = (s: string, n: number) => {
-  const a = [...s.trim()];
-  return a.length <= n ? a.join("") : `${a.slice(0, n - 1).join("")}…`;
-};
+const CHECK_TOO_LARGE =
+  "Second check could not run (the full request and result exceed the message limit).";
+const CHECK_UNAVAILABLE = "Second check could not run (the full request or result is unavailable).";
 
 export function resultCheckPrompt(c: ResultCheckContext): string {
   const f = dataFence();
@@ -35,19 +36,19 @@ export function resultCheckPrompt(c: ResultCheckContext): string {
     "",
     f.intro,
     f.open,
-    `Task: ${cut(c.title, 200)}`,
+    `Task: ${c.title}`,
     "",
     "What the worker was asked:",
-    cut(c.brief, 4000),
+    c.brief,
     "",
     "The worker's result:",
-    cut(c.result, 6000),
+    c.result,
     f.close,
   ].join("\n");
 }
 
 export const threadResultChecker: ResultChecker = (rt, ctx) =>
-  runCheck(rt, resultCheckPrompt(ctx), "Agents · result check");
+  runCheck(rt, ctx.prompt ?? resultCheckPrompt(ctx), "Agents · result check");
 
 /**
  * The line the result card carries: passed, the problem found, or that the
@@ -55,11 +56,21 @@ export const threadResultChecker: ResultChecker = (rt, ctx) =>
  */
 export async function resultCheckLine(rt: Runtime, task: Task, result: string): Promise<string> {
   if (task.verifyNote?.rev === task.revision) return task.verifyNote.line;
-  const o = await rt.resultChecker(rt, {
-    title: task.title,
-    brief: task.lastInstruction ?? briefForCheck(task),
-    result,
-  });
+  const brief = briefForCheck(task);
+  if (brief === null) {
+    const line = CHECK_UNAVAILABLE;
+    task.verifyNote = { rev: task.revision, line };
+    return line;
+  }
+  const ctx: ResultCheckContext = { title: task.title, brief, result };
+  const prompt = resultCheckPrompt(ctx);
+  if (Buffer.byteLength(prompt, "utf8") > WORK_INPUT_BYTES) {
+    const line = CHECK_TOO_LARGE;
+    task.verifyNote = { rev: task.revision, line };
+    return line;
+  }
+  ctx.prompt = prompt;
+  const o = await rt.resultChecker(rt, ctx);
   rt.bb.log.info(
     `result check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${task.ref}`,
   );

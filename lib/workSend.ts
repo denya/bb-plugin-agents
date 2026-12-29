@@ -8,7 +8,7 @@ import { browserHolder, type Runtime } from "./runtime.ts";
 import { change, hasSends, look, markLine } from "./sendStore.ts";
 import { newRevision } from "./taskLife.ts";
 import type { Task } from "./types.ts";
-import { planStartInput } from "./workBrief.ts";
+import { planStartInput, recordEffectiveFollowup } from "./workBrief.ts";
 
 export type WorkRef = { slug: string; ref: string };
 /** What the work was before the revision: what it goes back to when nothing began. */
@@ -68,6 +68,7 @@ export function openRevision(task: Task, text: string): WorkBefore {
     "lastTellEarlierHashes",
   ] as const)
     delete task[k];
+  recordEffectiveFollowup(task, `rev:${task.revision}`, [{ kind: "desk", text }]);
   if (task.lastInstruction)
     task.instructions = [...(task.instructions ?? []), task.lastInstruction];
   task.lastInstruction = text;
@@ -85,6 +86,8 @@ export function restoreWork(task: Task, before: Task): void {
 export function closeUnbegun(task: Task, was: WorkBefore | undefined, now = Date.now()): void {
   task.state = was ?? "done";
   task.finishedAt = new Date(now).toISOString();
+  // The worker never got it, so no check may read it as asked.
+  task.effectiveFollowups = task.effectiveFollowups?.filter((f) => f.id !== `rev:${task.revision}`);
 }
 
 /** What the worker reads: the text, the language of the result and the mark of the delivery. */

@@ -179,7 +179,10 @@ import {
   expandDialogueParts,
   joinWorkBlocks,
   planStartInput,
+  recordEffectiveFollowup,
   renderBriefParts,
+  resetEffectiveFollowups,
+  seedEffectiveFollowups,
   snapshotWorkerDialogue,
   validBriefParts,
   verifyWorkHandoffParts,
@@ -1894,6 +1897,7 @@ async function startTaskInner(
     ...(footerPart.workspace?.kind === "scratch" ? { workDir } : {}),
     ...approvedStepField(rt, slug),
     lastInstruction: null,
+    effectiveFollowups: [],
     revision: 1,
     eventCursor: 0,
     needsYou: null,
@@ -2980,7 +2984,14 @@ async function tellTaskInner(
   if (held?.instruction) keepWorkerOrigin(task, held.instruction);
   // A queued instruction cannot authorize an ask in the still-running turn.
   grant();
-  rememberTellTurn(task, delivery, tellTurn, priorTell);
+  rememberTellTurn(
+    task,
+    delivery,
+    tellTurn,
+    priorTell,
+    textParts,
+    `tell:${task.revision}:${tellHash}`,
+  );
   setChain();
   rt.metric(slug, {
     kind: "reuse",
@@ -3011,7 +3022,10 @@ function rememberTellTurn(
   delivery: Awaited<ReturnType<Runtime["sdk"]["threads"]["send"]>>,
   turn: string | null,
   prior = workInstructionTurn(task),
+  parts?: BriefPart[],
+  deliveryId?: string,
 ) {
+  seedEffectiveFollowups(task);
   if (delivery?.delivery === "queued") {
     task.tellTurn = prior;
     task.queuedTellTurns ??= {};
@@ -3019,8 +3033,13 @@ function rememberTellTurn(
     task.queuedTellTurns[delivery.queuedMessage.id] = {
       turn: contentHash ? turn : null,
       contentHash,
+      ...(parts?.length ? { parts } : {}),
     };
-  } else task.tellTurn = turn;
+  } else {
+    task.tellTurn = turn;
+    if (parts?.length)
+      recordEffectiveFollowup(task, deliveryId ?? `turn:${task.revision}:${Date.now()}`, parts);
+  }
 }
 
 type HeldFile = PendingTell["files"][number];
@@ -3354,8 +3373,11 @@ export async function reconcileWorkerFollowup(
   }
   task.pendingTell = null;
   if (unchanged) {
+    recordEffectiveFollowup(task, sent.key, briefPartsOf(p));
     applyHeldInstruction(task, p);
     if (p.ownerContinuation) recordOwnerContinuation(task, p.ownerContinuation);
+  } else {
+    task.reviewUnavailable = true;
   }
   task.tellTurn = unchanged ? (p.instruction?.turn ?? null) : null;
   await rt.store.saveTasks(slug);
@@ -3372,6 +3394,7 @@ async function acceptReviewInput(
 ) {
   const previous = structuredClone(task);
   task.pendingTell = null;
+  recordEffectiveFollowup(task, key, briefPartsOf(p));
   applyHeldInstruction(task, p);
   if (p.submitted?.choice)
     applyWorkerChoice(
@@ -3583,9 +3606,10 @@ export async function deliverHeld(
       );
     }
     task.lastInstructionAt = new Date().toISOString();
+    seedEffectiveFollowups(task);
     applyHeldInstruction(task, p);
     applyWorkerChoice(task, choice, p.modelOverride);
-    rememberTellTurn(task, delivery, p.instruction?.turn ?? null);
+    rememberTellTurn(task, delivery, p.instruction?.turn ?? null, undefined, briefPartsOf(p), key);
   } catch (err) {
     if (err instanceof DeliveryError) {
       await rt.append(slug, {
@@ -3710,7 +3734,14 @@ export async function answerWorkQuestion(
       ...(held?.compactFirst ? { compactFirst: true as const } : {}),
       input: planned.input,
     });
-    rememberTellTurn(task, delivery, null);
+    rememberTellTurn(
+      task,
+      delivery,
+      null,
+      undefined,
+      out.briefParts,
+      `answer:${task.revision}:${Date.now()}`,
+    );
     task.pendingTell = null;
   } catch (err) {
     // Refused outright: nothing went out, the note waits as before. Otherwise it may
@@ -4829,6 +4860,7 @@ async function startSuccessor(
   task.environmentId = null;
   task.hostId = null;
   delete task.handover;
+  resetEffectiveFollowups(task);
   delete task.instructions;
   delete task.priorWork;
   delete task.creditRevision;

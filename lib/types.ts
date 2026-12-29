@@ -681,7 +681,7 @@ export interface Task {
   /** A future instruction is bound to the queued input; older records have only the entry id. */
   queuedTellTurns?: Record<
     string,
-    { turn: string | null; contentHash: string | null } | string | null
+    { turn: string | null; contentHash: string | null; parts?: BriefPart[] } | string | null
   >;
   /** A run of a routine: quiet cards, its own wake line. */
   routine?: TaskRoutine;
@@ -702,6 +702,12 @@ export interface Task {
   briefPartsDigest?: string;
   /** AGT-666 S2: verified overflow attachment descriptor for the planned start. */
   briefDelivery?: BriefDelivery;
+  /** AGT-666 S4: replacement start parts for the current worker thread when spawned from handover. */
+  effectiveBase?: BriefPart[];
+  /** AGT-666 S4: accepted follow-ups delivered to the current worker thread, by delivery id. */
+  effectiveFollowups?: { id: string; parts: BriefPart[] }[];
+  /** AGT-666 S4: true when a manually edited queue row or missing source prevents full review. */
+  reviewUnavailable?: boolean;
   /** AGT-660: explicit linked user messages preceding the turn that started this work. */
   dialogue?: TaskDialogue;
   lastInstruction: string | null;

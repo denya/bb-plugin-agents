@@ -12,7 +12,7 @@ import { syncSessionMode } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { markRevived } from "./tasks.ts";
 import type { Task } from "./types.ts";
-import { planStartInput } from "./workBrief.ts";
+import { planStartInput, recordEffectiveFollowup } from "./workBrief.ts";
 
 /** Waits after the 1st and 2nd run in a row that finished nothing; the 3rd pauses. */
 export const CHAIN_BACKOFF_MS = [30 * 60_000, 2 * 3_600_000] as const;
@@ -145,6 +145,7 @@ export async function continueChain(rt: Runtime, slug: string, task: Task): Prom
     return false;
   }
   c.nextAt = null;
+  recordEffectiveFollowup(task, `chain:${task.revision}`, [{ kind: "desk", text }]);
   task.lastInstruction = text;
   await markRevived(rt, slug, task);
   return true;

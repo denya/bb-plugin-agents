@@ -20,7 +20,12 @@ import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import { fence } from "./seed.ts";
 import type { HeldQuestion, ProposedEdit, Task, TaskState } from "./types.ts";
-import { appendBeforeDialogue, changeUnstarted, planStartInput } from "./workBrief.ts";
+import {
+  appendBeforeDialogue,
+  changeUnstarted,
+  planStartInput,
+  recordEffectiveFollowup,
+} from "./workBrief.ts";
 
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
 export const EDITS_OPEN_MAX = 3;
@@ -255,13 +260,14 @@ async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit
     )();
     return;
   }
+  const editParts = [
+    { kind: "technical" as const, text: head },
+    { kind: "desk" as const, text: e.message },
+  ];
   const planned = await planStartInput(
     rt,
     task.projectId ?? rt.personalProjectId ?? "proj_personal",
-    [
-      { kind: "technical", text: head },
-      { kind: "desk", text: e.message },
-    ],
+    editParts,
     {
       shown: `${nameOf(rt, e.from)}: ${e.message}`,
       shownFrom: [],
@@ -282,6 +288,7 @@ async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit
     ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
     input: planned.input,
   });
+  recordEffectiveFollowup(task, `edit:${e.id}`, editParts);
   task.lastInstruction = e.message;
 }
 
