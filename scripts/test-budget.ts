@@ -343,7 +343,10 @@ import { testPlan } from "./test-area.ts";
 // (lib/approvalExplain.test.ts).
 // AGT-646: +2: result notices kept apart from held requests and scoped to their exchange with
 // full sender metadata (lib/handoffKinds.test.ts).
-const TEST_CEILING = 2539;
+// AGT-569: +5: read-only unfinished probe event count on failed cards while pending is live,
+// user Stop unchanged, corrupt delivery.sqlite fallback, no count after settlement or on non-probe
+// work (lib/probeUnfinished.test.ts).
+const TEST_CEILING = 2544;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

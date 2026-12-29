@@ -113,6 +113,7 @@ import {
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import { cut } from "./seed.ts";
+import { hasSends, look } from "./sendStore.ts";
 import type { AgentRecord } from "./store.ts";
 import {
   loadTgLive,
@@ -745,6 +746,32 @@ export function approvedRunEvents(rt: Runtime, slug: string, task: Task): readon
   if (!task.routine || task.state !== "running" || !task.threadId) return null;
   const events = startedOnEvents(rt, slug, task);
   return events && probeApprovalValid(rt, slug, task.routine.id, null, task) ? events : null;
+}
+
+/**
+ * AGT-569: read-only count of approved events on this probe run's live pending
+ * with no recorded outcome in delivery.sqlite. Never throws.
+ */
+export function unfinishedProbeEvents(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+): { left: number; of: number } | null {
+  const run = task.routine;
+  if (!run?.probe) return null;
+  try {
+    const events = startedOnEvents(rt, slug, task);
+    if (!events?.length) return null;
+    const unique = [...new Set(events)];
+    const root = rt.store.root;
+    const left = hasSends(root)
+      ? look(root, (db) => unique.filter((e) => !db.disposition(slug, run.id, e)).length)
+      : unique.length;
+    return { left, of: unique.length };
+  } catch (err) {
+    rt.bb.log.warn(`unfinished probe count for ${slug}/${task.ref}: ${errMessage(err)}`);
+    return null;
+  }
 }
 
 /** Verify the account again immediately before launching a previously queued Gmail run. */

@@ -163,6 +163,7 @@ import {
   probeRunKeys,
   recordTold,
   routineRunWakesDesk,
+  unfinishedProbeEvents,
   verifyProbeMailboxAtStart,
 } from "./probes.ts";
 import { notForUser, type PushTemplate, pushBody, pushTemplate, textKey } from "./push.ts";
@@ -5105,8 +5106,18 @@ export class Runtime {
 
   private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
     // AGT-600: every card of tied work names the work it is a reply to, as it was then.
-    const tie = entry.kind === "task" ? this.store.task(slug, entry.task)?.topic : undefined;
-    if (tie) entry = { ...entry, inReplyTo: tie.title } as NewEntry;
+    const task = entry.kind === "task" ? this.store.task(slug, entry.task) : undefined;
+    if (task?.topic) entry = { ...entry, inReplyTo: task.topic.title } as NewEntry;
+    if (entry.kind === "task" && task && entry.event === "failed") {
+      const count = unfinishedProbeEvents(this, slug, task);
+      if (count) {
+        const line =
+          count.left > 0
+            ? `Messages left unfinished: ${count.left} of ${count.of}.`
+            : `All ${count.of} messages have a recorded outcome.`;
+        entry = { ...entry, text: entry.text ? `${entry.text}\n\n${line}` : line } as NewEntry;
+      }
+    }
     const added = await this.store.append(slug, entry);
     if (added) {
       this.signal(slug, entry.kind);
