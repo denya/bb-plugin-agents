@@ -10,7 +10,14 @@ import { PluginCliError } from "@get-bb/plugin-sdk";
 import { isTainted, userEntryOfTurn } from "./ask.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { waitingBrief } from "./caseBinding.ts";
-import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
+import {
+  type BrowserCheck,
+  checkBrowser,
+  computerBriefLines,
+  ensurePlace,
+  type PlaceForTask,
+  whyNoComputer,
+} from "./computer.ts";
 import { delegateOfTurn, superDelegateOfTurn, superOver, userSourceOfTurn } from "./delegate.ts";
 import {
   boundFolders,
@@ -1590,6 +1597,8 @@ export interface FireOptions {
   cause: RoutineRun["cause"];
   scheduledFor: number | null;
   now: number;
+  /** Clock runs: the browser check made for this run, outside the agent's queue. */
+  browser?: BrowserCheck | undefined;
   /** cli and thread runs: what makes the slot unique (a --key, the failure). */
   slotKey?: string | null;
   /** cli and thread runs: what happened, fenced into the brief as data. */
@@ -1627,6 +1636,8 @@ export interface FireResult {
   note: string | null;
   run: string | null;
   code?: FireCode;
+  /** A clock run may start, but its browser is not checked yet: nothing was recorded. */
+  needsBrowser?: true;
   /** With code "duplicate": the run that holds the slot. */
   prior?: string;
 }
@@ -1644,6 +1655,63 @@ async function notice(
   level: "info" | "error",
 ) {
   await rt.append(slug, { kind: "notice", level, text, eventKey: key });
+}
+
+const OUTAGE_KEY = "browser-vm-outage";
+/** After a failed check: inside the shortest catch-up window (half of MIN_GAP_MINUTES). */
+const VM_RETRY_MS = 5 * MINUTE;
+/** The browser VM's outage: who was told, once, until a check succeeds. */
+interface BrowserOutage {
+  /** null: the VM is back. */
+  told: { id: string; slug: string } | null;
+  /** No clock run checks the VM before this time. */
+  retryAt: number;
+  /** Occurrences (heldKey) that waited for the VM. */
+  held: string[];
+}
+const heldKey = (r: Routine) => `${r.id}:${r.nextRunAt}`;
+/** A due browser occurrence still in its window: it waits for the VM, a missed one does not. */
+const waitsForBrowser = (r: Routine, now: number) =>
+  !!r.action.computer && decideDue(r.trigger, Date.parse(r.nextRunAt as string), now)?.fire != null;
+/** Two agents' checks change the outage one after another. */
+let outageTurn: Promise<void> = Promise.resolve();
+
+function changeOutage(
+  rt: Runtime,
+  change: (kv: Runtime["bb"]["storage"]["kv"], was?: BrowserOutage) => Promise<void>,
+): Promise<void> {
+  outageTurn = outageTurn
+    .then(async () => {
+      const kv = rt.bb.storage.kv;
+      const was = await kv.get<BrowserOutage>(OUTAGE_KEY);
+      if (!rt.disposed) await change(kv, was);
+    })
+    .catch((err) => rt.bb.log.warn(`browser VM outage: ${errMessage(err)}`));
+  return outageTurn;
+}
+
+/** AGT-514: brings the browser VM up for a run, and keeps the outage when it cannot. */
+async function browserReady(rt: Runtime, slug: string): Promise<BrowserCheck> {
+  const check = await checkBrowser(rt.sdk);
+  await changeOutage(rt, async (kv, was) => {
+    if (!check.why) {
+      if (was?.told) await kv.set(OUTAGE_KEY, { told: null, retryAt: 0, held: was.held });
+      return;
+    }
+    const told = was?.told ?? { id: newRunId(), slug };
+    const retryAt = check.retry ? Date.now() + VM_RETRY_MS : 0;
+    await kv.set(OUTAGE_KEY, { told, retryAt, held: was?.held ?? [] });
+    // The key keeps it to one line, also when a restart cut the first try short.
+    if (rt.store.get(told.slug))
+      await notice(
+        rt,
+        told.slug,
+        "The browser VM is unavailable.",
+        `browser-vm:${told.id}`,
+        "info",
+      );
+  });
+  return check;
 }
 
 function recordRun(file: { runs: RoutineRun[] }, run: RoutineRun): RoutineRun {
@@ -1814,6 +1882,12 @@ export async function fireRoutine(
     }
     return skipped(note, "budget");
   }
+  if (
+    r.action.computer &&
+    !opts.browser &&
+    (opts.cause === "schedule" || opts.cause === "catch-up")
+  )
+    return { status: "skipped", note: null, run: null, needsBrowser: true };
   const ref = retry?.task ?? newTaskRef();
   const run =
     retry ??
@@ -1848,7 +1922,16 @@ export async function fireRoutine(
   await rt.store.appendLog(slug, `routine fired «${r.title}» (${opts.cause})`);
   let task: Task;
   try {
-    task = await routineTask(rt, slug, r, run, ref, opts.payload ?? null, opts.probe?.events);
+    task = await routineTask(
+      rt,
+      slug,
+      r,
+      run,
+      ref,
+      opts.payload ?? null,
+      opts.probe?.events,
+      opts.browser,
+    );
   } catch (err) {
     const note = `could not start: ${errMessage(err)}`;
     run.status = "failed";
@@ -2327,6 +2410,7 @@ async function routineTask(
   ref: string,
   payload: string | null,
   receiptEvents?: readonly string[],
+  browser?: BrowserCheck,
 ): Promise<Task> {
   await rt.ensureContext();
   const where = r.action.where;
@@ -2352,7 +2436,7 @@ async function routineTask(
   // A browser routine gets the agent's own place, like a computer task; no VM: the run fails plainly.
   let place: PlaceForTask | null = null;
   if (r.action.computer) {
-    const why = await whyNoComputer(rt.sdk);
+    const { why } = browser ?? (await browserReady(rt, slug));
     if (why) throw new Error(`Cannot start browser work: ${why}.`);
     place = await ensurePlace(rt.sdk, slug);
   }
@@ -2773,13 +2857,29 @@ async function settleOpen(rt: Runtime, slug: string, now: number): Promise<void>
 
 // ----- the clock ---------------------------------------------------------------
 
-/** One due routine: advance the calendar, then fire or record a miss. Inside the queue. */
-async function handleDue(rt: Runtime, slug: string, id: string, now: number): Promise<void> {
+/**
+ * One due routine: advance the calendar, then fire or record a miss. Inside the queue.
+ * True: it may run and needs its browser checked first (outside the queue); nothing changed.
+ */
+async function handleDue(
+  rt: Runtime,
+  slug: string,
+  id: string,
+  now: number,
+  held: readonly string[],
+  browser?: BrowserCheck,
+): Promise<boolean | undefined> {
   const file = rt.store.require(slug).routines;
   const r = file.routines.find((x) => x.id === id);
   if (!r || r.paused !== null || !r.nextRunAt) return;
   const d = decideDue(r.trigger, Date.parse(r.nextRunAt), now);
   if (!d) return;
+  const waited = held.includes(heldKey(r));
+  const cause = d.lateMs > 2 * MINUTE ? "catch-up" : "schedule";
+  const fire = () => fireRoutine(rt, slug, id, { cause, scheduledFor: d.fire, now, browser });
+  const refused =
+    !pauseReason(rt, slug) && d.fire !== null && !browser && r.action.computer && (await fire());
+  if (refused && "needsBrowser" in refused) return true;
   r.nextRunAt = d.next === null ? null : iso(d.next);
   await rt.store.saveRoutines(slug);
   // AGT-133: under the emergency pause the occurrence is skipped with a row and
@@ -2816,8 +2916,7 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
     await rt.store.saveRoutines(slug);
   };
   if (d.fire !== null) {
-    const cause = d.lateMs > 2 * MINUTE ? "catch-up" : "schedule";
-    const out = await fireRoutine(rt, slug, r.id, { cause, scheduledFor: d.fire, now });
+    const out = refused || (await fire());
     await spend();
     rt.signal(slug, "routines");
     rt.bb.log.info(
@@ -2843,7 +2942,7 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
   rt.signal(slug, "routines");
   // One line for routines that run daily or less often, and one-time ones.
   const after = r.trigger.type === "once" ? null : nextAfter(r.trigger, missed);
-  if (after === null || after - missed >= DAY) {
+  if (!waited && (after === null || after - missed >= DAY)) {
     const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
     await notice(
       rt,
@@ -2866,6 +2965,12 @@ export async function sweepRoutines(rt: Runtime, now = Date.now()): Promise<void
   if (sweeping) return;
   sweeping = true;
   try {
+    const outage = await rt.bb.storage?.kv.get<BrowserOutage>(OUTAGE_KEY).catch(() => undefined);
+    const held = outage?.held ?? [];
+    // A clock set back never closes the gate for longer than one interval.
+    let vmDown = !!outage && outage.retryAt > now && outage.retryAt <= now + VM_RETRY_MS;
+    const isDue = (r: Routine) =>
+      r.paused === null && !!r.nextRunAt && Date.parse(r.nextRunAt) <= now;
     const due: Array<{ slug: string; id: string; at: number }> = [];
     for (const slug of rt.store.slugs()) {
       const record = rt.store.get(slug);
@@ -2886,17 +2991,37 @@ export async function sweepRoutines(rt: Runtime, now = Date.now()): Promise<void
       if (record.agent.archivedAt) continue;
       due.push(
         ...record.routines.routines
-          .filter((r) => r.paused === null && r.nextRunAt && Date.parse(r.nextRunAt) <= now)
+          .filter((r) => isDue(r) && !(vmDown && waitsForBrowser(r, now)))
           .map((r) => ({ slug, id: r.id, at: Date.parse(r.nextRunAt as string) }))
           .sort((a, b) => a.at - b.at)
           .slice(0, SWEEP_PER_AGENT),
       );
     }
     for (const d of due.sort((a, b) => a.at - b.at).slice(0, SWEEP_TOTAL)) {
-      await rt.store
-        .run(d.slug, () => handleDue(rt, d.slug, d.id, now))
-        .catch((err) => rt.bb.log.warn(`routine ${d.slug}/${d.id}: ${errMessage(err)}`));
+      const handle = (browser?: BrowserCheck) =>
+        rt.store
+          .run(d.slug, () => handleDue(rt, d.slug, d.id, now, held, browser))
+          .catch((err) => rt.bb.log.warn(`routine ${d.slug}/${d.id}: ${errMessage(err)}`));
+      if (rt.disposed) return;
+      if (!(await handle()) || vmDown) continue;
+      const browser = await browserReady(rt, d.slug);
+      if (rt.disposed) return;
+      if (browser.retry) vmDown = true;
+      else await handle(browser);
     }
+    if (!vmDown) return;
+    const waiting = rt.store.slugs().flatMap((slug) =>
+      rt.store
+        .require(slug)
+        .routines.routines.filter(
+          (r) => isDue(r) && (held.includes(heldKey(r)) || waitsForBrowser(r, now)),
+        )
+        .map(heldKey),
+    );
+    if (waiting.join() !== held.join())
+      await changeOutage(rt, async (kv, was) => {
+        if (was) await kv.set(OUTAGE_KEY, { ...was, held: waiting });
+      });
   } finally {
     sweeping = false;
   }

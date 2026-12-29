@@ -12,6 +12,7 @@ export const VM_PLUGIN_ID = "vm";
 export type RpcCaller = { plugins: Pick<BbPluginApi["sdk"]["plugins"], "callRpc"> };
 
 const info = z.object({ api: z.number(), configured: z.boolean(), reachable: z.boolean() });
+const machine = z.object({ configured: z.boolean(), reachable: z.boolean() });
 const ensured = z.object({
   place: z.string(),
   created: z.boolean(),
@@ -63,16 +64,39 @@ function call<T>(
   return sdk.plugins.callRpc({ pluginId: VM_PLUGIN_ID, method, input, outputSchema: schema });
 }
 
+export interface BrowserCheck {
+  why: string | null;
+  retry: boolean;
+}
+
+function machineProblem(m: z.infer<typeof machine>): string | null {
+  if (!m.configured) return "the Agent VM plugin is installed but not set up (bb vm status)";
+  if (!m.reachable) return "the agentbox VM is not reachable (bb vm status; bb vm machine start)";
+  return null;
+}
+
 /** Why the VM plugin cannot serve a `computer` task now, or null when it can. */
 export async function whyNoComputer(sdk: RpcCaller): Promise<string | null> {
   try {
     const i = await call(sdk, "integration_info", null, info);
     if (i.api !== 1) return "the Agent VM plugin speaks an unknown integration version";
-    if (!i.configured) return "the Agent VM plugin is installed but not set up (bb vm status)";
-    if (!i.reachable) return "the agentbox VM is not reachable (bb vm status; bb vm machine start)";
-    return null;
+    return machineProblem(i);
   } catch {
     return "the Agent VM plugin is not installed or not enabled";
+  }
+}
+
+/**
+ * AGT-514: as whyNoComputer, but the VM plugin first starts a stopped VM and waits for its
+ * browsers (up to a minute). A VM plugin that cannot do that is only asked whether it is up.
+ * `retry`: the VM is set up and did not come up now, so a scheduled run may wait for it.
+ */
+export async function checkBrowser(sdk: RpcCaller): Promise<BrowserCheck> {
+  try {
+    const m = machine.parse(await call(sdk, "owner_ensure_machine", null, machine));
+    return { why: machineProblem(m), retry: m.configured && !m.reachable };
+  } catch {
+    return { why: await whyNoComputer(sdk), retry: false };
   }
 }
 

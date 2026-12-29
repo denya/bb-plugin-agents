@@ -378,7 +378,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-628: +16 for refused starts that stay failed, delivered work and worker verdicts.
 // AGT-628 S3: +2 for a credit retry after another request and a standing order that stays put.
 // AGT-628 S4: +1 for a retired failure that led its answer block.
-const TEST_CEILING = 2853;
+// AGT-514: +13 for routine browser startup, compatibility and outage recovery.
+const TEST_CEILING = 2866;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
