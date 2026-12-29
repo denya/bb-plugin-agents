@@ -3130,7 +3130,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // AGT-506: question cards heal (copies closed elsewhere, history) and put-off ones come back.
     await sweepChoices(rt).catch((err) => bb.log.warn(`choice sweep: ${errMessage(err)}`));
     for (const slug of store.slugs()) {
-      if (openTaskCount(rt, slug) === 0 && store.require(slug).agent.frontDesk.threadId === null)
+      if (
+        openTaskCount(rt, slug) === 0 &&
+        store.require(slug).agent.frontDesk.threadId === null &&
+        !rt.awaitsCreditRetry(slug)
+      )
         continue;
       await store
         .run(slug, async () => {

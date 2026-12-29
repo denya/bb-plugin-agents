@@ -375,7 +375,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-668 fix: +1 for a pre-AGT-668 restart handover without checkLatest reporting unavailable on overflow.
 // AGT-598 S1: +11 for bounded retries, explicit resume and step progress.
 // AGT-598 fix: +3 for runs that touch a held case and checks with an unknown outcome.
-const TEST_CEILING = 2834;
+// AGT-628: +16 for refused starts that stay failed, delivered work and worker verdicts.
+// AGT-628 S3: +2 for a credit retry after another request and a standing order that stays put.
+// AGT-628 S4: +1 for a retired failure that led its answer block.
+const TEST_CEILING = 2853;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -256,6 +256,7 @@ import {
   cutResult,
   type EventRowLike,
   isBackgroundStart,
+  isRequest,
   mixedTurn,
   newestSystemError,
   parseEnvelope,
@@ -3738,8 +3739,10 @@ export class Runtime {
         if (
           task.creditRevision === task.revision &&
           (task.state === "failed" || task.state === "done" || task.state === "review")
-        )
-          continue;
+        ) {
+          if (!(await this.provenCreditRetry(task, threadId, rows, outcome))) continue;
+          delete task.creditRevision;
+        }
         // AGT-518 (D-107): a closed routine run (replaced, or its question expired) that
         // still ran a turn publishes nothing: no result, no card, no wake of the desk.
         if (task.routine && task.state === "closed") {
@@ -3859,6 +3862,111 @@ export class Runtime {
       const last = outcomes[outcomes.length - 1];
       if (last?.status === "completed") await this.resetCheck(slug, false);
     }
+  }
+
+  /**
+   * AGT-628: the turn finished the very request whose turn ran out of credits: BB's own
+   * retry of it, by request id, with nothing else asked since. A failed read proves nothing.
+   */
+  private async provenCreditRetry(
+    task: Task,
+    threadId: string,
+    rows: readonly EventRowLike[],
+    o: TurnOutcome,
+  ): Promise<boolean> {
+    if (task.state !== "failed" || task.chain || o.status !== "completed") return false;
+    const { blocked, text } = takeBlocked(o.text);
+    const cli = task.cliEnvelope?.rev === task.revision ? task.cliEnvelope : null;
+    if (blocked || cli?.blocked || (parseEnvelope(text).status ?? cli?.status) !== "done")
+      return false;
+    const ids = (row?: EventRowLike) =>
+      (row?.data ?? {}) as { requestId?: unknown; retryOfRequestId?: unknown };
+    const asked = turnRequests(rows, o.turnId);
+    const id = ids(asked[0]).retryOfRequestId;
+    if (asked.length !== 1 || typeof id !== "string") return false;
+    if (rows.some((x) => isRequest(x) && x.seq < o.seq && ids(x).retryOfRequestId !== id))
+      return false;
+    const history = await this.readRows(threadId, 0).catch(() => []);
+    const root = reduceTurns(history).find((t) => t.seq === task.eventCursor);
+    const first = root?.status === "failed" ? turnRequests(history, root.turnId) : [];
+    return (
+      first.length === 1 &&
+      ids(first[0]).requestId === id &&
+      requestOrigin(first[0] as EventRowLike) === this.bb.pluginId
+    );
+  }
+
+  /** AGT-628: failed work whose result of this same revision the user already has. */
+  private deliveredCard(slug: string, task: Task): TaskEntry | null {
+    const card = task.resultCard;
+    if (task.state !== "failed" || !task.result?.turnId || card?.revision !== task.revision)
+      return null;
+    if (!task.threadId || task.route || task.routine || task.matter?.closedAt) return null;
+    if (task.unread || task.cancelled || task.stoppedByPlugin) return null;
+    if (task.pendingTell || task.reviewQueue?.length || task.inbox?.length || task.queuedTells)
+      return null;
+    // A standing order would go on, and what waits for this work would start, on the repair.
+    if (task.chain) return null;
+    const { tasks, exchanges } = this.store.require(slug);
+    if (tasks.tasks.some((t) => t.after?.ref === task.ref)) return null;
+    if (exchanges.items.some((i) => i.deferred?.after?.ref === task.ref)) return null;
+    const e = this.store.entry(slug, card.entryId);
+    if (e?.kind !== "task" || e.event !== "result" || e.task !== task.ref) return null;
+    if (e.audience !== "user" || !e.thread) return null;
+    return e.thread === task.threadId || task.matter?.prev?.includes(e.thread) ? e : null;
+  }
+
+  /** AGT-628: work that failed on credits and may have its retry's result in its thread. */
+  awaitsCreditRetry(slug: string): boolean {
+    return this.store
+      .require(slug)
+      .tasks.tasks.some(
+        (t) => t.state === "failed" && !!t.threadId && t.creditRevision === t.revision,
+      );
+  }
+
+  /**
+   * AGT-628: a turn nobody asked for failed after the result was delivered and took its
+   * place. The delivered card is the result again; nothing is sent or shown anew.
+   */
+  private async restoreDelivered(slug: string, task: Task): Promise<void> {
+    const card = this.deliveredCard(slug, task);
+    const threadId = task.threadId;
+    if (!card?.thread || !threadId) return;
+    const queued = await this.queuedRows(threadId);
+    const asks = await this.sdk.threads.interactions.list({ threadId }).catch(() => null);
+    if (queued?.length !== 0 || !asks || asks.some((i) => i.status === "pending")) return;
+    const rows = await this.readRows(threadId, 0).catch(() => null);
+    const same = card.thread === threadId;
+    const source = same ? rows : await this.readRows(card.thread, 0).catch(() => null);
+    if (!rows || !source) return;
+    const failed = reduceTurns(rows).find((o) => o.seq === task.eventCursor);
+    if (failed?.status !== "failed" || failed.turnId !== task.result?.turnId) return;
+    const turns = reduceTurns(source);
+    const told = turns.find((o) => card.eventKey === `${card.thread}:${o.turnId}:result`);
+    if (same && !told) return;
+    // Any input after the delivered turn, or a turn after the failed one, is other work.
+    const from = told?.seq ?? 0;
+    if (source.some((x) => isRequest(x) && x.seq > from)) return;
+    if (!same && rows.some(isRequest)) return;
+    if (rows.some((x) => x.type === "turn/started" && x.seq > task.eventCursor)) return;
+    if (this.disposed || this.deliveredCard(slug, task) !== card) return;
+    // A later turn may have changed the card's text (amendResult): then the card is the whole.
+    const amended = turns.some((o) => o.seq > from && o.status === "completed");
+    const env =
+      told?.status === "completed" && !amended ? parseEnvelope(takeBlocked(told.text).text) : null;
+    const whole = env && maskSecrets(withResultDetails(env.text, env.fullDetails ?? env.details));
+    finish(task, "done", {
+      status: "done",
+      text: withResultDetails(withoutVis(card.text ?? ""), card.details),
+      turnId: told?.turnId ?? null,
+      ...(whole && cutResult(whole) !== whole ? { fullText: whole } : {}),
+    });
+    task.recovery = null;
+    task.finishedAt = card.ts;
+    // The failure is over: its push, if it still waits, is not sent.
+    if (task.failureDelivery?.phase === "pending") task.failureDelivery.phase = "skipped";
+    await this.store.saveTasks(slug);
   }
 
   /** The work or front desk whose current thread this is. */
@@ -10066,6 +10174,7 @@ export class Runtime {
     for (const task of record.tasks.tasks) {
       if (!task.threadId || task.state === "closed") continue;
       await this.processThread(slug, task.threadId);
+      await this.restoreDelivered(slug, task);
     }
     // AGT-370: what waits in a running worker's BB queue shows on its line.
     for (const task of record.tasks.tasks)

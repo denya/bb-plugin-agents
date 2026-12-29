@@ -44,6 +44,7 @@ import {
   SECTION_NAME_MAX,
   type Section,
   type Task,
+  type TaskEntry,
   type WorkerModel,
 } from "./types.ts";
 import {
@@ -1195,6 +1196,53 @@ export function withExchangeMeta(
   });
 }
 
+/**
+ * AGT-628: the failure card of work that has its result since leaves the page; the log
+ * keeps it. `moved`: the result that stands for it, by the failure's id. Told by the
+ * records' keys only, so a failure of another revision, or with no result, stays.
+ */
+function withoutHealedFailures(entries: PublicEntry[], tasks: readonly Task[]) {
+  const moved = new Map<string, string>();
+  const files = new Map<string, NonNullable<TaskEntry["files"]>>();
+  const cards = entries.filter((e): e is TaskEntry => e.kind === "task");
+  for (const t of tasks) {
+    if ((t.state !== "done" && t.state !== "closed") || t.result?.status !== "done") continue;
+    const stale = t.failureDelivery;
+    if (stale?.revision !== t.revision) continue;
+    const card = t.resultCard?.revision === t.revision ? t.resultCard.entryId : null;
+    const key = t.result.turnId ? `${t.threadId}:${t.result.turnId}:result` : null;
+    const own = cards.filter((e) => e.task === t.ref);
+    const result = own.find(
+      (e) => e.event === "result" && (e.id === card || (!!key && e.eventKey === key)),
+    );
+    if (!result) continue;
+    for (const e of own)
+      if (e.event === "failed" && e.eventKey === stale.key) {
+        moved.set(e.id, result.id);
+        if (e.files?.length)
+          files.set(result.id, [...(files.get(result.id) ?? result.files ?? []), ...e.files]);
+      }
+  }
+  if (!moved.size) return { entries, moved };
+  // An answer block whose first part left is led by the next one; a part left alone is no block.
+  const blocks = new Map<string, string[]>();
+  const shown = entries.filter((e) => !moved.has(e.id));
+  for (const e of shown)
+    if (e.answerAnchor && moved.has(e.answerAnchor))
+      blocks.set(e.answerAnchor, [...(blocks.get(e.answerAnchor) ?? []), e.id]);
+  const out = shown.map((e): PublicEntry => {
+    const base = { ...e };
+    const block = blocks.get(e.answerAnchor ?? "");
+    if (block?.[1]) base.answerAnchor = block[0] as string;
+    else if (block) delete base.answerAnchor;
+    if (base.kind === "user" && base.replyEntry && moved.has(base.replyEntry))
+      return { ...base, replyEntry: moved.get(base.replyEntry) ?? null };
+    if (base.kind === "task") base.files = files.get(e.id) ?? base.files;
+    return base;
+  });
+  return { entries: out, moved };
+}
+
 /** The most entries a window grows by to reach `keep`. */
 const KEEP_MAX = 1000;
 
@@ -1222,12 +1270,10 @@ export function chatList(
   // the newest return of a work can still need the agent's answer.
   const record = rt.store.require(input.slug);
   const { items } = record.exchanges;
+  const healed = withoutHealedFailures(rt.store.view(input.slug), record.tasks.tasks);
   const raw = withExchangeMeta(
     withUnsent(
-      markCarried(
-        markSuperseded(withoutFalseReturns(rt, input.slug, rt.store.view(input.slug))),
-        items,
-      ),
+      markCarried(markSuperseded(withoutFalseReturns(rt, input.slug, healed.entries)), items),
       items,
     ),
     {
@@ -1241,7 +1287,7 @@ export function chatList(
   const all = withReplyChain(answerPage(raw));
   let start: number;
   let stop: number;
-  const at = (id: string | undefined) =>
+  const at = (ref: string | undefined, id = healed.moved.get(ref ?? "") ?? ref) =>
     id ? all.findIndex((e) => e.id === id || e.parts?.some((p) => p.id === id)) : -1;
   if (input.around && at(input.around) >= 0) {
     // A window centred on an older entry.
