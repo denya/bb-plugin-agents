@@ -35,6 +35,7 @@ import {
   cachedProbes,
   dropProbe,
   loadProbes,
+  noticeMissingProbeTask,
   type ProbeArgs,
   planProbe,
   probeApprovalValid,
@@ -1601,6 +1602,8 @@ export interface FireOptions {
     reserved: (run: RoutineRun) => void | Promise<void>;
     /** AGT-568: this jam already added its one failure (an edit changes the slot). */
     counted?: boolean;
+    /** AGT-614: distinct approved event keys for a durable probe admission. */
+    events?: readonly string[];
   } | null;
 }
 
@@ -1843,7 +1846,7 @@ export async function fireRoutine(
   await rt.store.appendLog(slug, `routine fired «${r.title}» (${opts.cause})`);
   let task: Task;
   try {
-    task = await routineTask(rt, slug, r, run, ref, opts.payload ?? null);
+    task = await routineTask(rt, slug, r, run, ref, opts.payload ?? null, opts.probe?.events);
   } catch (err) {
     const note = `could not start: ${errMessage(err)}`;
     run.status = "failed";
@@ -2305,6 +2308,7 @@ async function routineTask(
   run: RoutineRun,
   ref: string,
   payload: string | null,
+  receiptEvents?: readonly string[],
 ): Promise<Task> {
   await rt.ensureContext();
   const where = r.action.where;
@@ -2387,6 +2391,7 @@ async function routineTask(
             probe: true as const,
             briefQuote: briefQuoteOf(r.action.brief),
             ...(usesThreadSend(r) && r.requireEventOutcomes ? { owesOutcomes: true as const } : {}),
+            ...(receiptEvents?.length ? { receipt: { events: [...new Set(receiptEvents)] } } : {}),
           }
         : {}),
       ...(hasProbe ? { hasProbe: true as const } : {}),
@@ -2680,6 +2685,12 @@ export async function settleRun(
         if (r) await countFailure(rt, slug, r, run.note, task, run);
         break;
       }
+      if (task.routine.receipt?.stopRevision === task.revision) {
+        await rt.ensureUserProbeStopCard(slug, task);
+        run.status = "skipped";
+        run.note = "stopped";
+        break;
+      }
       run.status = task.routine.quiet ? "quiet" : task.result ? "reported" : "skipped";
       run.note = task.result ? null : "stopped";
       break;
@@ -2719,6 +2730,15 @@ async function settleOpen(rt: Runtime, slug: string, now: number): Promise<void>
       continue;
     }
     if (run.status === "reserved" && now - Date.parse(run.firedAt) < RESERVE_TIMEOUT) continue;
+    if (run.status === "running" && run.cause === "probe") {
+      try {
+        const p = (await loadProbes(rt, slug)).probes.find((x) => x.pending?.run === run.id);
+        if (p) await noticeMissingProbeTask(rt, slug, p);
+      } catch (err) {
+        rt.bb.log.warn(`missing probe run ${slug}/${run.id}: ${errMessage(err)}`);
+        continue;
+      }
+    }
     if (run.status === "reserved" && run.cause === "probe")
       markNeverStarted(
         record.routines.routines.find((x) => x.id === run.routine),

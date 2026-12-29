@@ -151,6 +151,8 @@ export interface ProbePending {
   /** The marks read when the run was fired: the cursor once it settles. */
   cursorAfter: Record<string, string>;
   queueBatch?: string;
+  /** AGT-614: durable admission created on this build; never an approval. */
+  tracked?: true;
   /** WhatsApp rows and Gmail messages the run covers, for the seen ring. */
   seenAdd: string[];
   firedAt: string;
@@ -419,6 +421,7 @@ const pendingZ = z.object({
   task: z.string().nullable(),
   cursorAfter: marks,
   queueBatch: z.string().optional(),
+  tracked: z.literal(true).optional(),
   approval: approvalShape.optional(),
   seenAdd: z.array(z.string()),
   firedAt: isoZ,
@@ -748,30 +751,39 @@ export function approvedRunEvents(rt: Runtime, slug: string, task: Task): readon
   return events && probeApprovalValid(rt, slug, task.routine.id, null, task) ? events : null;
 }
 
-/**
- * AGT-569: read-only count of approved events on this probe run's live pending
- * with no recorded outcome in delivery.sqlite. Never throws.
- */
+/** AGT-614: read-only count of distinct approved event keys with no recorded outcome. Never throws. */
+export function unfinishedEventKeys(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  events: readonly string[] | null | undefined,
+  label: string,
+): { left: number; of: number } | null {
+  if (!events?.length) return null;
+  try {
+    const unique = [...new Set(events)];
+    const root = rt.store.root;
+    const left = hasSends(root)
+      ? look(root, (db) => unique.filter((e) => !db.disposition(slug, routineId, e)).length)
+      : unique.length;
+    return { left, of: unique.length };
+  } catch (err) {
+    rt.bb.log.warn(`unfinished probe count for ${slug}/${label}: ${errMessage(err)}`);
+    return null;
+  }
+}
+
+/** AGT-569 / AGT-614: read-only count of unfinished events on live pending (or receipt on user Stop). */
 export function unfinishedProbeEvents(
   rt: Runtime,
   slug: string,
   task: Task,
+  useReceipt = false,
 ): { left: number; of: number } | null {
   const run = task.routine;
   if (!run?.probe) return null;
-  try {
-    const events = startedOnEvents(rt, slug, task);
-    if (!events?.length) return null;
-    const unique = [...new Set(events)];
-    const root = rt.store.root;
-    const left = hasSends(root)
-      ? look(root, (db) => unique.filter((e) => !db.disposition(slug, run.id, e)).length)
-      : unique.length;
-    return { left, of: unique.length };
-  } catch (err) {
-    rt.bb.log.warn(`unfinished probe count for ${slug}/${task.ref}: ${errMessage(err)}`);
-    return null;
-  }
+  const events = startedOnEvents(rt, slug, task) ?? (useReceipt ? run.receipt?.events : null);
+  return unfinishedEventKeys(rt, slug, run.id, events, task.ref);
 }
 
 /** Verify the account again immediately before launching a previously queued Gmail run. */
@@ -1172,13 +1184,22 @@ export function pendingOutcome(rt: Runtime, slug: string, pend: ProbePending): O
   const task = pend.task ? rt.store.task(slug, pend.task) : undefined;
   // AGT-568: the recorded proof that no worker existed.
   if (run?.neverStarted) return "drop";
+  // AGT-614: a committed user Stop of this tracked batch settles it once.
+  if (
+    pend.tracked &&
+    pend.queueBatch &&
+    task?.routine?.run === pend.run &&
+    task.routine.receipt?.stopRevision !== undefined
+  )
+    return "advance";
   // A question to the user: the run did read the messages (design §4, step 5).
   // AGT-606: a run that sends by itself goes on after the answer, so its batch stays its own.
   const r = record.routines.routines.find((x) => x.id === task?.routine?.id);
   const resumes = task?.routine?.owesOutcomes || (r && usesThreadSend(r));
   if (task?.state === "needs_you" && task.needsYou?.type === "question" && !resumes)
     return "advance";
-  if (!run) return task?.threadId ? "advance" : "drop";
+  if (!run)
+    return task?.threadId || (!task && pend.tracked && pend.queueBatch) ? "advance" : "drop";
   if ((run.started || task?.threadId) && run.status === "failed") return "advance";
   if (run.status === "reported" || run.status === "quiet") return "advance";
   if (run.status === "reserved" || run.status === "running") return "wait";
@@ -1374,6 +1395,45 @@ async function lateStart(
     return "attached";
   }
   return "none";
+}
+
+/** AGT-614 S3: post one durable error notice when a tracked probe pending lost its task record. */
+export async function noticeMissingProbeTask(rt: Runtime, slug: string, p: Probe): Promise<void> {
+  const pend = p.pending;
+  if (!pend?.tracked || !pend.queueBatch || !pend.task || !pend.approval?.events.length) return;
+  if (rt.store.task(slug, pend.task)) return;
+  const record = rt.store.require(slug);
+  const run = record.routines.runs.find((x) => x.id === pend.run);
+  if (
+    run?.neverStarted ||
+    run?.status === "reserved" ||
+    run?.status === "quiet" ||
+    run?.status === "skipped"
+  )
+    return;
+  const endedCard = rt.store
+    .view(slug)
+    .some(
+      (e) =>
+        e.kind === "task" &&
+        e.task === pend.task &&
+        (e.event === "result" ||
+          e.event === "review" ||
+          e.event === "failed" ||
+          e.event === "stopped"),
+    );
+  if (endedCard) return;
+  const count = unfinishedEventKeys(rt, slug, p.routineId, pend.approval.events, pend.run);
+  const title = record.routines.routines.find((r) => r.id === p.routineId)?.title ?? p.routineId;
+  const body = count
+    ? `Messages left unfinished: ${count.left}.`
+    : "The unfinished count is unavailable.";
+  await rt.append(slug, {
+    kind: "notice",
+    level: "error",
+    text: `Routine «${title}» lost the record of a run. ${body} Ask the agent to check those chats.`,
+    eventKey: `probe-record-gone:${pend.run}`,
+  });
 }
 
 /** Settles a probe's pending run into its cursor. Inside the queue. Returns whether it changed. */
@@ -2025,6 +2085,9 @@ async function checkProbeOnce(
     },
   };
   const stoppedCheck: CheckResult = { status: "skipped", note: "stopped during check" };
+  const pendTask = p.pending?.task ? rt.store.task(slug, p.pending.task) : undefined;
+  if (pendTask) await rt.ensureUserProbeStopCard(slug, pendTask);
+  else if (p.pending) await noticeMissingProbeTask(rt, slug, p);
   let dirtyFile = settlePending(rt, slug, p, now);
   await closeStallLines(rt, slug, p);
   // AGT-568: a jammed batch waits for its next try, whatever else is due; a poke goes ahead.
@@ -3075,14 +3138,14 @@ async function checkProbeOnce(
   let pendingSet = false;
   const fired: { task: string | null; run: string | null } = { task: null, run: null };
   const approval = { key: classRec.k, revision, events: toFire.map(queueKey), expiresAt };
-  const pendingOf = (run: RoutineRun): ProbePending => ({
+  const pendingOf = (run: RoutineRun, tracked = false): ProbePending => ({
     run: run.id,
     task: run.task,
     cursorAfter,
     seenAdd,
     firedAt,
     keys: toFire.map((f) => f.id),
-    ...(queueBatch ? { queueBatch } : {}),
+    ...(queueBatch ? { queueBatch, ...(tracked ? { tracked: true as const } : {}) } : {}),
     why: "clock",
     approval,
   });
@@ -3110,9 +3173,10 @@ async function checkProbeOnce(
         return null;
       },
       counted: !!p.stall?.counted,
+      ...(queueBatch ? { events: [...new Set(approval.events)] } : {}),
       reserved: async (run: RoutineRun) => {
         p.pending = {
-          ...pendingOf(run),
+          ...pendingOf(run, true),
           told: {
             skipped: triggerLines.length ? [...(p.skipped ?? [])] : [],
             ...(p.gap && !p.gap.told ? { gap: true as const } : {}),
@@ -3833,8 +3897,10 @@ export async function sweepProbes(
 /** A routine run settled: move its probe's cursor now, not at the next tick. Inside the queue. */
 export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Promise<void> {
   if (!task.routine) return;
+  await rt.ensureUserProbeStopCard(slug, task);
   const file = await loadProbes(rt, slug);
   const p = file.probes.find((x) => x.pending?.run === task.routine?.run);
+  if (p) await noticeMissingProbeTask(rt, slug, p);
   const cause = p?.pending?.why ?? "clock";
   if (p && settlePending(rt, slug, p, Date.now())) {
     // AGT-353: the batch's decision gets the run's outcome (the shadow numbers).

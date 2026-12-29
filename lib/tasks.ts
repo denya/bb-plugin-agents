@@ -3396,6 +3396,15 @@ async function appendRevived(rt: Runtime, slug: string, task: Task) {
  * in the thread: a message the user typed there stays queued and is returned in
  * `kept` (its first line) so the stop notice can name it.
  */
+function isStartedTrackedProbe(rt: Runtime, slug: string, task: Task): boolean {
+  const tr = task.routine;
+  if (!tr?.probe || !tr.receipt?.events.length) return false;
+  if (task.supersededBy || task.stoppedFor === "approval") return false;
+  const run = rt.store.get(slug)?.routines.runs.find((x) => x.id === tr.run);
+  if (!run || (run.status !== "reserved" && run.status !== "running")) return false;
+  return Boolean(run.started || task.threadId || (task.handover && task.placeFrom));
+}
+
 export async function stopTask(
   rt: Runtime,
   slug: string,
@@ -3423,12 +3432,29 @@ export async function stopTask(
     await takeBack(rt, slug, ref);
     return { state: task.state };
   }
+  const probeStop = !!opts.byUser && isStartedTrackedProbe(rt, slug, task);
+  const probeWaiting =
+    probeStop &&
+    ((task.state === "needs_you" && task.needsYou?.type === "question") ||
+      (task.state === "queued" && !!task.handover));
+  const idle =
+    (opts.waiting && (task.state === "needs_you" || task.state === "queued")) || probeWaiting;
+  const prevStoppedBy = task.stoppedBy;
+  const prevStoppedByPlugin = task.stoppedByPlugin;
   // AGT-564: who stopped it, for the line the asking agent's chat shows.
-  if (task.state === "queued" || isLive(task)) {
+  if (task.state === "queued" || isLive(task) || idle) {
     if (opts.byUser) task.stoppedBy = "user";
     else delete task.stoppedBy;
   }
   if (task.state === "queued" && !task.threadId) {
+    if (probeStop) {
+      task.handover = null;
+      stopLive(task);
+      await rt.finishUserProbeStop(slug, task);
+      await dropBrowserWait(rt, slug, task);
+      await rt.drain(slug);
+      return { state: "stopped" };
+    }
     stopUnstarted(task);
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
@@ -3444,7 +3470,6 @@ export async function stopTask(
     await rt.drain(slug);
     return { state: "stopped" };
   }
-  const idle = opts.waiting && (task.state === "needs_you" || task.state === "queued");
   if (!task.threadId || !(isLive(task) || idle)) return { state: task.state };
   const threadId = task.threadId;
   const revision = task.revision;
@@ -3463,6 +3488,10 @@ export async function stopTask(
   }
   task.stoppedByPlugin = true;
   await rt.store.saveTasks(slug);
+  const clearStop = () => {
+    if (probeStop) rt.setUserProbeStop(task, null);
+  };
+  if (probeStop) rt.setUserProbeStop(task, revision);
   // B-122: a worker whose thread is gone (404) is stopped here: nothing is left
   // to wait on, and a throw would keep it «waiting on you», holding a slot.
   let gone = false;
@@ -3471,7 +3500,16 @@ export async function stopTask(
   } catch (err) {
     const missing = httpStatus(err) === 404;
     // Work that waits for a new start has no turn to stop in its old thread.
-    if (!missing && !(idle && task.state === "queued")) throw err;
+    if (!missing && !(idle && task.state === "queued")) {
+      clearStop();
+      if (probeWaiting) {
+        task.stoppedByPlugin = prevStoppedByPlugin;
+        if (prevStoppedBy) task.stoppedBy = prevStoppedBy;
+        else delete task.stoppedBy;
+        await rt.store.saveTasks(slug);
+      }
+      throw err;
+    }
     gone = missing;
   }
   if (!gone) {
@@ -3485,10 +3523,13 @@ export async function stopTask(
       // reconcile settles a thread that is still stopping
     }
     // The wait let the queue go: the work may have been pruned or taken on meanwhile.
-    if (rt.store.task(slug, ref) !== task) return { state: task.state };
-    await rt.processThread(slug, threadId);
+    if (rt.store.task(slug, ref) !== task) {
+      clearStop();
+      return { state: task.state };
+    }
+    await rt.processThread(slug, threadId).finally(clearStop);
     if (task.revision !== revision) return { state: task.state };
-  }
+  } else clearStop();
   if (
     task.state === "running" ||
     task.state === "starting" ||
@@ -3497,6 +3538,12 @@ export async function stopTask(
   ) {
     if (idle) task.handover = null;
     stopLive(task);
+    if (probeStop) {
+      await rt.finishUserProbeStop(slug, task);
+      await dropBrowserWait(rt, slug, task);
+      await rt.drain(slug);
+      return kept.length > 0 ? { state: task.state, kept } : { state: task.state };
+    }
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
       kind: "task",

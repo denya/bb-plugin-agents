@@ -1844,6 +1844,8 @@ export interface TaskRoutine {
   unrecorded?: number;
   /** AGT-347 (D-040): the brief as it was when the probe run started (≤ 1,500 chars). */
   briefQuote?: string;
+  /** AGT-614: approved event keys of a durable probe batch and the revision of a committed user Stop. */
+  receipt?: { events: string[]; stopRevision?: number };
 }
 
 export interface RoutineAction {

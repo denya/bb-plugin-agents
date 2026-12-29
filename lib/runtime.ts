@@ -5108,8 +5108,23 @@ export class Runtime {
     // AGT-600: every card of tied work names the work it is a reply to, as it was then.
     const task = entry.kind === "task" ? this.store.task(slug, entry.task) : undefined;
     if (task?.topic) entry = { ...entry, inReplyTo: task.topic.title } as NewEntry;
-    if (entry.kind === "task" && task && entry.event === "failed") {
-      const count = unfinishedProbeEvents(this, slug, task);
+    if (entry.kind === "task" && task) {
+      const userStop =
+        entry.event === "stopped" &&
+        task.routine?.receipt?.stopRevision === task.revision &&
+        entry.eventKey === `${task.ref}:${task.revision}:stopped`;
+      const goneRun = task.routine?.receipt?.events.length
+        ? this.store.get(slug)?.routines.runs.find((x) => x.id === task.routine?.run)
+        : undefined;
+      const goneStop =
+        entry.event === "stopped" &&
+        (goneRun?.status === "reserved" || goneRun?.status === "running") &&
+        entry.eventKey === `${task.ref}:${task.revision}:gone`;
+      const withReceipt = userStop || goneStop;
+      const count =
+        entry.event === "failed" || withReceipt
+          ? unfinishedProbeEvents(this, slug, task, withReceipt)
+          : null;
       if (count) {
         const line =
           count.left > 0
@@ -5300,6 +5315,7 @@ export class Runtime {
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
     let terminal = true;
     let limitHit = false;
+    let userProbeStop = false;
     let chainStep: ChainStep | null = null;
     // A thread that failed or was interrupted: told to the asking agent unless retried.
     let failedText: string | null = null;
@@ -5504,6 +5520,8 @@ export class Runtime {
       }
       if (quiet && task.routine) {
         task.routine.quiet = task.routine.report !== "always";
+        if (task.routine.receipt && task.routine.receipt.stopRevision === undefined)
+          delete task.routine.receipt;
         finish(task, "done", { status: "done", text: "", turnId: o.turnId });
         if (task.routine.report === "always")
           await this.taskEntry(slug, task, "result", key("result"), {
@@ -5562,6 +5580,8 @@ export class Runtime {
           r.whole = `${r.whole}\n\n${line}`;
         }
         const files = fileLinks(env.files, await this.fileContext(task));
+        if (task.routine?.receipt && task.routine.receipt.stopRevision === undefined)
+          delete task.routine.receipt;
         finish(task, "done", {
           status: "done",
           text: r.plain,
@@ -5828,7 +5848,10 @@ export class Runtime {
     } else {
       interrupted(task, o.turnId);
       if (task.state === "stopped") {
-        await this.taskEntry(slug, task, "stopped", key("stopped"));
+        userProbeStop = this.takeUserProbeStop(task);
+        if (userProbeStop) await this.store.saveTasks(slug);
+        const stopKey = userProbeStop ? `${task.ref}:${task.revision}:stopped` : key("stopped");
+        await this.taskEntry(slug, task, "stopped", stopKey);
       } else {
         await this.taskEntry(slug, task, "failed", key("failed"), { text: "interrupted" });
         failedText = "interrupted";
@@ -5852,6 +5875,8 @@ export class Runtime {
     }
     await this.store.saveTasks(slug);
     if (terminal) {
+      if (userProbeStop && task.routine && this.onRoutineSettled)
+        await this.onRoutineSettled(slug, task);
       if (!pendingReview) await this.drain(slug);
       // The standing order sends the same worker on; the front desk is not needed.
       const chained = chainStep?.kind === "now" && (await continueChain(this, slug, task));
@@ -5885,7 +5910,8 @@ export class Runtime {
       if (failedText !== null)
         await returnFor(this, slug, { kind: "result", task, text: failedText });
       if (pendingReview) await this.drain(slug);
-      if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+      if (!userProbeStop && task.routine && this.onRoutineSettled)
+        await this.onRoutineSettled(slug, task);
     }
   }
 
@@ -5973,19 +5999,64 @@ export class Runtime {
 
   // ----- B-146 watchdog and B-147 fallback ---------------------------------
 
+  private userProbeStops = new WeakMap<Task, number>();
+
+  /** AGT-614: mark/clear an in-flight user Stop of a started, tracked probe batch. */
+  setUserProbeStop(task: Task, revision: number | null): void {
+    if (revision === null) this.userProbeStops.delete(task);
+    else this.userProbeStops.set(task, revision);
+  }
+
+  private takeUserProbeStop(task: Task): boolean {
+    if (this.userProbeStops.get(task) !== task.revision) return false;
+    this.userProbeStops.delete(task);
+    if (task.routine?.receipt) task.routine.receipt.stopRevision = task.revision;
+    return true;
+  }
+
+  async ensureUserProbeStopCard(slug: string, task: Task): Promise<void> {
+    const rev = task.routine?.receipt?.stopRevision;
+    if (rev === undefined || rev !== task.revision || task.state !== "stopped") return;
+    const eventKey = `${task.ref}:${rev}:stopped`;
+    if (this.store.view(slug).some((e) => e.eventKey === eventKey)) return;
+    await this.append(slug, {
+      kind: "task",
+      task: task.ref,
+      thread: task.threadId,
+      event: "stopped",
+      title: task.title,
+      model: task.modelLabel,
+      eventKey,
+    });
+  }
+
+  /** AGT-614: persist committed user Stop, post the one card and settle the routine before drain. */
+  async finishUserProbeStop(slug: string, task: Task): Promise<void> {
+    this.userProbeStops.delete(task);
+    if (task.routine?.receipt) task.routine.receipt.stopRevision = task.revision;
+    await this.store.saveTasks(slug);
+    await this.ensureUserProbeStopCard(slug, task);
+    if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+  }
+
   /** Runs the effects of a taskLife transition, all in one place (B-164). */
   async runEffects(slug: string, task: Task, fx: Effects, key: string): Promise<void> {
     this.pruneTasks(slug);
+    const userStop = fx.card?.event === "stopped" && this.takeUserProbeStop(task);
     if (fx.card?.event === "failed") this.prepareFailure(slug, task, key);
     await this.store.saveTasks(slug);
-    if (fx.card) await this.taskEntry(slug, task, fx.card.event, key, { text: fx.card.text });
+    const cardKey = userStop ? `${task.ref}:${task.revision}:stopped` : key;
+    if (fx.card) await this.taskEntry(slug, task, fx.card.event, cardKey, { text: fx.card.text });
     if (fx.wake && (task.state === "failed" || task.state === "stopped"))
       await this.sendWake(slug, task);
     // A stopped card tells the asker itself (afterEntry); a failed end does here.
     if (fx.returnText !== null)
       await returnFor(this, slug, { kind: "result", task, text: fx.returnText });
+    if (userStop && fx.routineSettle && this.onRoutineSettled)
+      await this.onRoutineSettled(slug, task);
     if (fx.drain) await this.drain(slug);
-    if (fx.routineSettle && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+    if (!userStop && fx.routineSettle && this.onRoutineSettled)
+      await this.onRoutineSettled(slug, task);
   }
 
   /**
