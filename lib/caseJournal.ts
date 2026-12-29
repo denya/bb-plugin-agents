@@ -28,6 +28,8 @@ export type Fact = {
   begun?: "here" | "elsewhere";
   /** When it was saved. */
   at?: number;
+  /** AGT-598: turns in a row that ended with these same records still owed. */
+  stalled?: { records: string; turns: number };
 };
 /** AGT-572: an update taken out of the queue with its reason. Never counted as delivered. */
 export type Released = {
@@ -62,6 +64,8 @@ export type Flight = {
   queueId?: string;
   /** A send to Agents' work: the revision opened for it. No model choice, no account claim. */
   revision?: number;
+  /** AGT-598: what the update owed when this send began; a send of an earlier version has none. */
+  owed?: string;
 };
 /** AGT-563 (D-130): a case bound to a piece of Agents' work; its thread is read at every send. */
 export type CaseWork = { slug: string; ref: string };
@@ -139,6 +143,9 @@ export const retryMs = 300000;
 export const NO_BINDING = "Missing binding or execution settings";
 export const AMBIGUOUS = "ambiguous binding";
 export const UNCONFIRMED = "Unconfirmed outcome. Check the case before retrying.";
+/** AGT-598: each return costs a full model turn; one refusal may clear by itself. */
+const MAX_STALLED_TURNS = 2;
+export const STALLED = `Updates are on hold after ${MAX_STALLED_TURNS} turns without step progress.`;
 const RESUME_HEAD = "[Case update] Resume only the missing registered steps.";
 export const RESUME_TEXT = `${RESUME_HEAD} Use the previous fact in this thread. Never repeat filing or an earlier write. A step that answers insufficient or unavailable is final: report it as not checked with its findings and do not send the same material again.`;
 /** A resume request, also one saved by an earlier version with a shorter text. */
@@ -363,7 +370,7 @@ export function placeNamed(j: Journal, key: string, initial: CaseState) {
   j.cases[key] = c;
   c.caseKey ??= initial.caseKey;
   // AGT-622: another hold would let the update in doubt go out a second time.
-  if (c.hold === UNCONFIRMED) return c;
+  if (c.hold === UNCONFIRMED || c.hold === STALLED) return c;
   const anchor = keyFor(initial.project, initial.root);
   if (
     !initial.root ||
@@ -490,11 +497,41 @@ function askForSteps(f: Fact, missing: string[]) {
   f.original ??= f.text;
   f.text = RESUME_TEXT;
 }
+/** AGT-598: the steps an update still owes and how far each has got; words and times do not count. */
+export const owedRecords = (j: Journal, f: Fact) =>
+  keyFor(
+    f.id,
+    ...[...new Set(f.steps)]
+      .filter((id) => owed(j, id))
+      .sort()
+      .map((id) => {
+        const s = j.steps?.[id];
+        return JSON.stringify([id, s?.attempts ?? 0, !!s?.preparedBy, !!s?.expected]);
+      }),
+  );
+/** Counts a finished turn that moved none of the owed steps; at the limit the queue is held. */
+function countStalled(c: CaseState, j: Journal, fact: Fact) {
+  const records = owedRecords(j, fact);
+  if (c.flight?.owed !== records) {
+    delete fact.stalled;
+    return;
+  }
+  // A check still in doubt that this turn started or asked for: neither progress nor a stall.
+  // Its due time is set anew by each of these, so one that nobody asks for any more does count.
+  const at = c.flight.at;
+  const unknown = (s?: StepRecord) => !!(s?.ticket || s?.busy) && (s.due ?? 0) > at;
+  if (fact.steps?.some((id) => owed(j, id) && unknown(j.steps?.[id]))) return;
+  const turns = (fact.stalled?.records === records ? fact.stalled.turns : 0) + 1;
+  fact.stalled = { records, turns };
+  // Another hold already stops the queue and keeps its own rules.
+  if (turns >= MAX_STALLED_TURNS && (!c.hold || unbound(c))) c.hold = STALLED;
+}
 /** A turn ended with steps still owed: the next send asks for them alone. */
 export function resumeLater(c: CaseState, j: Journal, now: number) {
   const fact = c.pending[0];
   if (!fact) return;
   const missing = fact.steps?.filter((id) => owed(j, id)) ?? [];
+  countStalled(c, j, fact);
   if (c.flight && j.claims[c.flight.dest.account] === c.flight.key)
     delete j.claims[c.flight.dest.account];
   delete c.flight;

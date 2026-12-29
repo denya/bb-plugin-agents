@@ -373,7 +373,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-660 S2: +16 worker delivery and second-check dialogue checks. Replace the former cutoff check in place.
 // AGT-668 S1: +15 for latest-instruction fallback and full review parity.
 // AGT-668 fix: +1 for a pre-AGT-668 restart handover without checkLatest reporting unavailable on overflow.
-const TEST_CEILING = 2820;
+// AGT-598 S1: +11 for bounded retries, explicit resume and step progress.
+// AGT-598 fix: +3 for runs that touch a held case and checks with an unknown outcome.
+const TEST_CEILING = 2834;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -2174,6 +2174,35 @@ test("AGT-596, AGT-622: a delivery in doubt fails the run that made it, not the 
   fails();
 });
 
+test("AGT-598: runs that only meet an update held without progress do not fail or pause the routine", async () => {
+  const { settleRun } = await import("./routines.ts");
+  const { STALLED } = await import("./caseJournal.ts");
+  const w = await setup();
+  const key = await caseKeyOf();
+  const routines = w.rt.store.require("s").routines;
+  const r = routines.routines[0]!;
+  r.failures = 0;
+  w.rt.onRoutineSettled = (slug, task) => settleRun(w.rt, slug, task);
+  for (let n = 0; n < 4; n++) {
+    const id = `run${n}`;
+    // Each run has a thread of its own; only the first one handed the update over.
+    transaction(w.rt.store.root, (j) => {
+      if (n) Object.assign(j.cases[key]!.pending[0]!, { sender: "earlier" });
+    });
+    routines.runs.push({ id, routineId: r.id, status: "running" } as never);
+    Object.assign(w.t, { state: "running", result: null, caseWait: undefined });
+    w.t.routine = { ...w.t.routine!, run: id };
+    await saveCaseFact(w.rt, "s", w.t, { ...routed, steps: [] });
+    transaction(w.rt.store.root, (j) => {
+      j.cases[key]!.hold ??= STALLED;
+    });
+    reply(w.rt, "done", 1 + n * 10);
+    await w.rt.processThread("s", "worker");
+    expect(w.t.state).toBe("done");
+  }
+  expect(r).toMatchObject({ failures: 0, paused: null });
+});
+
 test("AGT-596: the held report is told once; a later message in the thread does not repeat it", async () => {
   const w = await setup();
   const id = await w.register("validate");

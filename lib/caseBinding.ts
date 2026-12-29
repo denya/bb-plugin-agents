@@ -15,6 +15,7 @@ import {
   keyFor,
   mergeTwins,
   NO_BINDING,
+  STALLED,
   STOP,
   type StopCode,
   transaction,
@@ -459,7 +460,7 @@ const UNCONFIRMED_MISMATCH = "No matching unconfirmed update. Check the first pe
 function checkRetry(c: CaseState, id: string, now: number) {
   if (c.flight || (c.lease?.until ?? 0) > now)
     throw new Error("An update is being delivered now. Try again after it ends.");
-  if (c.hold !== UNCONFIRMED || !id || c.pending[0]?.id !== id)
+  if ((c.hold !== UNCONFIRMED && c.hold !== STALLED) || !id || c.pending[0]?.id !== id)
     throw new Error(UNCONFIRMED_MISMATCH);
 }
 
@@ -528,6 +529,7 @@ export async function bindCase(
     if (retry !== undefined) {
       live.due = 0;
       live.delay = 0;
+      delete live.pending[0]?.stalled;
     }
     live.handles = c.handles;
     live.candidates = [

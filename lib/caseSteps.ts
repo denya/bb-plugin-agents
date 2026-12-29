@@ -11,6 +11,7 @@ import {
   keyFor,
   owed,
   retryMs,
+  STALLED,
   settledIn,
   transaction,
   unbound,
@@ -308,10 +309,17 @@ export function noteMet(
     else if (first) d.met = true;
   }
 }
-/** This run only met the update, and its case is held by a send with an unknown outcome. */
+/** This run only met the update, and its case is held in doubt or after turns without progress. */
 const metInDoubt = (j: Journal, d: Delivery) => {
   const c = j.cases[d.key];
-  return !!d.met && !!c?.hold?.startsWith("Unconfirmed outcome.") && !settledIn(c, d.id);
+  const held = !!c && (c.hold === STALLED || !!c.hold?.startsWith("Unconfirmed outcome."));
+  return !!d.met && held && !settledIn(c, d.id);
+};
+/** AGT-598: the run handed over the very update whose turns moved nothing: it did its part. */
+const handedStalled = (j: Journal, d: Delivery, t: Task) => {
+  const c = j.cases[d.key];
+  const head = c?.pending[0];
+  return c?.hold === STALLED && head?.id === d.id && head.sender === t.threadId;
 };
 /**
  * AGT-561: the line of the run's report on what ended unchecked, or null. Counts and
@@ -413,7 +421,8 @@ export function caseProblem(rt: Runtime, slug: string, t: Task, late = false, ta
           !aside.facts.has(d.id) &&
           !settledIn(j.cases[d.key], d.id) &&
           !!j.cases[d.key]?.hold &&
-          !metInDoubt(j, d),
+          !metInDoubt(j, d) &&
+          !handedStalled(j, d, t),
       )
     )
       return "Case thread has not confirmed processing.";

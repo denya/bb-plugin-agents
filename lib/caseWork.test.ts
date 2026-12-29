@@ -3,7 +3,8 @@ import { internalWork } from "./audience.ts";
 import { caseRows } from "./caseBinding.ts";
 import { caseDispatch, saveCaseFact } from "./caseDelivery.ts";
 import { type CaseWorld, caseWorld, HANDLE, TITLE } from "./caseFakes.ts";
-import { caseProblem } from "./caseSteps.ts";
+import { STALLED } from "./caseJournal.ts";
+import { caseProblem, caseStep } from "./caseSteps.ts";
 import { sha256 } from "./ids.ts";
 import { newRevision } from "./taskLife.ts";
 import type { Task } from "./types.ts";
@@ -341,7 +342,8 @@ for (const kind of ["root", "work"] as const) {
     await w.save();
     await w.save({ steps: check("page four") });
     const [a, b, c, d] = w.state().pending;
-    await w.go();
+    // The first text and one resume: a second turn without progress would hold the queue (AGT-598).
+    await w.go(4);
     expect(w.full()).toHaveLength(1);
     expect(w.sends[1]!.text).toContain("Resume only the missing registered steps");
     expect(w.sends[1]!.text).toContain(b!.steps![0]!);
@@ -441,4 +443,64 @@ test("a refused plan restores the case step and delivers once storage returns", 
   expect(w.sends).toHaveLength(1);
   expect(w.state().wait).toBeUndefined();
   expect([...uploads.values()].map((b) => new TextDecoder().decode(b))[0]).toContain(big);
+});
+
+/** AGT-598: one delivery turn of the case; `during` is what the thread does in it. */
+async function stalledTurn(w: CaseWorld, during?: () => Promise<unknown>) {
+  const before = w.sends.length;
+  w.later();
+  await w.drive();
+  expect(w.sends).toHaveLength(before + 1);
+  await during?.();
+  await w.drive();
+}
+
+test("AGT-598: a case held without progress fails neither the run that handed it over nor one that meets it again", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  const steps = check("page one");
+  await w.save(["thr_root"], { steps });
+  await stalledTurn(w);
+  await stalledTurn(w);
+  expect(w.state().hold).toBe(STALLED);
+  const later = async (n: number, over: Record<string, unknown>) => {
+    const t = { ...w.run, ref: `t_run00${n}`, threadId: `thr_run${n}` } as Task;
+    t.routine = { ...w.run.routine!, run: `run${n}` };
+    w.store.require("s").tasks.tasks.push(t);
+    w.rt.roles.set(t.threadId!, { slug: "s", role: "worker", ref: t.ref });
+    w.add(t.threadId!, { originPluginId: "agents", title: "Run", sectionId: null });
+    await saveCaseFact(w.rt, "s", t, w.fact(["thr_root"], over));
+    return caseProblem(w.rt, "s", t);
+  };
+  expect(caseProblem(w.rt, "s", w.run)).toBeNull();
+  expect(await later(2, { event: "10|1", steps })).toBeNull();
+  expect(w.state().pending).toHaveLength(1);
+  // An update of its own behind the hold: the run answers for it, as behind any firm hold.
+  expect(await later(3, {})).toBe("Case thread has not confirmed processing.");
+  expect(w.state().pending).toHaveLength(2);
+});
+
+test("AGT-598: a check with an unknown outcome spends no turn while it is asked for, and does once it is not", async () => {
+  const w = await caseWorld();
+  w.add("thr_root");
+  await w.save(["thr_root"], { steps: check("page one") });
+  const id = w.state().pending[0]!.steps![0]!;
+  const ask = () =>
+    caseStep(w.rt, "thr_root", undefined, { id, phase: "run" }, async () => ({
+      outage: "connection lost",
+      model: "one",
+      ms: 1,
+    }));
+  await stalledTurn(w);
+  for (let i = 0; i < 3; i++) {
+    await stalledTurn(w, async () => expect(await ask()).toMatchObject({ state: "pending" }));
+    expect(w.journal((j) => j.steps![id]!.ticket)).toBeDefined();
+    expect(w.state().hold).toBeUndefined();
+  }
+  // The next send goes out when the check is due again; this time nobody asks for it.
+  w.journal((j) => {
+    j.steps![id]!.due = Date.now() - 1;
+  });
+  await stalledTurn(w);
+  expect(w.state().hold).toBe(STALLED);
 });

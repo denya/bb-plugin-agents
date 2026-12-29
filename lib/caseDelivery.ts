@@ -37,10 +37,12 @@ import {
   NO_BINDING,
   noteDelivery,
   owed,
+  owedRecords,
   placeNamed,
   replaceStep,
   resumeLater,
   retryMs,
+  STALLED,
   STOP,
   settle,
   transaction,
@@ -458,10 +460,19 @@ async function saveByCandidates(
   if (state === "review") await holdNotice(rt, slug, key);
   return { state };
 }
+const BIND = "bb agents routine case-bind";
+/** The way out of a hold after turns without progress: the owner's own command, ready to run. */
+function stalledText(rt: Runtime, slug: string, key: string, c: CaseState) {
+  const thread = (c.work && rt.store.task(c.work.slug, c.work.ref)?.threadId) || c.root;
+  const suffix = c.handles?.length ? "" : " --username @HANDLE";
+  return `${STALLED} Check the thread, then run \`${BIND} ${c.from?.slug ?? slug} ${key} --thread ${thread} --retry-unconfirmed ${c.pending[0]?.id}${suffix}\` in a terminal.`;
+}
 /** Why a case's updates wait: one notice for each new reason, never a push. */
 async function holdNotice(rt: Runtime, slug: string, key: string) {
   const c = transaction(rt.store.root, (j) => j.cases[key]);
   if (!c?.hold) return;
+  const eventKey = unbound(c) ? `case-hold:${key}` : `case-hold:${key}:${c.generation}:${c.hold}`;
+  if (c.hold === STALLED && rt.store.hasKey(slug, eventKey)) return;
   await rt.append(slug, {
     kind: "notice",
     level: unbound(c) ? "info" : "error",
@@ -473,10 +484,12 @@ async function holdNotice(rt: Runtime, slug: string, key: string) {
       : {
           text: unbound(c)
             ? c.hold === AMBIGUOUS && c.candidates?.length
-              ? "Case updates are saved: several threads fit the case. Choose one with `bb agents routine case-bind`."
+              ? `Case updates are saved: several threads fit the case. Choose one with \`${BIND}\`.`
               : `Case updates wait (${c.pending.length}): the case has no permanent thread. The next run decides whether to open one or to take the updates out.`
-            : c.hold,
-          eventKey: unbound(c) ? `case-hold:${key}` : `case-hold:${key}:${c.generation}:${c.hold}`,
+            : c.hold === STALLED
+              ? stalledText(rt, slug, key, c)
+              : c.hold,
+          eventKey,
         }),
   });
 }
@@ -850,11 +863,12 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
     const flight = update(root, key, token, (s, j) => {
       const stamp = Date.now();
       const k = keyFor(res.account, model);
+      const head = s.pending[0];
       if (
         s.hold ||
         stampOf(s) !== after ||
         s.flight ||
-        s.pending[0]?.id !== fact.id ||
+        head?.id !== fact.id ||
         j.claims[res.account] ||
         j.cache[k]?.observed !== q.observed ||
         q.until <= stamp ||
@@ -871,6 +885,7 @@ async function attempt(rt: Runtime, key: string, token: string, c: CaseState, fa
         phase: thread ? "sending" : "creating",
         cursor,
         at: stamp,
+        owed: owedRecords(j, head),
         ...(!thread ? { ticket: randomUUID() } : {}),
       };
       j.claims[res.account] = id;
@@ -1004,11 +1019,18 @@ export async function driveCase(rt: Runtime, key: string) {
 export async function sweepCases(rt: Runtime) {
   const root = rt.store.root;
   if (rt.disposed || !existsSync(caseFile(root))) return;
-  const keys = transaction(root, (j) =>
-    Object.entries(j.cases)
-      .filter(([, c]) => caseDue(c, Date.now()))
-      .map(([k]) => k),
-  );
+  const { keys, stalled } = transaction(root, (j) => {
+    const all = Object.entries(j.cases);
+    return {
+      keys: all.filter(([, c]) => caseDue(c, Date.now())).map(([k]) => k),
+      // AGT-598: a notice the chat did not take before a restart is written now, once.
+      stalled: all.flatMap(([k, c]) =>
+        c.hold === STALLED && c.pending[0] ? [[k, c.pending[0].slug] as const] : [],
+      ),
+    };
+  });
+  for (const [key, slug] of stalled)
+    await holdNotice(rt, slug, key).catch(() => rt.bb.log.warn("Hold notice pending."));
   await Promise.all(
     keys.map((key) =>
       driveCase(rt, key).catch(() => rt.bb.log.warn("Case delivery pending reconciliation.")),

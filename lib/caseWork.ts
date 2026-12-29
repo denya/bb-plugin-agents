@@ -12,6 +12,7 @@ import {
   defer,
   type Fact,
   type Flight,
+  owedRecords,
   resumeLater,
   settle,
   update,
@@ -59,9 +60,9 @@ export async function sendToWork(
     await syncWorkMode(rt, c.root, task);
     const cursor = await rt.newestSeq(c.root);
     if (cursor === null) return;
-    const flight = update(root, key, token, (s) => {
-      if (s.hold || s.flight || s.generation !== c.generation || s.pending[0]?.id !== fact.id)
-        return null;
+    const flight = update(root, key, token, (s, j) => {
+      const head = s.pending[0];
+      if (s.hold || s.flight || s.generation !== c.generation || head?.id !== fact.id) return null;
       s.flight = {
         key: randomUUID(),
         generation: ++s.generation,
@@ -77,6 +78,7 @@ export async function sendToWork(
         cursor,
         at: Date.now(),
         revision: task.revision + 1,
+        owed: owedRecords(j, head),
       };
       delete s.wait;
       return s.flight;
