@@ -178,6 +178,7 @@ import {
   DeliveryError,
   expandDialogueParts,
   joinWorkBlocks,
+  latestOfDeliveryParts,
   planStartInput,
   recordEffectiveFollowup,
   renderBriefParts,
@@ -2207,11 +2208,13 @@ async function stageWorkerContinuation(
     ...(task.lastInstruction ? [`Last instruction:\n${task.lastInstruction}`] : []),
     ...(task.result ? [`Last result:\n${task.result.fullText ?? task.result.text}`] : []),
   ].join("\n");
+  const deliveredParts = textParts ?? adaptLegacyBrief(text);
+  const bundled = deliveredParts.some((p) => p.wrapped || p.kind === "earlier");
   const next = await appendEarlierWorkParts(
     rt,
     slug,
     task.ref,
-    textParts ?? adaptLegacyBrief(text),
+    deliveredParts,
     {
       text: `Earlier work (reference):\n${fence(earlier, true)}`,
       parts: [
@@ -2219,6 +2222,9 @@ async function stageWorkerContinuation(
           kind: "earlier",
           text: `Earlier work (reference):\n${fence(earlier, true)}`,
           from: briefPartsOf(task).flatMap((p) => p.from ?? []),
+          ...(bundled
+            ? { source: { checkLatest: latestOfDeliveryParts(deliveredParts) ?? false } }
+            : {}),
         },
       ],
     },

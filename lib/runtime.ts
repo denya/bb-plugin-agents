@@ -325,6 +325,7 @@ import {
   DeliveryError,
   expandDialogueParts,
   handoffFileRefsInText,
+  latestInstructionForCheck,
   planStartInput,
   recordEffectiveFollowup,
   renderBriefParts,
@@ -7058,7 +7059,13 @@ export class Runtime {
     const files = handoffFileRefsInText(this, slug, added);
     const parts: BriefPart[] = [
       ...baseParts,
-      { kind: "earlier", text: added, join: "\n", ...(files.length ? { files } : {}) },
+      {
+        kind: "earlier",
+        text: added,
+        join: "\n",
+        source: { checkLatest: latestInstructionForCheck(task) ?? false },
+        ...(files.length ? { files } : {}),
+      },
       // Never moved out of the message: BB's rows are matched by the marks.
       { kind: "technical", text: rule },
       ...(marks ? [{ kind: "technical" as const, text: marks }] : []),

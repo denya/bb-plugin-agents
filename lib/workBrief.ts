@@ -324,6 +324,73 @@ export function briefForCheck(
   return followups.length ? joinWorkBlocks(base, ...followups) : base;
 }
 
+const LATEST_OWN_KINDS: ReadonlySet<BriefPartKind> = new Set([
+  "assignment",
+  "user",
+  "desk",
+  "found",
+  "request",
+  "shown",
+  "legacy",
+]);
+
+function renderCheckedParts(parts: readonly BriefPart[]): string | null {
+  if (!parts.length || parts.some((p) => !p.text)) return null;
+  return renderBriefParts(parts);
+}
+
+/** Render one delivered follow-up or bundled move unit without leading background; null if any part lacks text. */
+export function latestOfDeliveryParts(parts: readonly BriefPart[]): string | null {
+  return renderCheckedParts(withoutBackgroundParts(parts));
+}
+
+/** AGT-668: select one whole applied instruction by recorded provenance for the overflow second check. */
+export function latestInstructionForCheck(
+  task: Pick<
+    Task,
+    | "brief"
+    | "briefParts"
+    | "briefPartsDigest"
+    | "effectiveBase"
+    | "effectiveFollowups"
+    | "reviewUnavailable"
+    | "instructions"
+    | "lastInstruction"
+  >,
+): string | null {
+  if (task.reviewUnavailable) return null;
+  const last = followupsOf(task).at(-1);
+  if (last) return latestOfDeliveryParts(last.parts);
+  const base =
+    task.effectiveBase ?? (Array.isArray(task.briefParts) ? validBriefParts(task) : undefined);
+  if (!base) {
+    if (Array.isArray(task.briefParts)) return null;
+    return withoutBackground(task.brief) || null;
+  }
+  for (let i = base.length - 1; i >= 0; i--) {
+    const p = base[i];
+    if (!p || p.wrapped) continue;
+    if (p.source?.checkLatest !== undefined) {
+      return typeof p.source.checkLatest === "string" && p.source.checkLatest
+        ? p.source.checkLatest
+        : null;
+    }
+    if (p.source?.edit !== undefined) return p.text || null;
+    // A restart handover written before AGT-668 carries no checkLatest; the applied order cannot be identified from it.
+    if (
+      p.kind === "earlier" &&
+      p.join === "\n" &&
+      (task.lastInstruction || task.instructions?.length)
+    )
+      return null;
+  }
+  const routine = base.filter(
+    (p) => !p.wrapped && p.kind === "run" && p.source?.routine !== undefined,
+  );
+  if (routine.length) return renderCheckedParts(routine);
+  return renderCheckedParts(base.filter((p) => !p.wrapped && LATEST_OWN_KINDS.has(p.kind)));
+}
+
 /** Compose a task's detached linked dialogue onto its final worker base without mutating saved briefs. */
 export async function withTaskDialogue(
   rt: Runtime,

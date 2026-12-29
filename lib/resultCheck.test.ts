@@ -6,7 +6,7 @@ import { resultCheckLine, resultCheckPrompt } from "./resultCheck.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import type { VerifyOutcome } from "./verify.ts";
-import { recordEffectiveFollowup } from "./workBrief.ts";
+import { recordEffectiveFollowup, WORK_INPUT_BYTES } from "./workBrief.ts";
 import { closeUnbegun, openRevision } from "./workSend.ts";
 
 async function setup(verify: boolean, verdict: VerifyOutcome) {
@@ -150,4 +150,19 @@ test("a queued owner continuation is checked; an update that never began is not"
   rt.onQueueEvent("dispatched", row as never);
   await rt.store.run("s", async () => {});
   expect(await asked(rt, task)).toBe(`${task.brief}\n\n${text}`);
+});
+
+test("a thread restarted by an earlier build without checkLatest reports unavailable on overflow", async () => {
+  const { rt, task, seen } = await setup(true, { verdict: { ok: true }, model: "fake", ms: 1 });
+  task.effectiveBase = [
+    { kind: "user", text: "Prepare the table in English." },
+    { kind: "desk", text: "Do it." },
+    { kind: "earlier", text: "x".repeat(WORK_INPUT_BYTES), join: "\n" },
+    { kind: "technical", text: "Already done there: do not repeat it." },
+  ];
+  task.effectiveFollowups = [];
+  task.lastInstruction = "Change of plan: the table in French.";
+  const line = await resultCheckLine(rt, task, "Le tableau est prêt.");
+  expect(seen).toEqual([]);
+  expect(line).toBe("Second check could not run (the full request or result is unavailable).");
 });
