@@ -361,7 +361,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-662: +10 checks for user messages in worker briefs, files and card comments.
 // AGT-662 review: +4 regressions for say/thread relays, tainted same-id relay, numeric userRecords id and remote say relay.
 // AGT-662 recheck: +2 for a relay of a relay whose chats share a local id.
-const TEST_CEILING = 2675;
+// AGT-658: +7 for native questions on routine follow-ups (lib/nativeQuestionFollowUp.test.ts).
+const TEST_CEILING = 2682;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

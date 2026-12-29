@@ -2454,10 +2454,10 @@ export function supersededRuns(tasks: readonly Task[], routineId: string, newRef
 export function hasNewerRun(rt: Runtime, slug: string, task: Task): boolean {
   if (!task.routine) return false;
   if (task.supersededBy) return true;
-  // AGT-657: a live approval blocks the worker; run history alone cannot supersede it.
+  // AGT-657, AGT-658: a live approval or native question blocks the worker; history cannot supersede it.
   if (
     task.state === "needs_you" &&
-    task.needsYou?.type === "approval" &&
+    (task.needsYou?.type === "approval" || task.needsYou?.type === "native-question") &&
     task.needsYou.interactionId &&
     !task.needsYou.dismissedAt
   ) {
