@@ -2,6 +2,19 @@
 
 What changed for people who use the plugin, newest first. Releases that only changed internals are left out.
 
+## 0.11.5 — 2026-12-30
+
+- Added: an approval card explains in plain language what the step does and why it is asked.
+- Changed: every message of yours behind a request reaches the worker whole and once, including the dialogue you replied to.
+- Changed: the second check of a result reads the whole request and the whole result, or says it could not run.
+- Changed: a reply between agents arrives whole.
+- Changed: a wait for a model that ends by itself no longer sends a push, and rewording a decision does not push it twice.
+- Changed: a routine that needs the browser brings the machine up through the Agent VM plugin and waits for it.
+- Fixed: work whose result was delivered no longer shows as failed.
+- Fixed: an answered approval card or question closes at once.
+- Fixed: your Stop is final, also when it comes during another stop.
+- Changed: this changelog now lists user-facing changes only.
+
 ## 0.11.4 — 2026-12-26
 
 - Added: the overview lists running, waiting and failed work across all agents, with Retry and Close, plus all threads and all saved items.
